@@ -1,0 +1,134 @@
+package com.example.italianlearningapp.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface WordDao {
+
+    @Transaction
+    @Query(
+        """
+        SELECT words.* FROM words
+        INNER JOIN srs_progress ON words.id = srs_progress.wordId
+        WHERE srs_progress.nextReviewAt <= :now
+        ORDER BY srs_progress.nextReviewAt ASC
+        """
+    )
+    fun getDueWords(now: Long): Flow<List<WordWithDetails>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT words.* FROM words
+        INNER JOIN srs_progress ON words.id = srs_progress.wordId
+        WHERE srs_progress.nextReviewAt <= :now
+        ORDER BY srs_progress.nextReviewAt ASC
+        """
+    )
+    suspend fun getDueWordsOnce(now: Long): List<WordWithDetails>
+
+    @Query("SELECT COUNT(*) FROM srs_progress WHERE nextReviewAt <= :now")
+    fun getDueCount(now: Long): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM srs_progress WHERE nextReviewAt <= :now")
+    suspend fun getDueCountOnce(now: Long): Int
+
+    @Transaction
+    @Query(
+        """
+        SELECT words.* FROM words
+        INNER JOIN srs_progress ON words.id = srs_progress.wordId
+        WHERE words.italianWord LIKE '%' || :query || '%'
+           OR words.meaningVi LIKE '%' || :query || '%'
+        ORDER BY words.italianWord COLLATE NOCASE ASC
+        """
+    )
+    fun searchWords(query: String): Flow<List<WordWithDetails>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT words.* FROM words
+        INNER JOIN srs_progress ON words.id = srs_progress.wordId
+        ORDER BY words.createdAt DESC
+        """
+    )
+    fun getAllWords(): Flow<List<WordWithDetails>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT words.* FROM words
+        INNER JOIN srs_progress ON words.id = srs_progress.wordId
+        WHERE words.id = :wordId
+        LIMIT 1
+        """
+    )
+    fun getWordById(wordId: Long): Flow<WordWithDetails?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWord(word: WordEntity): Long
+
+    @Update
+    suspend fun updateWord(word: WordEntity)
+
+    @Query("DELETE FROM words WHERE id = :wordId")
+    suspend fun deleteWordById(wordId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertVerbConjugation(conjugation: VerbConjugationEntity)
+
+    @Query("DELETE FROM verb_conjugations WHERE wordId = :wordId")
+    suspend fun deleteVerbConjugationByWordId(wordId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSrsProgress(progress: SrsProgressEntity)
+
+    @Update
+    suspend fun updateSrsProgress(progress: SrsProgressEntity)
+
+    @Query("SELECT * FROM srs_progress WHERE wordId = :wordId LIMIT 1")
+    suspend fun getSrsProgress(wordId: Long): SrsProgressEntity?
+
+    @Transaction
+    suspend fun insertWordWithDetails(
+        word: WordEntity,
+        verbConjugation: VerbConjugationEntity? = null,
+        initialNextReviewAt: Long = System.currentTimeMillis()
+    ): Long {
+        val wordId = insertWord(word)
+        if (verbConjugation != null) {
+            insertVerbConjugation(verbConjugation.copy(wordId = wordId))
+        }
+        insertSrsProgress(
+            SrsProgressEntity(
+                wordId = wordId,
+                repetitions = 0,
+                easeFactor = 2.5f,
+                intervalDays = 0,
+                nextReviewAt = initialNextReviewAt,
+                lastReviewedAt = null
+            )
+        )
+        return wordId
+    }
+
+    @Transaction
+    suspend fun updateWordWithDetails(
+        word: WordEntity,
+        verbConjugation: VerbConjugationEntity? = null
+    ) {
+        updateWord(word)
+        if (verbConjugation != null) {
+            insertVerbConjugation(verbConjugation.copy(wordId = word.id))
+        } else {
+            deleteVerbConjugationByWordId(word.id)
+        }
+    }
+}
