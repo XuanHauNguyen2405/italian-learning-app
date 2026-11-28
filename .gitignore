@@ -3,6 +3,9 @@
 .gradle/
 /local.properties
 local.properties
+keystore.properties
+*.jks
+*.keystore
 /.idea/caches
 /.idea/libraries
 /.idea/modules.xml

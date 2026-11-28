@@ -1,6 +1,7 @@
 package com.example.italianlearningapp.notification
 
 import android.content.Context
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,18 +12,21 @@ data class ReminderTime(
     val minute: Int
 ) {
     fun format(): String = String.format(Locale.US, "%02d:%02d", hour, minute)
+
+    fun toMinutesOfDay(): Int = hour.coerceIn(0, 23) * 60 + minute.coerceIn(0, 59)
 }
 
 data class ReminderSettings(
     val notificationsEnabled: Boolean = true,
-    val slots: List<ReminderTime> = DEFAULT_SLOTS
+    val liveCountdownEnabled: Boolean = true,
+    val kengSoundEnabled: Boolean = true,
+    val quietHoursEnabled: Boolean = false,
+    val quietHoursStart: ReminderTime = DEFAULT_QUIET_START,
+    val quietHoursEnd: ReminderTime = DEFAULT_QUIET_END
 ) {
     companion object {
-        val DEFAULT_SLOTS = listOf(
-            ReminderTime(hour = 8, minute = 30),
-            ReminderTime(hour = 13, minute = 0),
-            ReminderTime(hour = 21, minute = 0)
-        )
+        val DEFAULT_QUIET_START = ReminderTime(hour = 23, minute = 0)
+        val DEFAULT_QUIET_END = ReminderTime(hour = 7, minute = 30)
     }
 }
 
@@ -43,44 +47,105 @@ class ReminderPreferences(context: Context) {
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
+        prefs.edit { putBoolean(KEY_ENABLED, enabled) }
         _settings.value = readSettings()
     }
 
-    fun updateSlot(index: Int, hour: Int, minute: Int) {
-        if (index !in 0..2) return
-        prefs.edit()
-            .putInt(keyHour(index), hour.coerceIn(0, 23))
-            .putInt(keyMinute(index), minute.coerceIn(0, 59))
-            .apply()
+    fun setLiveCountdownEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_LIVE_COUNTDOWN_ENABLED, enabled) }
+        _settings.value = readSettings()
+    }
+
+    fun setKengSoundEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_KENG_SOUND_ENABLED, enabled) }
+        _settings.value = readSettings()
+    }
+
+    fun setQuietHoursEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_QUIET_HOURS_ENABLED, enabled) }
+        _settings.value = readSettings()
+    }
+
+    fun setQuietHoursStart(hour: Int, minute: Int) {
+        prefs.edit {
+            putInt(KEY_QUIET_START_HOUR, hour.coerceIn(0, 23))
+            putInt(KEY_QUIET_START_MINUTE, minute.coerceIn(0, 59))
+        }
+        _settings.value = readSettings()
+    }
+
+    fun setQuietHoursEnd(hour: Int, minute: Int) {
+        prefs.edit {
+            putInt(KEY_QUIET_END_HOUR, hour.coerceIn(0, 23))
+            putInt(KEY_QUIET_END_MINUTE, minute.coerceIn(0, 59))
+        }
         _settings.value = readSettings()
     }
 
     fun getLastNotifiedAt(): Long = prefs.getLong(KEY_LAST_NOTIFIED_AT, 0L)
 
     fun markNotifiedNow(now: Long = System.currentTimeMillis()) {
-        prefs.edit().putLong(KEY_LAST_NOTIFIED_AT, now).apply()
+        prefs.edit { putLong(KEY_LAST_NOTIFIED_AT, now) }
+    }
+
+    fun getExpectedAlarmTargetMillis(): Long =
+        prefs.getLong(KEY_EXPECTED_ALARM_TARGET_MILLIS, 0L)
+
+    fun setExpectedAlarmTargetMillis(targetMillis: Long) {
+        prefs.edit { putLong(KEY_EXPECTED_ALARM_TARGET_MILLIS, targetMillis) }
+    }
+
+    fun getExpectedCountdownTargetMillis(): Long =
+        prefs.getLong(KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS, 0L)
+
+    fun setExpectedCountdownTargetMillis(targetMillis: Long) {
+        prefs.edit { putLong(KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS, targetMillis) }
     }
 
     private fun readSettings(): ReminderSettings {
         val enabled = prefs.getBoolean(KEY_ENABLED, true)
-        val slots = ReminderSettings.DEFAULT_SLOTS.mapIndexed { index, defaultTime ->
-            val hour = prefs.getInt(keyHour(index), defaultTime.hour).coerceIn(0, 23)
-            val minute = prefs.getInt(keyMinute(index), defaultTime.minute).coerceIn(0, 59)
-            ReminderTime(hour = hour, minute = minute)
-        }
+        val liveCountdown = prefs.getBoolean(KEY_LIVE_COUNTDOWN_ENABLED, true)
+        val kengSound = prefs.getBoolean(KEY_KENG_SOUND_ENABLED, true)
+        val quietHoursEnabled = prefs.getBoolean(KEY_QUIET_HOURS_ENABLED, false)
+        val startHour = prefs.getInt(
+            KEY_QUIET_START_HOUR,
+            ReminderSettings.DEFAULT_QUIET_START.hour
+        ).coerceIn(0, 23)
+        val startMinute = prefs.getInt(
+            KEY_QUIET_START_MINUTE,
+            ReminderSettings.DEFAULT_QUIET_START.minute
+        ).coerceIn(0, 59)
+        val endHour = prefs.getInt(
+            KEY_QUIET_END_HOUR,
+            ReminderSettings.DEFAULT_QUIET_END.hour
+        ).coerceIn(0, 23)
+        val endMinute = prefs.getInt(
+            KEY_QUIET_END_MINUTE,
+            ReminderSettings.DEFAULT_QUIET_END.minute
+        ).coerceIn(0, 59)
+
         return ReminderSettings(
             notificationsEnabled = enabled,
-            slots = slots
+            liveCountdownEnabled = liveCountdown,
+            kengSoundEnabled = kengSound,
+            quietHoursEnabled = quietHoursEnabled,
+            quietHoursStart = ReminderTime(hour = startHour, minute = startMinute),
+            quietHoursEnd = ReminderTime(hour = endHour, minute = endMinute)
         )
     }
 
     companion object {
         private const val PREFS_NAME = "italian_srs_reminder_prefs"
         private const val KEY_ENABLED = "notifications_enabled"
+        private const val KEY_LIVE_COUNTDOWN_ENABLED = "live_countdown_enabled"
+        private const val KEY_KENG_SOUND_ENABLED = "keng_sound_enabled"
+        private const val KEY_QUIET_HOURS_ENABLED = "quiet_hours_enabled"
+        private const val KEY_QUIET_START_HOUR = "quiet_start_hour"
+        private const val KEY_QUIET_START_MINUTE = "quiet_start_minute"
+        private const val KEY_QUIET_END_HOUR = "quiet_end_hour"
+        private const val KEY_QUIET_END_MINUTE = "quiet_end_minute"
         private const val KEY_LAST_NOTIFIED_AT = "last_notified_at"
-
-        private fun keyHour(index: Int) = "slot_${index}_hour"
-        private fun keyMinute(index: Int) = "slot_${index}_minute"
+        private const val KEY_EXPECTED_ALARM_TARGET_MILLIS = "expected_alarm_target_millis"
+        private const val KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS = "expected_countdown_target_millis"
     }
 }

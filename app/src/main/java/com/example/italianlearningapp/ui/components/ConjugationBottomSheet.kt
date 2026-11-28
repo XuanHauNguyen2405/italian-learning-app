@@ -49,15 +49,9 @@ import com.example.italianlearningapp.data.remote.GeminiService
 import com.example.italianlearningapp.data.remote.GeminiTensePersonsDto
 import com.example.italianlearningapp.data.remote.GeminiTensesDto
 import com.example.italianlearningapp.ui.preview.SampleData
-import com.example.italianlearningapp.ui.theme.AmoledElevatedSurface
-import com.example.italianlearningapp.ui.theme.AmoledSurface
+import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
-import com.example.italianlearningapp.ui.theme.OutlineDark
-import com.example.italianlearningapp.ui.theme.PrimaryAccent
-import com.example.italianlearningapp.ui.theme.SecondaryAccent
-import com.example.italianlearningapp.ui.theme.TextMuted
-import com.example.italianlearningapp.ui.theme.TextPrimary
-import com.example.italianlearningapp.ui.theme.TextSecondary
+import com.example.italianlearningapp.ui.theme.SoftPurple
 
 enum class ConjugationTab(val label: String) {
     BASIC("Cơ bản"),
@@ -66,7 +60,8 @@ enum class ConjugationTab(val label: String) {
 
 private data class TenseSection(
     val title: String,
-    val persons: GeminiTensePersonsDto
+    val persons: GeminiTensePersonsDto,
+    val accentColor: Color
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -78,12 +73,14 @@ fun ConjugationBottomSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val colors = AppTheme.colors
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = AmoledSurface,
-        contentColor = TextPrimary
+        containerColor = colors.cardSurface,
+        contentColor = colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         ConjugationSheetContent(
             infinitive = infinitive,
@@ -102,6 +99,7 @@ fun ConjugationSheetContent(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = AppTheme.colors
     var selectedTab by remember { mutableStateOf(ConjugationTab.BASIC) }
     val parsedTenses = remember(conjugation.tensesJson) {
         runCatching {
@@ -109,22 +107,22 @@ fun ConjugationSheetContent(
         }.getOrNull()
     }
 
-    val sections = remember(parsedTenses, selectedTab) {
+    val sections = remember(parsedTenses, selectedTab, colors) {
         if (parsedTenses == null) {
             emptyList()
         } else {
             when (selectedTab) {
                 ConjugationTab.BASIC -> listOf(
-                    TenseSection("Presente", parsedTenses.presente),
-                    TenseSection("Passato Prossimo", parsedTenses.passatoProssimo),
-                    TenseSection("Imperfetto", parsedTenses.imperfetto),
-                    TenseSection("Futuro Semplice", parsedTenses.futuroSemplice)
+                    TenseSection("Presente", parsedTenses.presente, colors.primaryGreen),
+                    TenseSection("Passato Prossimo", parsedTenses.passatoProssimo, colors.skyBlue),
+                    TenseSection("Imperfetto", parsedTenses.imperfetto, colors.warmOrange),
+                    TenseSection("Futuro Semplice", parsedTenses.futuroSemplice, SoftPurple)
                 )
                 ConjugationTab.ADVANCED -> listOf(
-                    TenseSection("Futuro Anteriore", parsedTenses.futuroAnteriore),
-                    TenseSection("Condizionale Presente", parsedTenses.condizionalePresente),
-                    TenseSection("Congiuntivo Presente", parsedTenses.congiuntivoPresente),
-                    TenseSection("Congiuntivo Imperfetto", parsedTenses.congiuntivoImperfetto)
+                    TenseSection("Futuro Anteriore", parsedTenses.futuroAnteriore, SoftPurple),
+                    TenseSection("Condizionale Presente", parsedTenses.condizionalePresente, colors.skyBlue),
+                    TenseSection("Congiuntivo Presente", parsedTenses.congiuntivoPresente, colors.warmOrange),
+                    TenseSection("Congiuntivo Imperfetto", parsedTenses.congiuntivoImperfetto, colors.coralRed)
                 )
             }
         }
@@ -150,32 +148,38 @@ fun ConjugationSheetContent(
                 Text(
                     text = infinitive,
                     style = MaterialTheme.typography.headlineMedium,
-                    color = if (conjugation.isIrregular) SecondaryAccent else TextPrimary
+                    fontWeight = FontWeight.Bold,
+                    color = if (conjugation.isIrregular) colors.skyBlue else colors.textPrimary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                IconButton(
+                Surface(
                     onClick = { onSpeak(infinitive) },
+                    color = colors.skyBlue.copy(alpha = 0.14f),
+                    shape = CircleShape,
                     modifier = Modifier.size(36.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = "Nghe động từ nguyên mẫu",
-                        tint = SecondaryAccent
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = "Nghe động từ nguyên mẫu",
+                            tint = colors.skyBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
             IconButton(onClick = onClose) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Đóng",
-                    tint = TextMuted
+                    tint = colors.textMuted
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Metadata badges: group, auxiliary, participio passato, irregular badge
+        // Metadata badges
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -183,27 +187,28 @@ fun ConjugationSheetContent(
         ) {
             MetaBadge(
                 label = "Nhóm: ${conjugation.verbGroup}",
-                accentColor = TextSecondary
+                accentColor = colors.textSecondary
             )
             MetaBadge(
                 label = "Trợ ĐT: ${conjugation.auxiliaryVerb}",
-                accentColor = PrimaryAccent
+                accentColor = colors.primaryGreen,
+                highlighted = true
             )
             if (conjugation.isIrregular) {
                 MetaBadge(
                     label = "Bất quy tắc",
-                    accentColor = SecondaryAccent,
+                    accentColor = colors.warmOrange,
                     highlighted = true
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Surface(
-            color = AmoledElevatedSurface,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, OutlineDark),
+            color = colors.elevatedSurface,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, colors.cardBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -218,41 +223,50 @@ fun ConjugationSheetContent(
                     Text(
                         text = "Participio Passato",
                         style = MaterialTheme.typography.labelMedium,
-                        color = TextMuted
+                        color = colors.textMuted
                     )
                     Text(
                         text = conjugation.pastParticiple,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (conjugation.isIrregular) SecondaryAccent else TextPrimary
+                        fontWeight = FontWeight.Bold,
+                        color = if (conjugation.isIrregular) colors.skyBlue else colors.textPrimary
                     )
                 }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                    contentDescription = "Nghe Participio Passato",
-                    tint = SecondaryAccent,
-                    modifier = Modifier.size(20.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(colors.skyBlue.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = "Nghe Participio Passato",
+                        tint = colors.skyBlue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Filter Tabs: Cơ bản / Nâng cao
+        // Color-coded tense tabs: Cơ bản (Sky Blue) / Nâng cao (Soft Purple)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(AmoledElevatedSurface)
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.elevatedSurface)
                 .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ConjugationTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
+                val tabColor = if (tab == ConjugationTab.BASIC) colors.skyBlue else SoftPurple
                 Surface(
                     onClick = { selectedTab = tab },
-                    color = if (selected) PrimaryAccent else Color.Transparent,
-                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) tabColor else Color.Transparent,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Box(
@@ -262,7 +276,8 @@ fun ConjugationSheetContent(
                         Text(
                             text = tab.label,
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) Color(0xFF052E16) else TextSecondary
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) Color.White else colors.textSecondary
                         )
                     }
                 }
@@ -275,7 +290,7 @@ fun ConjugationSheetContent(
             Text(
                 text = "Không thể phân tích dữ liệu chia động từ.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
+                color = colors.coralRed,
                 modifier = Modifier.padding(vertical = 24.dp)
             )
         } else {
@@ -304,6 +319,7 @@ private fun TenseTableCard(
     isIrregular: Boolean,
     onSpeak: (String) -> Unit
 ) {
+    val colors = AppTheme.colors
     val rows = remember(section) {
         listOf(
             "io" to section.persons.io,
@@ -316,28 +332,36 @@ private fun TenseTableCard(
     }
 
     Surface(
-        color = AmoledElevatedSurface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isIrregular) SecondaryAccent.copy(alpha = 0.35f) else OutlineDark
-        ),
+        color = colors.elevatedSurface,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, section.accentColor.copy(alpha = 0.35f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = section.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = if (isIrregular) SecondaryAccent else PrimaryAccent
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(section.accentColor)
+                )
+                Text(
+                    text = section.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = section.accentColor
+                )
+            }
             Spacer(modifier = Modifier.height(8.dp))
 
             rows.forEachIndexed { index, (pronoun, conjugatedForm) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable { onSpeak(conjugatedForm) }
                         .padding(vertical = 8.dp, horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -345,33 +369,33 @@ private fun TenseTableCard(
                     Text(
                         text = pronoun,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextMuted,
+                        color = colors.textMuted,
                         modifier = Modifier.width(68.dp)
                     )
                     Text(
                         text = conjugatedForm,
                         style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = if (isIrregular) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isIrregular) SecondaryAccent else TextPrimary,
+                        fontWeight = if (isIrregular) FontWeight.Bold else FontWeight.SemiBold,
+                        color = colors.textPrimary,
                         modifier = Modifier.weight(1f)
                     )
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
-                            .background(AmoledSurface),
+                            .background(colors.cardSurface),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
                             contentDescription = "Nghe $pronoun $conjugatedForm",
-                            tint = SecondaryAccent,
+                            tint = colors.skyBlue,
                             modifier = Modifier.size(16.dp)
                         )
                     }
                 }
                 if (index < rows.lastIndex) {
-                    HorizontalDivider(color = OutlineDark.copy(alpha = 0.7f))
+                    HorizontalDivider(color = colors.cardBorder)
                 }
             }
         }
@@ -384,24 +408,105 @@ private fun MetaBadge(
     accentColor: Color,
     highlighted: Boolean = false
 ) {
+    val colors = AppTheme.colors
     Surface(
-        color = if (highlighted) accentColor.copy(alpha = 0.16f) else AmoledElevatedSurface,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = if (highlighted) 0.6f else 0.25f))
+        color = if (highlighted) accentColor.copy(alpha = 0.14f) else colors.elevatedSurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(
+            1.dp,
+            if (highlighted) accentColor.copy(alpha = 0.45f) else colors.cardBorder
+        )
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
             color = accentColor,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
     }
 }
 
-@Preview(showBackground = true, backgroundColor = 0xFF121212, widthDp = 412)
+@Composable
+fun MissingConjugationDialog(
+    verbTitle: String,
+    isLoading: Boolean,
+    onLoadWithAi: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = AppTheme.colors
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { if (!isLoading) onDismiss() },
+        containerColor = colors.cardSurface,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text(
+                text = "📖 Chưa có bảng chia động từ",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = colors.textPrimary
+            )
+        },
+        text = {
+            Text(
+                text = "Động từ \"$verbTitle\" chưa có bảng chia 8 thì. Bạn có muốn dùng AI tải đầy đủ bảng chia động từ ngay bây giờ (giữ nguyên toàn bộ tiến độ SRS)?",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+        },
+        confirmButton = {
+            ChunkyButton(
+                onClick = onLoadWithAi,
+                enabled = !isLoading,
+                containerColor = colors.skyBlue,
+                depthColor = colors.skyBlueDepth,
+                contentColor = Color.White,
+                minHeight = 44.dp,
+                cornerRadius = 14.dp,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                if (isLoading) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Đang tải...",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                } else {
+                    Text(
+                        text = "✨ Tải bảng chia động từ (AI)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(
+                onClick = onDismiss,
+                enabled = !isLoading
+            ) {
+                Text(
+                    text = "Để sau",
+                    color = colors.textSecondary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    )
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFFFFFFFF, widthDp = 412)
 @Composable
 private fun ConjugationSheetContentPreview() {
-    ItalianLearningAppTheme {
+    ItalianLearningAppTheme(darkTheme = false) {
         val sampleVerb = SampleData.rendersiWord
         ConjugationSheetContent(
             infinitive = sampleVerb.word.italianWord,

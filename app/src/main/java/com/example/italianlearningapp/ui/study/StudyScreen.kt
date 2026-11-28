@@ -1,16 +1,22 @@
 package com.example.italianlearningapp.ui.study
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,14 +34,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.Flip
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.SlowMotionVideo
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -52,13 +59,25 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -69,49 +88,78 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.italianlearningapp.data.local.BilingualExample
+import com.example.italianlearningapp.data.local.SrsProgressEntity
+import com.example.italianlearningapp.data.local.VerbConjugationEntity
+import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.PrepositionGuide
+import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
+import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
+import com.example.italianlearningapp.domain.SwipeIntervalPreview
+import com.example.italianlearningapp.domain.conjugationVerbTitle
+import com.example.italianlearningapp.domain.toMemoryLevel
+import com.example.italianlearningapp.ui.components.ChunkyButton
 import com.example.italianlearningapp.ui.components.ConjugationBottomSheet
+import com.example.italianlearningapp.ui.components.MissingApiKeyDialog
+import com.example.italianlearningapp.ui.components.PrepositionGuideBottomSheet
+import com.example.italianlearningapp.ui.components.RelatedWordsChipsSection
+import com.example.italianlearningapp.ui.components.WordDetailEditSheet
+import com.example.italianlearningapp.ui.components.WordSensesBottomSheet
+import com.example.italianlearningapp.ui.components.decodePrepositionGuideOrNull
+import com.example.italianlearningapp.ui.components.formatPrepositionPillLabel
 import com.example.italianlearningapp.ui.home.formatItalianDisplayWord
 import com.example.italianlearningapp.ui.preview.SampleData
-import com.example.italianlearningapp.ui.theme.AmoledBackground
-import com.example.italianlearningapp.ui.theme.AmoledElevatedSurface
-import com.example.italianlearningapp.ui.theme.AmoledSurface
+import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
-import com.example.italianlearningapp.ui.theme.OutlineDark
-import com.example.italianlearningapp.ui.theme.PrimaryAccent
-import com.example.italianlearningapp.ui.theme.RatingAgainColor
-import com.example.italianlearningapp.ui.theme.RatingEasyColor
-import com.example.italianlearningapp.ui.theme.RatingGoodColor
-import com.example.italianlearningapp.ui.theme.RatingHardColor
-import com.example.italianlearningapp.ui.theme.SecondaryAccent
-import com.example.italianlearningapp.ui.theme.TextMuted
-import com.example.italianlearningapp.ui.theme.TextPrimary
-import com.example.italianlearningapp.ui.theme.TextSecondary
+import com.example.italianlearningapp.ui.theme.OnActionGreen
+import com.example.italianlearningapp.ui.theme.OnCoralAgain
+import com.example.italianlearningapp.ui.theme.OnSkyBlue
+import com.example.italianlearningapp.ui.theme.OnSunnyYellow
+import com.example.italianlearningapp.ui.theme.SoftPurple
+import com.example.italianlearningapp.ui.viewmodel.StudyCardItem
 import com.example.italianlearningapp.ui.viewmodel.StudyUiState
 import com.example.italianlearningapp.ui.viewmodel.StudyViewModel
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @Composable
 fun StudyScreen(
     viewModel: StudyViewModel,
     onNavigateBack: () -> Unit,
+    onOpenAiSettings: () -> Unit,
     onSpeakWord: (String, String?) -> Unit,
-    onSpeakSentence: (String) -> Unit
+    onSpeakWordSlow: (String, String?) -> Unit,
+    onSpeakSentence: (String) -> Unit,
+    existingWordsByNormalizedKey: Map<String, WordWithDetails> = emptyMap(),
+    queuedRelatedNormalizedKeys: Set<String> = emptySet(),
+    onEnqueueRelatedWord: (RelatedWordSuggestion) -> Unit = {},
+    onEnrichWordWithAi: ((WordWithDetails, (Result<WordWithDetails>) -> Unit) -> Unit)? = null,
+    onSaveEditedWord: ((WordEntity, VerbConjugationEntity?) -> Unit)? = null,
+    onDeleteWord: ((Long) -> Unit)? = null
 ) {
     LaunchedEffect(Unit) {
         viewModel.startSession()
     }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    var inspectedRelatedWord by remember { mutableStateOf<WordWithDetails?>(null) }
+    var isEnrichingRelatedWord by remember { mutableStateOf(false) }
 
     StudyScreenContent(
         uiState = uiState,
+        existingWordsByNormalizedKey = existingWordsByNormalizedKey,
+        queuedRelatedNormalizedKeys = queuedRelatedNormalizedKeys,
+        onOpenExistingRelatedWord = { existing -> inspectedRelatedWord = existing },
+        onEnqueueRelatedWord = onEnqueueRelatedWord,
         onNavigateBack = onNavigateBack,
         onFlipCard = viewModel::flipCard,
         onRateCard = viewModel::rateCurrentCard,
+        onUndoSwipe = viewModel::undoLastSwipe,
         onSpeakWord = onSpeakWord,
+        onSpeakWordSlow = onSpeakWordSlow,
         onSpeakSentence = onSpeakSentence,
         onOpenConjugation = viewModel::openConjugationSheet,
         onOpenAiDialog = viewModel::openAiDialog
@@ -120,7 +168,7 @@ fun StudyScreen(
     val currentWord = uiState.currentWord
     if (uiState.showConjugationSheet && currentWord?.verbConjugation != null) {
         ConjugationBottomSheet(
-            infinitive = currentWord.word.italianWord,
+            infinitive = currentWord.word.conjugationVerbTitle(),
             conjugation = currentWord.verbConjugation,
             onSpeak = onSpeakSentence,
             onDismiss = viewModel::closeConjugationSheet
@@ -140,6 +188,55 @@ fun StudyScreen(
             onDismiss = viewModel::closeAiDialog
         )
     }
+
+    inspectedRelatedWord?.let { target ->
+        WordDetailEditSheet(
+            existingWord = target,
+            onSpeak = onSpeakWord,
+            onSpeakSentence = onSpeakSentence,
+            isEnrichingWithAi = isEnrichingRelatedWord,
+            existingWordsByNormalizedKey = existingWordsByNormalizedKey,
+            queuedRelatedNormalizedKeys = queuedRelatedNormalizedKeys,
+            onOpenRelatedWord = { nextExisting -> inspectedRelatedWord = nextExisting },
+            onEnqueueRelatedWord = onEnqueueRelatedWord,
+            onEnrichWithAi = onEnrichWordWithAi?.let { enricher ->
+                {
+                    if (!isEnrichingRelatedWord) {
+                        isEnrichingRelatedWord = true
+                        enricher(target) { result ->
+                            isEnrichingRelatedWord = false
+                            result.onSuccess { enriched -> inspectedRelatedWord = enriched }
+                        }
+                    }
+                }
+            },
+            onSave = { updated ->
+                onSaveEditedWord?.invoke(updated, target.verbConjugation)
+                inspectedRelatedWord = null
+            },
+            onDelete = onDeleteWord?.let { deleter ->
+                { wordId ->
+                    deleter(wordId)
+                    inspectedRelatedWord = null
+                }
+            },
+            onDismiss = {
+                if (!isEnrichingRelatedWord) {
+                    inspectedRelatedWord = null
+                }
+            }
+        )
+    }
+
+    if (uiState.showMissingApiKeyDialog) {
+        MissingApiKeyDialog(
+            onGoToAiSettings = {
+                viewModel.dismissMissingApiKeyDialog()
+                onOpenAiSettings()
+            },
+            onDismiss = viewModel::dismissMissingApiKeyDialog
+        )
+    }
 }
 
 @Composable
@@ -148,15 +245,27 @@ fun StudyScreenContent(
     onNavigateBack: () -> Unit,
     onFlipCard: () -> Unit,
     onRateCard: (ReviewRating) -> Unit,
+    onUndoSwipe: () -> Unit,
     onSpeakWord: (String, String?) -> Unit,
+    onSpeakWordSlow: (String, String?) -> Unit,
     onSpeakSentence: (String) -> Unit,
     onOpenConjugation: () -> Unit,
     onOpenAiDialog: () -> Unit,
+    existingWordsByNormalizedKey: Map<String, WordWithDetails> = emptyMap(),
+    queuedRelatedNormalizedKeys: Set<String> = emptySet(),
+    onOpenExistingRelatedWord: (WordWithDetails) -> Unit = {},
+    onEnqueueRelatedWord: (RelatedWordSuggestion) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val colors = AppTheme.colors
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var sensesSheetTarget by remember { mutableStateOf<Pair<WordWithDetails, List<WordSense>>?>(null) }
+    var prepositionGuideSheetTarget by remember { mutableStateOf<Pair<WordWithDetails, PrepositionGuide>?>(null) }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = AmoledBackground
+        containerColor = colors.background
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -166,6 +275,7 @@ fun StudyScreenContent(
             StudyTopBar(
                 completedCount = uiState.completedCount,
                 totalCount = uiState.initialTotalCount,
+                remainingCount = uiState.dueQueue.size,
                 onNavigateBack = onNavigateBack
             )
 
@@ -177,14 +287,15 @@ fun StudyScreenContent(
                             .fillMaxWidth(),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(color = PrimaryAccent)
+                        CircularProgressIndicator(color = colors.primaryGreen)
                     }
                 }
 
-                uiState.currentWord == null -> {
-                    StudyCompletedState(
+                uiState.currentCard == null -> {
+                    StudyCelebrationState(
                         completedCount = uiState.completedCount,
-                        onBackHome = onNavigateBack,
+                        currentStreak = uiState.currentStreak,
+                        onBackDashboard = onNavigateBack,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -193,59 +304,276 @@ fun StudyScreenContent(
                 }
 
                 else -> {
-                    val card = uiState.currentWord!!
-                    val density = LocalDensity.current.density
-                    val rotation by animateFloatAsState(
-                        targetValue = if (uiState.isFlipped) 180f else 0f,
-                        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
-                        label = "flashcard_flip"
+                    val cardItem = uiState.currentCard!!
+                    val card = cardItem.wordWithDetails
+                    val cardKey = Triple(
+                        card.word.id,
+                        cardItem.isRequeuedInSession,
+                        uiState.completedCount
                     )
 
-                    // Flashcard container (upper ~65%)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .graphicsLayer {
-                                rotationY = rotation
-                                cameraDistance = 12f * density
+                    val offsetX = remember(cardKey) { Animatable(0f) }
+                    var cardWidthPx by remember { mutableFloatStateOf(900f) }
+                    var isCommittingSwipe by remember(cardKey) { mutableStateOf(false) }
+
+                    fun commitSwipeWithAnimation(rating: ReviewRating) {
+                        if (isCommittingSwipe) return
+                        isCommittingSwipe = true
+                        scope.launch {
+                            val targetX = if (rating == ReviewRating.GOOD) {
+                                cardWidthPx * 1.35f
+                            } else {
+                                -cardWidthPx * 1.35f
                             }
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onFlipCard
+                            offsetX.animateTo(
+                                targetValue = targetX,
+                                animationSpec = tween(
+                                    durationMillis = 220,
+                                    easing = FastOutSlowInEasing
+                                )
                             )
+                            onRateCard(rating)
+                        }
+                    }
+
+                    // Brief swipe hint banner for the first card of a session
+                    AnimatedVisibility(
+                        visible = !uiState.hasSwipedFirstCard,
+                        enter = fadeIn(),
+                        exit = fadeOut()
                     ) {
-                        if (rotation <= 90f) {
-                            FlashcardFront(
-                                item = card,
-                                onSpeakWord = {
-                                    onSpeakWord(card.word.italianWord, card.word.article)
-                                }
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer { rotationY = 180f }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                color = colors.elevatedSurface,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, colors.cardBorder)
                             ) {
-                                FlashcardBack(
-                                    item = card,
-                                    onSpeakWord = {
-                                        onSpeakWord(card.word.italianWord, card.word.article)
-                                    },
-                                    onSpeakSentence = onSpeakSentence,
-                                    onOpenConjugation = onOpenConjugation,
-                                    onOpenAiDialog = onOpenAiDialog
+                                Text(
+                                    text = "← Vuốt trái: Quên  |  Vuốt phải: Nhớ →",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                 )
                             }
                         }
                     }
 
-                    // Bottom thumb-reachable area (~35% zone)
+                    // Swipeable Flashcard Container
+                    key(cardKey) {
+                        val density = LocalDensity.current.density
+                        val rotationYFlip by animateFloatAsState(
+                            targetValue = if (uiState.isFlipped) 180f else 0f,
+                            animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+                            label = "flashcard_flip"
+                        )
+
+                        val thresholdPx = (cardWidthPx * 0.30f).coerceAtLeast(140f)
+                        val currentOffset = offsetX.value
+                        val dragProgress = (abs(currentOffset) / thresholdPx).coerceIn(0f, 1f)
+                        val isDraggingRight = currentOffset > 0f
+                        val isDraggingLeft = currentOffset < 0f
+                        val cardTiltDegrees = ((currentOffset / cardWidthPx.coerceAtLeast(1f)) * 12f)
+                            .coerceIn(-14f, 14f)
+
+                        val dynamicBorderColor = when {
+                            isDraggingRight -> lerp(colors.cardBorder, colors.primaryGreen, dragProgress)
+                            isDraggingLeft -> lerp(colors.cardBorder, colors.coralRed, dragProgress)
+                            else -> colors.cardBorder
+                        }
+                        val tintOverlayColor = when {
+                            isDraggingRight -> colors.primaryGreen.copy(alpha = 0.14f * dragProgress)
+                            isDraggingLeft -> colors.coralRed.copy(alpha = 0.14f * dragProgress)
+                            else -> Color.Transparent
+                        }
+
+                        var crossedThreshold by remember { mutableStateOf(false) }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .onSizeChanged { size ->
+                                    if (size.width > 0) {
+                                        cardWidthPx = size.width.toFloat()
+                                    }
+                                }
+                                .graphicsLayer {
+                                    translationX = currentOffset
+                                    rotationZ = cardTiltDegrees
+                                }
+                                .pointerInput(cardKey) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = {
+                                            crossedThreshold = false
+                                        },
+                                        onHorizontalDrag = { _, dragAmount ->
+                                            if (!isCommittingSwipe) {
+                                                scope.launch {
+                                                    val nextValue = offsetX.value + dragAmount
+                                                    offsetX.snapTo(nextValue)
+                                                    val nowCrossed = abs(nextValue) >= thresholdPx
+                                                    if (nowCrossed && !crossedThreshold) {
+                                                        crossedThreshold = true
+                                                        haptic.performHapticFeedback(
+                                                            HapticFeedbackType.LongPress
+                                                        )
+                                                    } else if (!nowCrossed && crossedThreshold) {
+                                                        crossedThreshold = false
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            if (!isCommittingSwipe) {
+                                                scope.launch {
+                                                    offsetX.animateTo(
+                                                        targetValue = 0f,
+                                                        animationSpec = spring(
+                                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                            stiffness = Spring.StiffnessMedium
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            if (!isCommittingSwipe) {
+                                                when {
+                                                    offsetX.value >= thresholdPx -> {
+                                                        commitSwipeWithAnimation(ReviewRating.GOOD)
+                                                    }
+
+                                                    offsetX.value <= -thresholdPx -> {
+                                                        commitSwipeWithAnimation(ReviewRating.AGAIN)
+                                                    }
+
+                                                    else -> {
+                                                        scope.launch {
+                                                            offsetX.animateTo(
+                                                                targetValue = 0f,
+                                                                animationSpec = spring(
+                                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                                    stiffness = Spring.StiffnessMedium
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                        ) {
+                            // 3D Flip Layer (tap to flip works smoothly without conflicting with horizontal drag)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        rotationY = rotationYFlip
+                                        cameraDistance = 12f * density
+                                    }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onFlipCard
+                                    )
+                            ) {
+                                if (rotationYFlip <= 90f) {
+                                    FlashcardFront(
+                                        item = card,
+                                        isRequeuedInSession = cardItem.isRequeuedInSession,
+                                        borderColor = dynamicBorderColor,
+                                        onSpeakNormal = {
+                                            onSpeakWord(card.word.italianWord, card.word.article)
+                                        },
+                                        onSpeakSlow = {
+                                            onSpeakWordSlow(card.word.italianWord, card.word.article)
+                                        }
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer { rotationY = 180f }
+                                    ) {
+                                        FlashcardBack(
+                                            item = card,
+                                            isRequeuedInSession = cardItem.isRequeuedInSession,
+                                            borderColor = dynamicBorderColor,
+                                            existingWordsByNormalizedKey = existingWordsByNormalizedKey,
+                                            queuedRelatedNormalizedKeys = queuedRelatedNormalizedKeys,
+                                            onOpenExistingRelatedWord = onOpenExistingRelatedWord,
+                                            onEnqueueRelatedWord = onEnqueueRelatedWord,
+                                            onSpeakWord = {
+                                                onSpeakWord(card.word.italianWord, card.word.article)
+                                            },
+                                            onSpeakSlow = {
+                                                onSpeakWordSlow(card.word.italianWord, card.word.article)
+                                            },
+                                            onSpeakSentence = onSpeakSentence,
+                                            onOpenSenses = { senses ->
+                                                sensesSheetTarget = card to senses
+                                            },
+                                            onOpenPrepositionGuide = { guide ->
+                                                prepositionGuideSheetTarget = card to guide
+                                            },
+                                            onOpenConjugation = onOpenConjugation,
+                                            onOpenAiDialog = onOpenAiDialog
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Soft color tint overlay during swipe
+                            if (dragProgress > 0.02f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .background(tintOverlayColor)
+                                )
+                            }
+
+                            // Tinder-style rotating stamp badges (drawn outside flip layer so never mirrored)
+                            if (isDraggingRight && dragProgress > 0.08f) {
+                                SwipeStampBadge(
+                                    title = "NHỚ ✓",
+                                    subtitle = uiState.swipePreview.rememberedLong,
+                                    color = colors.primaryGreen,
+                                    rotationDegrees = -12f,
+                                    alpha = dragProgress,
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(top = 34.dp, start = 24.dp)
+                                )
+                            }
+
+                            if (isDraggingLeft && dragProgress > 0.08f) {
+                                SwipeStampBadge(
+                                    title = "QUÊN ✕",
+                                    subtitle = uiState.swipePreview.forgotLong,
+                                    color = colors.coralRed,
+                                    rotationDegrees = 12f,
+                                    alpha = dragProgress,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 34.dp, end = 24.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom One-Handed Swipe Controls: Left Quên | Center Undo | Right Nhớ
                     Surface(
-                        color = AmoledSurface,
+                        color = colors.cardSurface,
+                        shadowElevation = 6.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -253,48 +581,42 @@ fun StudyScreenContent(
                                 .fillMaxWidth()
                                 .navigationBarsPadding()
                         ) {
-                            HorizontalDivider(color = OutlineDark)
-                            Box(
+                            HorizontalDivider(color = colors.cardBorder)
+                            SwipeActionBottomBar(
+                                swipePreview = uiState.swipePreview,
+                                canUndo = uiState.canUndo,
+                                onForgot = { commitSwipeWithAnimation(ReviewRating.AGAIN) },
+                                onUndo = onUndoSwipe,
+                                onRemembered = { commitSwipeWithAnimation(ReviewRating.GOOD) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 16.dp)
-                            ) {
-                                if (!uiState.isFlipped) {
-                                    Button(
-                                        onClick = onFlipCard,
-                                        shape = RoundedCornerShape(16.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = PrimaryAccent,
-                                            contentColor = Color(0xFF052E16)
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(60.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Flip,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "Lật thẻ để xem nghĩa",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                } else {
-                                    SrsRatingBar(
-                                        intervalPreviews = uiState.intervalPreviews,
-                                        onRate = onRateCard
-                                    )
-                                }
-                            }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    sensesSheetTarget?.let { (targetWord, senses) ->
+        WordSensesBottomSheet(
+            displayWord = formatItalianDisplayWord(targetWord.word),
+            lemma = targetWord.word.lemma,
+            senses = senses,
+            onSpeakSentence = onSpeakSentence,
+            onDismiss = { sensesSheetTarget = null }
+        )
+    }
+
+    prepositionGuideSheetTarget?.let { (targetWord, guide) ->
+        PrepositionGuideBottomSheet(
+            displayWord = formatItalianDisplayWord(targetWord.word),
+            lemma = targetWord.word.lemma,
+            guide = guide,
+            onSpeakSentence = onSpeakSentence,
+            onDismiss = { prepositionGuideSheetTarget = null }
+        )
     }
 }
 
@@ -302,59 +624,64 @@ fun StudyScreenContent(
 private fun StudyTopBar(
     completedCount: Int,
     totalCount: Int,
+    remainingCount: Int,
     onNavigateBack: () -> Unit
 ) {
-    Column(
+    val colors = AppTheme.colors
+    val targetProgress = if (totalCount <= 0) {
+        1f
+    } else {
+        (completedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
+    }
+    val animatedProgress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "study_progress"
+    )
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        IconButton(
+            onClick = onNavigateBack,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(colors.cardSurface)
         ) {
-            IconButton(onClick = onNavigateBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Quay lại",
-                    tint = TextPrimary
-                )
-            }
-
-            Text(
-                text = "Phiên ôn tập",
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Đóng phiên ôn tập",
+                tint = colors.textPrimary
             )
-
-            Surface(
-                color = AmoledSurface,
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, OutlineDark)
-            ) {
-                val displayCurrent = if (totalCount == 0) 0 else minOf(completedCount + 1, totalCount)
-                Text(
-                    text = "$displayCurrent / $totalCount",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = PrimaryAccent,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                )
-            }
         }
 
-        if (totalCount > 0) {
-            Spacer(modifier = Modifier.height(6.dp))
-            LinearProgressIndicator(
-                progress = { (completedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) },
-                color = PrimaryAccent,
-                trackColor = AmoledElevatedSurface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .padding(horizontal = 4.dp)
-                    .clip(RoundedCornerShape(2.dp))
+        LinearProgressIndicator(
+            progress = { animatedProgress },
+            color = colors.primaryGreen,
+            trackColor = colors.elevatedSurface,
+            modifier = Modifier
+                .weight(1f)
+                .height(12.dp)
+                .clip(RoundedCornerShape(999.dp))
+        )
+
+        Surface(
+            color = colors.cardSurface,
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.5.dp, colors.cardBorder)
+        ) {
+            Text(
+                text = if (remainingCount > 0) "Còn $remainingCount" else "$completedCount/$totalCount",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = colors.primaryGreen,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
         }
     }
@@ -363,64 +690,134 @@ private fun StudyTopBar(
 @Composable
 private fun FlashcardFront(
     item: WordWithDetails,
-    onSpeakWord: () -> Unit
+    isRequeuedInSession: Boolean,
+    borderColor: Color,
+    onSpeakNormal: () -> Unit,
+    onSpeakSlow: () -> Unit
 ) {
+    val colors = AppTheme.colors
     val word = item.word
+    val memoryLevel = remember(item.srsProgress) { item.srsProgress.toMemoryLevel() }
+
     Surface(
-        color = AmoledSurface,
+        color = colors.cardSurface,
         shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, OutlineDark),
+        border = BorderStroke(2.dp, borderColor),
+        shadowElevation = 6.dp,
         modifier = Modifier.fillMaxSize()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp),
+                .padding(22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ChipBadge(label = word.partOfSpeech, color = SecondaryAccent)
-                ChipBadge(label = word.cefrLevel, color = PrimaryAccent)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChipBadge(label = word.partOfSpeech, color = colors.skyBlue)
+                    ChipBadge(label = word.cefrLevel, color = SoftPurple)
+                    ChipBadge(label = memoryLevel.shortLabel, color = memoryLevel.color)
+                }
+
+                MemoryStatStrip(
+                    progress = item.srsProgress,
+                    isRequeuedInSession = isRequeuedInSession
+                )
             }
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
                 Text(
                     text = formatItalianDisplayWord(word),
                     style = MaterialTheme.typography.displaySmall,
-                    color = TextPrimary,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.textPrimary,
                     textAlign = TextAlign.Center
                 )
 
-                Surface(
-                    onClick = onSpeakWord,
-                    color = SecondaryAccent.copy(alpha = 0.16f),
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, SecondaryAccent.copy(alpha = 0.5f)),
-                    modifier = Modifier.size(68.dp)
+                // Two circular audio buttons side-by-side: Normal (1.0x) and Slow (0.75x)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = "Phát âm ${word.italianWord}",
-                            tint = SecondaryAccent,
-                            modifier = Modifier.size(32.dp)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            onClick = onSpeakNormal,
+                            color = colors.skyBlue,
+                            shape = CircleShape,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.size(64.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = "Nghe tốc độ thường",
+                                    tint = OnSkyBlue,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Chuẩn 1.0x",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textSecondary
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            onClick = onSpeakSlow,
+                            color = colors.sunnyYellow,
+                            shape = CircleShape,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.size(64.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SlowMotionVideo,
+                                    contentDescription = "Nghe tốc độ chậm",
+                                    tint = OnSunnyYellow,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Chậm 0.75x",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textSecondary
                         )
                     }
                 }
             }
 
-            Text(
-                text = "Chạm để lật thẻ",
-                style = MaterialTheme.typography.labelMedium,
-                color = TextMuted
-            )
+            Surface(
+                color = colors.elevatedSurface,
+                shape = RoundedCornerShape(999.dp)
+            ) {
+                Text(
+                    text = "Chạm vào thẻ để lật",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
         }
     }
 }
@@ -428,24 +825,51 @@ private fun FlashcardFront(
 @Composable
 private fun FlashcardBack(
     item: WordWithDetails,
+    isRequeuedInSession: Boolean,
+    borderColor: Color,
+    existingWordsByNormalizedKey: Map<String, WordWithDetails>,
+    queuedRelatedNormalizedKeys: Set<String>,
+    onOpenExistingRelatedWord: (WordWithDetails) -> Unit,
+    onEnqueueRelatedWord: (RelatedWordSuggestion) -> Unit,
     onSpeakWord: () -> Unit,
+    onSpeakSlow: () -> Unit,
     onSpeakSentence: (String) -> Unit,
+    onOpenSenses: (List<WordSense>) -> Unit,
+    onOpenPrepositionGuide: (PrepositionGuide) -> Unit,
     onOpenConjugation: () -> Unit,
     onOpenAiDialog: () -> Unit
 ) {
+    val colors = AppTheme.colors
     val word = item.word
+    val memoryLevel = remember(item.srsProgress) { item.srsProgress.toMemoryLevel() }
     val examples = remember(word.examplesJson) {
         runCatching {
             GeminiService.defaultJson().decodeFromString<List<BilingualExample>>(word.examplesJson)
         }.getOrDefault(emptyList())
     }
-    val canShowConjugation =
-        word.partOfSpeech.equals("verbo", ignoreCase = true) && item.verbConjugation != null
+    val senses = remember(word.sensesJson) {
+        runCatching {
+            GeminiService.defaultJson().decodeFromString<List<WordSense>>(word.sensesJson)
+        }.getOrDefault(emptyList())
+    }
+    val relatedWords = remember(word.relatedWordsJson) {
+        runCatching {
+            GeminiService.defaultJson()
+                .decodeFromString<List<RelatedWordSuggestion>>(word.relatedWordsJson)
+        }.getOrDefault(emptyList())
+    }
+    val prepositionGuide = remember(word.prepositionGuideJson) {
+        decodePrepositionGuideOrNull(word.prepositionGuideJson)
+    }
+    val showLemmaBadge = !word.lemma.isNullOrBlank() &&
+        !word.lemma.equals(word.italianWord, ignoreCase = true)
+    val canShowConjugation = item.verbConjugation != null
 
     Surface(
-        color = AmoledSurface,
+        color = colors.cardSurface,
         shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, OutlineDark),
+        border = BorderStroke(2.dp, borderColor),
+        shadowElevation = 6.dp,
         modifier = Modifier.fillMaxSize()
     ) {
         Column(
@@ -455,7 +879,12 @@ private fun FlashcardBack(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header with Italian word + pronunciation
+            MemoryStatStrip(
+                progress = item.srsProgress,
+                isRequeuedInSession = isRequeuedInSession
+            )
+
+            // Header with Italian word + audio controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -463,84 +892,142 @@ private fun FlashcardBack(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ChipBadge(label = word.partOfSpeech, color = SecondaryAccent)
-                        ChipBadge(label = word.cefrLevel, color = PrimaryAccent)
+                        ChipBadge(label = word.partOfSpeech, color = colors.skyBlue)
+                        ChipBadge(label = word.cefrLevel, color = SoftPurple)
+                        ChipBadge(label = memoryLevel.shortLabel, color = memoryLevel.color)
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = formatItalianDisplayWord(word),
                         style = MaterialTheme.typography.headlineMedium,
-                        color = TextPrimary
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.textPrimary
                     )
+                    if (showLemmaBadge) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Surface(
+                            color = SoftPurple.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = "Từ gốc: ${word.lemma}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = SoftPurple,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                 }
-                IconButton(
-                    onClick = onSpeakWord,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(AmoledElevatedSurface)
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        onClick = onSpeakWord,
+                        color = colors.skyBlue.copy(alpha = 0.14f),
+                        shape = CircleShape,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = "Nghe phát âm chuẩn",
+                                tint = colors.skyBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onSpeakSlow,
+                        color = colors.sunnyYellow.copy(alpha = 0.25f),
+                        shape = CircleShape,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.SlowMotionVideo,
+                                contentDescription = "Nghe phát âm chậm",
+                                tint = colors.sunnyYellowDepth,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Clear Vietnamese meaning
+            Text(
+                text = word.meaningVi,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = colors.primaryGreen
+            )
+
+            // Expandable multi-sense dictionary pill button when > 1 sense is available
+            if (senses.size > 1) {
+                Surface(
+                    onClick = { onOpenSenses(senses) },
+                    color = SoftPurple.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, SoftPurple.copy(alpha = 0.4f))
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = "Nghe phát âm",
-                        tint = SecondaryAccent
+                    Text(
+                        text = "📚 Xem đủ ${senses.size} trường nghĩa",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = SoftPurple,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     )
                 }
             }
 
-            // Vietnamese meaning
-            Text(
-                text = word.meaningVi,
-                style = MaterialTheme.typography.titleLarge,
-                color = PrimaryAccent
-            )
-
-            // Usage nuance note
+            // Soft tinted nuance note box
             if (word.nuanceNote.isNotBlank()) {
                 Surface(
-                    color = AmoledElevatedSurface,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, OutlineDark),
+                    color = colors.nuanceTintBg,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, colors.goldenBannerBorder.copy(alpha = 0.65f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = "Sắc thái & Cách dùng",
                             style = MaterialTheme.typography.labelMedium,
-                            color = SecondaryAccent
+                            fontWeight = FontWeight.Bold,
+                            color = colors.warmOrange
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = word.nuanceNote,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary
+                            color = colors.textPrimary
                         )
                     }
                 }
             }
 
-            // Mandatory Examples section
+            // Bilingual Examples section
             Text(
                 text = "Ví dụ ngữ cảnh",
                 style = MaterialTheme.typography.labelLarge,
-                color = TextPrimary
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
             )
 
             if (examples.isEmpty()) {
                 Text(
                     text = "Chưa có câu ví dụ cho từ này.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = TextMuted
+                    color = colors.textMuted
                 )
             } else {
                 examples.take(2).forEach { example ->
                     Surface(
-                        color = AmoledElevatedSurface,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, OutlineDark),
+                        color = colors.elevatedSurface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, colors.cardBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -553,79 +1040,182 @@ private fun FlashcardBack(
                                 Text(
                                     text = highlightTargetWordInSentence(
                                         sentence = example.italian,
-                                        targetWord = word.italianWord
+                                        targetWord = word.italianWord,
+                                        highlightColor = colors.primaryGreen
                                     ),
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = TextPrimary
+                                    color = colors.textPrimary
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = example.vietnamese,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = TextMuted
+                                    color = colors.textSecondary
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            IconButton(
+                            Surface(
                                 onClick = { onSpeakSentence(example.italian) },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(AmoledSurface)
+                                color = colors.cardSurface,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier.size(36.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = "Nghe câu ví dụ",
-                                    tint = SecondaryAccent,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                        contentDescription = "Nghe câu ví dụ",
+                                        tint = colors.skyBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Action buttons row inside back of card
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (canShowConjugation) {
+            if (relatedWords.isNotEmpty()) {
+                RelatedWordsChipsSection(
+                    relatedWords = relatedWords,
+                    existingWordsByNormalizedKey = existingWordsByNormalizedKey,
+                    queuedNormalizedKeys = queuedRelatedNormalizedKeys,
+                    onOpenExistingWord = onOpenExistingRelatedWord,
+                    onEnqueueRelatedWord = onEnqueueRelatedWord
+                )
+            }
+
+            // Sleek pill buttons: Giới từ đi kèm, Chia động từ (verbo) & Hỏi AI
+            if (prepositionGuide != null) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedButton(
-                        onClick = onOpenConjugation,
-                        border = BorderStroke(1.dp, SecondaryAccent.copy(alpha = 0.65f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SecondaryAccent),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                        onClick = { onOpenPrepositionGuide(prepositionGuide) },
+                        border = BorderStroke(1.5.dp, colors.warmOrange.copy(alpha = 0.7f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = colors.warmOrange.copy(alpha = 0.13f),
+                            contentColor = colors.warmOrange
+                        ),
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.height(44.dp)
+                    ) {
+                        Text(
+                            text = formatPrepositionPillLabel(prepositionGuide),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    if (canShowConjugation) {
+                        OutlinedButton(
+                            onClick = onOpenConjugation,
+                            border = BorderStroke(1.5.dp, colors.skyBlue.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = colors.skyBlue.copy(alpha = 0.1f),
+                                contentColor = colors.skyBlue
+                            ),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.height(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Chia động từ",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenAiDialog,
+                        border = BorderStroke(1.5.dp, colors.primaryGreen.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = colors.primaryGreen.copy(alpha = 0.1f),
+                            contentColor = colors.primaryGreen
+                        ),
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.height(44.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Hỏi AI",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (canShowConjugation) {
+                        OutlinedButton(
+                            onClick = onOpenConjugation,
+                            border = BorderStroke(1.5.dp, colors.skyBlue.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = colors.skyBlue.copy(alpha = 0.1f),
+                                contentColor = colors.skyBlue
+                            ),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Chia động từ",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenAiDialog,
+                        border = BorderStroke(1.5.dp, colors.primaryGreen.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = colors.primaryGreen.copy(alpha = 0.1f),
+                            contentColor = colors.primaryGreen
+                        ),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Chia động từ", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "Hỏi AI",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                }
-
-                OutlinedButton(
-                    onClick = onOpenAiDialog,
-                    border = BorderStroke(1.dp, PrimaryAccent.copy(alpha = 0.65f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryAccent),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Hỏi AI", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -633,82 +1223,381 @@ private fun FlashcardBack(
 }
 
 @Composable
-private fun SrsRatingBar(
-    intervalPreviews: Map<ReviewRating, String>,
-    onRate: (ReviewRating) -> Unit
+private fun MemoryStatStrip(
+    progress: SrsProgressEntity,
+    isRequeuedInSession: Boolean
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    val colors = AppTheme.colors
+    val isStruggling = SrsScheduler.isStruggling(progress)
+
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        RatingButton(
-            label = "Quên",
-            intervalLabel = intervalPreviews[ReviewRating.AGAIN] ?: "10p",
-            accentColor = RatingAgainColor,
-            onClick = { onRate(ReviewRating.AGAIN) },
-            modifier = Modifier.weight(1f)
-        )
-        RatingButton(
-            label = "Khó",
-            intervalLabel = intervalPreviews[ReviewRating.HARD] ?: "1n",
-            accentColor = RatingHardColor,
-            onClick = { onRate(ReviewRating.HARD) },
-            modifier = Modifier.weight(1f)
-        )
-        RatingButton(
-            label = "Nhớ",
-            intervalLabel = intervalPreviews[ReviewRating.GOOD] ?: "1n",
-            accentColor = RatingGoodColor,
-            onClick = { onRate(ReviewRating.GOOD) },
-            modifier = Modifier.weight(1f)
-        )
-        RatingButton(
-            label = "Dễ",
-            intervalLabel = intervalPreviews[ReviewRating.EASY] ?: "4n",
-            accentColor = RatingEasyColor,
-            onClick = { onRate(ReviewRating.EASY) },
-            modifier = Modifier.weight(1f)
-        )
+        Surface(
+            color = colors.elevatedSurface,
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, colors.cardBorder)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "✓ ${progress.rememberCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.primaryGreen
+                )
+                Text(
+                    text = "✕ ${progress.forgetCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.coralRed
+                )
+            }
+        }
+
+        if (isStruggling) {
+            Surface(
+                color = colors.coralRed.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, colors.coralRed.copy(alpha = 0.4f))
+            ) {
+                Text(
+                    text = "Hay quên",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.coralRed,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        if (isRequeuedInSession) {
+            Surface(
+                color = colors.warmOrange.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, colors.warmOrange.copy(alpha = 0.45f))
+            ) {
+                Text(
+                    text = "Ôn lại trong phiên",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.warmOrange,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun RatingButton(
-    label: String,
-    intervalLabel: String,
-    accentColor: Color,
-    onClick: () -> Unit,
+private fun SwipeStampBadge(
+    title: String,
+    subtitle: String,
+    color: Color,
+    rotationDegrees: Float,
+    alpha: Float,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        onClick = onClick,
-        color = accentColor.copy(alpha = 0.14f),
+        color = AppTheme.colors.cardSurface.copy(alpha = 0.94f),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
-        modifier = modifier.height(68.dp)
+        border = BorderStroke(3.dp, color),
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .alpha(alpha)
+            .graphicsLayer { rotationZ = rotationDegrees }
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = accentColor
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Black,
+                color = color
             )
-            Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = intervalLabel,
+                text = subtitle,
                 style = MaterialTheme.typography.labelMedium,
-                color = TextSecondary
+                fontWeight = FontWeight.Bold,
+                color = color
             )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SwipeActionBottomBar(
+    swipePreview: SwipeIntervalPreview,
+    canUndo: Boolean,
+    onForgot: () -> Unit,
+    onUndo: () -> Unit,
+    onRemembered: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Left: Red ChunkyButton ("✕ Quên")
+        ChunkyButton(
+            onClick = onForgot,
+            containerColor = colors.coralRed,
+            depthColor = colors.coralRedDepth,
+            contentColor = OnCoralAgain,
+            cornerRadius = 18.dp,
+            depth = 4.dp,
+            minHeight = 58.dp,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "✕ Quên",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = OnCoralAgain
+                )
+                Text(
+                    text = swipePreview.forgotShort,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OnCoralAgain.copy(alpha = 0.9f)
+                )
+            }
+        }
+
+        // Center: Undo icon button ("Hoàn tác")
+        Surface(
+            onClick = onUndo,
+            enabled = canUndo,
+            color = if (canUndo) colors.elevatedSurface else colors.elevatedSurface.copy(alpha = 0.5f),
+            shape = CircleShape,
+            border = BorderStroke(
+                1.5.dp,
+                if (canUndo) colors.skyBlue.copy(alpha = 0.55f) else colors.cardBorder
+            ),
+            modifier = Modifier.size(54.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Undo,
+                    contentDescription = "Hoàn tác",
+                    tint = if (canUndo) colors.skyBlue else colors.textMuted,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+
+        // Right: Green ChunkyButton ("✓ Nhớ")
+        ChunkyButton(
+            onClick = onRemembered,
+            containerColor = colors.primaryGreen,
+            depthColor = colors.primaryGreenDepth,
+            contentColor = OnActionGreen,
+            cornerRadius = 18.dp,
+            depth = 4.dp,
+            minHeight = 58.dp,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "✓ Nhớ",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = OnActionGreen
+                )
+                Text(
+                    text = swipePreview.rememberedShort,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OnActionGreen.copy(alpha = 0.9f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudyCelebrationState(
+    completedCount: Int,
+    currentStreak: Int,
+    onBackDashboard: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+    var animateBadge by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        animateBadge = true
+    }
+
+    val badgeScale by animateFloatAsState(
+        targetValue = if (animateBadge) 1f else 0.35f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessLow
+        ),
+        label = "celebration_badge_scale"
+    )
+
+    Column(
+        modifier = modifier.navigationBarsPadding(),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .scale(badgeScale)
+                .size(116.dp)
+                .clip(CircleShape)
+                .background(colors.sunnyYellow.copy(alpha = 0.24f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(86.dp)
+                    .clip(CircleShape)
+                    .background(colors.sunnyYellow),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.EmojiEvents,
+                    contentDescription = null,
+                    tint = OnSunnyYellow,
+                    modifier = Modifier.size(48.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        Text(
+            text = if (completedCount > 0) {
+                "Tuyệt vời! Bạn đã hoàn thành Thời điểm vàng!"
+            } else {
+                "Không có từ nào đến hạn ôn tập!"
+            },
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.ExtraBold,
+            color = colors.textPrimary,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text(
+            text = if (completedCount > 0) {
+                "Bạn vừa ôn xong $completedCount từ tiếng Ý. Hệ thống SRS sẽ nhắc bạn đúng lúc trước khi quên!"
+            } else {
+                "Tất cả từ vựng đều đang được ghi nhớ rất tốt. Hẹn gặp lại bạn ở đợt ôn kế tiếp!"
+            },
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.textSecondary,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (completedCount > 0) {
+                Surface(
+                    color = colors.cardSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.5.dp, colors.primaryGreen.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "$completedCount từ",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = colors.primaryGreen
+                        )
+                        Text(
+                            text = "Đã ôn xong",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = colors.cardSurface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.5.dp, colors.warmOrange.copy(alpha = 0.5f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocalFireDepartment,
+                            contentDescription = null,
+                            tint = colors.warmOrange,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "${maxOf(currentStreak, if (completedCount > 0) 1 else 0)} ngày",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = colors.warmOrange
+                        )
+                    }
+                    Text(
+                        text = "Chuỗi học tập",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(28.dp))
+
+        ChunkyButton(
+            onClick = onBackDashboard,
+            containerColor = colors.primaryGreen,
+            depthColor = colors.primaryGreenDepth,
+            contentColor = OnActionGreen,
+            minHeight = 56.dp,
+            cornerRadius = 18.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Về màn hình Ôn tập",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
+    }
+}
+
 @Composable
 private fun AiGrammarDialog(
     word: String,
@@ -721,6 +1610,7 @@ private fun AiGrammarDialog(
     onSubmit: (String?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = AppTheme.colors
     val quickPrompts = remember {
         listOf(
             "Giới từ đi kèm?",
@@ -732,9 +1622,9 @@ private fun AiGrammarDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            color = AmoledSurface,
-            shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, OutlineDark),
+            color = colors.cardSurface,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.5.dp, colors.cardBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -746,12 +1636,13 @@ private fun AiGrammarDialog(
                 Text(
                     text = "Hỏi AI về \"$word\"",
                     style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
                 )
                 Text(
                     text = meaningVi,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = TextMuted
+                    color = colors.textSecondary
                 )
 
                 FlowRow(
@@ -761,14 +1652,15 @@ private fun AiGrammarDialog(
                     quickPrompts.forEach { preset ->
                         Surface(
                             onClick = { onSubmit(preset) },
-                            color = AmoledElevatedSurface,
+                            color = colors.skyBlue.copy(alpha = 0.12f),
                             shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, SecondaryAccent.copy(alpha = 0.4f))
+                            border = BorderStroke(1.dp, colors.skyBlue.copy(alpha = 0.45f))
                         ) {
                             Text(
                                 text = preset,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = SecondaryAccent,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.skyBlue,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
@@ -782,30 +1674,32 @@ private fun AiGrammarDialog(
                     OutlinedTextField(
                         value = question,
                         onValueChange = onQuestionChange,
-                        placeholder = { Text("Đặt câu hỏi ngữ pháp...", color = TextMuted) },
+                        placeholder = {
+                            Text("Đặt câu hỏi ngữ pháp...", color = colors.textMuted)
+                        },
                         maxLines = 3,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = PrimaryAccent,
-                            unfocusedBorderColor = OutlineDark,
-                            focusedContainerColor = AmoledElevatedSurface,
-                            unfocusedContainerColor = AmoledElevatedSurface,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary
+                            focusedBorderColor = colors.primaryGreen,
+                            unfocusedBorderColor = colors.cardBorder,
+                            focusedContainerColor = colors.elevatedSurface,
+                            unfocusedContainerColor = colors.elevatedSurface,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f)
                     )
 
                     Surface(
                         onClick = { if (!isLoading && question.isNotBlank()) onSubmit(null) },
-                        color = PrimaryAccent,
-                        shape = RoundedCornerShape(14.dp),
+                        color = colors.primaryGreen,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.size(52.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (isLoading) {
                                 CircularProgressIndicator(
-                                    color = Color(0xFF052E16),
+                                    color = OnActionGreen,
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -813,7 +1707,7 @@ private fun AiGrammarDialog(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Send,
                                     contentDescription = "Gửi câu hỏi",
-                                    tint = Color(0xFF052E16)
+                                    tint = OnActionGreen
                                 )
                             }
                         }
@@ -824,15 +1718,15 @@ private fun AiGrammarDialog(
                     Text(
                         text = error,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = RatingAgainColor
+                        color = colors.coralRed
                     )
                 }
 
                 if (answer != null) {
                     Surface(
-                        color = AmoledElevatedSurface,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, OutlineDark),
+                        color = colors.elevatedSurface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, colors.cardBorder),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(180.dp)
@@ -840,7 +1734,7 @@ private fun AiGrammarDialog(
                         Text(
                             text = answer,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary,
+                            color = colors.textPrimary,
                             modifier = Modifier
                                 .verticalScroll(rememberScrollState())
                                 .padding(12.dp)
@@ -854,9 +1748,9 @@ private fun AiGrammarDialog(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        border = BorderStroke(1.dp, OutlineDark),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary),
-                        shape = RoundedCornerShape(12.dp)
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.textSecondary),
+                        shape = RoundedCornerShape(14.dp)
                     ) {
                         Text("Đóng")
                     }
@@ -867,68 +1761,16 @@ private fun AiGrammarDialog(
 }
 
 @Composable
-private fun StudyCompletedState(
-    completedCount: Int,
-    onBackHome: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.CheckCircleOutline,
-            contentDescription = null,
-            tint = PrimaryAccent,
-            modifier = Modifier.size(72.dp)
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = if (completedCount > 0) {
-                "Tuyệt vời! Bạn đã ôn xong $completedCount từ."
-            } else {
-                "Không có từ nào đến hạn ôn tập!"
-            },
-            style = MaterialTheme.typography.titleLarge,
-            color = TextPrimary,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Hệ thống SRS sẽ nhắc bạn đúng lúc trước khi bạn quên.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextMuted,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(24.dp))
-        Button(
-            onClick = onBackHome,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = PrimaryAccent,
-                contentColor = Color(0xFF052E16)
-            ),
-            shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp)
-        ) {
-            Text(
-                text = "Quay về trang chủ",
-                style = MaterialTheme.typography.labelLarge
-            )
-        }
-    }
-}
-
-@Composable
 private fun ChipBadge(label: String, color: Color) {
     Surface(
         color = color.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.4f))
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
             color = color,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
@@ -937,7 +1779,8 @@ private fun ChipBadge(label: String, color: Color) {
 
 internal fun highlightTargetWordInSentence(
     sentence: String,
-    targetWord: String
+    targetWord: String,
+    highlightColor: Color = Color(0xFF58CC02)
 ): AnnotatedString {
     val tokens = targetWord
         .trim()
@@ -964,7 +1807,7 @@ internal fun highlightTargetWordInSentence(
         regex.findAll(sentence).forEach { match ->
             addStyle(
                 style = SpanStyle(
-                    color = PrimaryAccent,
+                    color = highlightColor,
                     fontWeight = FontWeight.Bold
                 ),
                 start = match.range.first,
@@ -974,24 +1817,37 @@ internal fun highlightTargetWordInSentence(
     }
 }
 
-@Preview(showBackground = true, backgroundColor = 0xFF000000, widthDp = 412, heightDp = 915)
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
 @Composable
 private fun StudyScreenFrontPreview() {
-    ItalianLearningAppTheme {
-        val sample = SampleData.rendersiWord
+    ItalianLearningAppTheme(darkTheme = false) {
+        val sample = SampleData.rendersiWord.copy(
+            srsProgress = SampleData.rendersiWord.srsProgress.copy(
+                rememberCount = 1,
+                forgetCount = 3
+            )
+        )
         StudyScreenContent(
             uiState = StudyUiState(
                 isLoading = false,
-                dueQueue = listOf(sample),
+                dueQueue = listOf(StudyCardItem(sample)),
                 initialTotalCount = 3,
-                completedCount = 0,
+                completedCount = 1,
+                currentStreak = 4,
                 isFlipped = false,
-                intervalPreviews = SrsScheduler.previewIntervals(sample.srsProgress, SampleData.SAMPLE_NOW)
+                canUndo = true,
+                hasSwipedFirstCard = false,
+                swipePreview = SrsScheduler.previewSwipeIntervals(
+                    sample.srsProgress,
+                    SampleData.SAMPLE_NOW
+                )
             ),
             onNavigateBack = {},
             onFlipCard = {},
             onRateCard = {},
+            onUndoSwipe = {},
             onSpeakWord = { _, _ -> },
+            onSpeakWordSlow = { _, _ -> },
             onSpeakSentence = {},
             onOpenConjugation = {},
             onOpenAiDialog = {}
@@ -999,24 +1855,63 @@ private fun StudyScreenFrontPreview() {
     }
 }
 
-@Preview(showBackground = true, backgroundColor = 0xFF000000, widthDp = 412, heightDp = 915)
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
 @Composable
 private fun StudyScreenBackPreview() {
-    ItalianLearningAppTheme {
-        val sample = SampleData.rendersiWord
+    ItalianLearningAppTheme(darkTheme = false) {
+        val sample = SampleData.rendersiWord.copy(
+            srsProgress = SampleData.rendersiWord.srsProgress.copy(
+                rememberCount = 4,
+                forgetCount = 1
+            )
+        )
         StudyScreenContent(
             uiState = StudyUiState(
                 isLoading = false,
-                dueQueue = listOf(sample),
+                dueQueue = listOf(StudyCardItem(sample, isRequeuedInSession = true)),
                 initialTotalCount = 3,
-                completedCount = 0,
+                completedCount = 1,
+                currentStreak = 4,
                 isFlipped = true,
-                intervalPreviews = SrsScheduler.previewIntervals(sample.srsProgress, SampleData.SAMPLE_NOW)
+                canUndo = true,
+                hasSwipedFirstCard = true,
+                swipePreview = SrsScheduler.previewSwipeIntervals(
+                    sample.srsProgress,
+                    SampleData.SAMPLE_NOW
+                )
             ),
             onNavigateBack = {},
             onFlipCard = {},
             onRateCard = {},
+            onUndoSwipe = {},
             onSpeakWord = { _, _ -> },
+            onSpeakWordSlow = { _, _ -> },
+            onSpeakSentence = {},
+            onOpenConjugation = {},
+            onOpenAiDialog = {}
+        )
+    }
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+private fun StudyCelebrationPreview() {
+    ItalianLearningAppTheme(darkTheme = false) {
+        StudyScreenContent(
+            uiState = StudyUiState(
+                isLoading = false,
+                dueQueue = emptyList(),
+                initialTotalCount = 5,
+                completedCount = 5,
+                currentStreak = 7,
+                isFlipped = false
+            ),
+            onNavigateBack = {},
+            onFlipCard = {},
+            onRateCard = {},
+            onUndoSwipe = {},
+            onSpeakWord = { _, _ -> },
+            onSpeakWordSlow = { _, _ -> },
             onSpeakSentence = {},
             onOpenConjugation = {},
             onOpenAiDialog = {}

@@ -28,5 +28,14 @@ data class WordEntity(
     val meaningVi: String,
     val nuanceNote: String = "",
     val examplesJson: String = "[]",
+    val lemma: String? = null,
+    val sensesJson: String = "[]",
+    val relatedWordsJson: String = "[]",
+    val prepositionGuideJson: String = "",
+    val enrichmentVersion: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
-)
+) {
+    companion object {
+        const val CURRENT_ENRICHMENT_VERSION = 2
+    }
+}

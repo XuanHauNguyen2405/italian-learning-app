@@ -2,57 +2,105 @@ package com.example.italianlearningapp.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.italianlearningapp.data.local.SrsProgressEntity
+import com.example.italianlearningapp.data.local.StudyStreakPreferences
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
+import com.example.italianlearningapp.domain.SwipeIntervalPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+data class StudyCardItem(
+    val wordWithDetails: WordWithDetails,
+    val isRequeuedInSession: Boolean = false
+)
+
 data class StudyUiState(
     val isLoading: Boolean = true,
-    val dueQueue: List<WordWithDetails> = emptyList(),
+    val dueQueue: List<StudyCardItem> = emptyList(),
     val initialTotalCount: Int = 0,
     val completedCount: Int = 0,
+    val currentStreak: Int = 0,
     val isFlipped: Boolean = false,
-    val intervalPreviews: Map<ReviewRating, String> = emptyMap(),
+    val swipePreview: SwipeIntervalPreview = SwipeIntervalPreview(
+        forgotShort = "10p",
+        forgotLong = "+10 phút",
+        rememberedShort = "1n",
+        rememberedLong = "+1 ngày"
+    ),
+    val canUndo: Boolean = false,
+    val hasSwipedFirstCard: Boolean = false,
     val showConjugationSheet: Boolean = false,
     val showAiDialog: Boolean = false,
+    val showMissingApiKeyDialog: Boolean = false,
     val aiQuestion: String = "",
     val aiAnswer: String? = null,
     val aiError: String? = null,
     val isAskingAi: Boolean = false
 ) {
-    val currentWord: WordWithDetails?
+    val currentCard: StudyCardItem?
         get() = dueQueue.firstOrNull()
+
+    val currentWord: WordWithDetails?
+        get() = currentCard?.wordWithDetails
 }
 
+private data class StudyUndoSnapshot(
+    val previousProgress: SrsProgressEntity,
+    val previousQueue: List<StudyCardItem>,
+    val previousRequeuedWordIds: Set<Long>,
+    val previousCompletedCount: Int,
+    val previousHasSwipedFirstCard: Boolean
+)
+
 class StudyViewModel(
-    private val repository: WordRepository
+    private val repository: WordRepository,
+    private val streakPreferences: StudyStreakPreferences? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(StudyUiState())
     val uiState: StateFlow<StudyUiState> = _uiState.asStateFlow()
 
+    private val undoStack = ArrayDeque<StudyUndoSnapshot>()
+    private var requeuedWordIds = emptySet<Long>()
+
     fun startSession() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             val now = System.currentTimeMillis()
+            streakPreferences?.refresh(now)
+
+            // Prioritize struggling words first within due session as well
             val dueWords = repository.getDueWordsOnce(now)
-            val firstPreviews = dueWords.firstOrNull()?.let {
-                SrsScheduler.previewIntervals(it.srsProgress, now)
-            }.orEmpty()
+                .sortedWith(
+                    compareByDescending<WordWithDetails> {
+                        it.srsProgress.forgetCount - it.srsProgress.rememberCount
+                    }.thenBy { it.srsProgress.nextReviewAt }
+                )
+
+            undoStack.clear()
+            requeuedWordIds = emptySet()
+
+            val queueItems = dueWords.map { StudyCardItem(wordWithDetails = it) }
+            val firstPreview = queueItems.firstOrNull()?.let {
+                SrsScheduler.previewSwipeIntervals(it.wordWithDetails.srsProgress, now)
+            } ?: StudyUiState().swipePreview
 
             _uiState.value = StudyUiState(
                 isLoading = false,
-                dueQueue = dueWords,
-                initialTotalCount = dueWords.size,
+                dueQueue = queueItems,
+                initialTotalCount = queueItems.size,
                 completedCount = 0,
+                currentStreak = streakPreferences?.streakState?.value?.currentStreak ?: 0,
                 isFlipped = false,
-                intervalPreviews = firstPreviews
+                swipePreview = firstPreview,
+                canUndo = false,
+                hasSwipedFirstCard = false
             )
         }
     }
@@ -64,34 +112,64 @@ class StudyViewModel(
     }
 
     fun rateCurrentCard(rating: ReviewRating) {
-        val current = _uiState.value.currentWord ?: return
+        val currentState = _uiState.value
+        val currentItem = currentState.currentCard ?: return
+
         viewModelScope.launch {
             val now = System.currentTimeMillis()
+            val wordDetails = currentItem.wordWithDetails
+
+            undoStack.addLast(
+                StudyUndoSnapshot(
+                    previousProgress = wordDetails.srsProgress,
+                    previousQueue = currentState.dueQueue,
+                    previousRequeuedWordIds = requeuedWordIds,
+                    previousCompletedCount = currentState.completedCount,
+                    previousHasSwipedFirstCard = currentState.hasSwipedFirstCard
+                )
+            )
+
             val updatedProgress = repository.recordReview(
-                progress = current.srsProgress,
+                progress = wordDetails.srsProgress,
                 rating = rating,
                 now = now
             )
+            val updatedStreak = streakPreferences?.recordReviewCompleted(now)?.currentStreak
+                ?: currentState.currentStreak
+
+            val shouldRequeue = rating == ReviewRating.AGAIN &&
+                wordDetails.word.id !in requeuedWordIds
+
+            val remainingQueue = currentState.dueQueue.drop(1)
+            val nextQueue = if (shouldRequeue) {
+                requeuedWordIds = requeuedWordIds + wordDetails.word.id
+                remainingQueue + StudyCardItem(
+                    wordWithDetails = wordDetails.copy(srsProgress = updatedProgress),
+                    isRequeuedInSession = true
+                )
+            } else {
+                remainingQueue
+            }
+
+            val nextCompletedCount = if (shouldRequeue) {
+                currentState.completedCount
+            } else {
+                currentState.completedCount + 1
+            }
+
+            val nextPreview = nextQueue.firstOrNull()?.let {
+                SrsScheduler.previewSwipeIntervals(it.wordWithDetails.srsProgress, now)
+            } ?: StudyUiState().swipePreview
 
             _uiState.update { state ->
-                val remaining = state.dueQueue.drop(1)
-                val nextQueue = if (rating == ReviewRating.AGAIN && remaining.isNotEmpty()) {
-                    // Re-queue lapsed card at the end of this session if user wants immediate reinforcement,
-                    // or keep only cards due now. Keeping updatedProgress in queue end is optional;
-                    // dropping from dueQueue matches Room's `nextReviewAt = now + 10m` due filter cleanly.
-                    remaining
-                } else {
-                    remaining
-                }
-                val nextPreviews = nextQueue.firstOrNull()?.let {
-                    SrsScheduler.previewIntervals(it.srsProgress, now)
-                }.orEmpty()
-
                 state.copy(
                     dueQueue = nextQueue,
-                    completedCount = state.completedCount + 1,
+                    completedCount = nextCompletedCount,
+                    currentStreak = updatedStreak,
                     isFlipped = false,
-                    intervalPreviews = nextPreviews,
+                    swipePreview = nextPreview,
+                    canUndo = undoStack.isNotEmpty(),
+                    hasSwipedFirstCard = true,
                     showConjugationSheet = false,
                     showAiDialog = false,
                     aiQuestion = "",
@@ -100,8 +178,36 @@ class StudyViewModel(
                     isAskingAi = false
                 )
             }
-            // Reference updatedProgress to avoid unused warning if needed
-            updatedProgress.wordId
+        }
+    }
+
+    fun undoLastSwipe() {
+        val snapshot = undoStack.removeLastOrNull() ?: return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            repository.restoreSrsProgress(snapshot.previousProgress)
+            requeuedWordIds = snapshot.previousRequeuedWordIds
+
+            val restoredPreview = snapshot.previousQueue.firstOrNull()?.let {
+                SrsScheduler.previewSwipeIntervals(it.wordWithDetails.srsProgress, now)
+            } ?: StudyUiState().swipePreview
+
+            _uiState.update { state ->
+                state.copy(
+                    dueQueue = snapshot.previousQueue,
+                    completedCount = snapshot.previousCompletedCount,
+                    isFlipped = false,
+                    swipePreview = restoredPreview,
+                    canUndo = undoStack.isNotEmpty(),
+                    hasSwipedFirstCard = snapshot.previousHasSwipedFirstCard,
+                    showConjugationSheet = false,
+                    showAiDialog = false,
+                    aiQuestion = "",
+                    aiAnswer = null,
+                    aiError = null,
+                    isAskingAi = false
+                )
+            }
         }
     }
 
@@ -114,6 +220,10 @@ class StudyViewModel(
     }
 
     fun openAiDialog() {
+        if (!repository.hasAiApiKey()) {
+            _uiState.update { it.copy(showMissingApiKeyDialog = true) }
+            return
+        }
         _uiState.update {
             it.copy(
                 showAiDialog = true,
@@ -131,6 +241,10 @@ class StudyViewModel(
         }
     }
 
+    fun dismissMissingApiKeyDialog() {
+        _uiState.update { it.copy(showMissingApiKeyDialog = false) }
+    }
+
     fun onAiQuestionChange(question: String) {
         _uiState.update { it.copy(aiQuestion = question, aiError = null) }
     }
@@ -140,6 +254,16 @@ class StudyViewModel(
         val current = state.currentWord ?: return
         val questionToAsk = (presetQuestion ?: state.aiQuestion).trim()
         if (questionToAsk.isEmpty() || state.isAskingAi) return
+
+        if (!repository.hasAiApiKey()) {
+            _uiState.update {
+                it.copy(
+                    showAiDialog = false,
+                    showMissingApiKeyDialog = true
+                )
+            }
+            return
+        }
 
         viewModelScope.launch {
             _uiState.update {
@@ -165,11 +289,24 @@ class StudyViewModel(
                     )
                 }
             }.onFailure { error ->
-                _uiState.update {
-                    it.copy(
-                        isAskingAi = false,
-                        aiError = error.message ?: "Không thể kết nối Gemini AI."
-                    )
+                val message = error.message.orEmpty()
+                if (message.contains("AI_API_KEY", ignoreCase = true) ||
+                    message.contains("GEMINI_API_KEY", ignoreCase = true)
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            isAskingAi = false,
+                            showAiDialog = false,
+                            showMissingApiKeyDialog = true
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isAskingAi = false,
+                            aiError = message.ifBlank { "Không thể kết nối AI." }
+                        )
+                    }
                 }
             }
         }

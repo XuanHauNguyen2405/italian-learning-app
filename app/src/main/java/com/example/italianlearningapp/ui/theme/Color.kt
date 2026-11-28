@@ -2,35 +2,61 @@ package com.example.italianlearningapp.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Pure AMOLED Dark Mode palette optimized for large OLED screens (e.g., Galaxy S26 Ultra)
-val AmoledBackground = Color(0xFF000000)
-val AmoledSurface = Color(0xFF121212)
-val AmoledElevatedSurface = Color(0xFF1E1E1E)
-val AmoledHighestSurface = Color(0xFF282828)
+// Brand & Gamified Accents (MochiMochi-inspired warm palette)
+val ActionGreen = Color(0xFF58CC02)
+val ActionGreenDepth = Color(0xFF46A302)
+val OnActionGreen = Color(0xFFFFFFFF)
 
-val PrimaryAccent = Color(0xFF4ADE80)
-val OnPrimaryAccent = Color(0xFF052E16)
-val PrimaryContainerDark = Color(0xFF14532D)
-val OnPrimaryContainerDark = Color(0xFFBBF7D0)
+val SunnyYellow = Color(0xFFFFCB05)
+val SunnyYellowDepth = Color(0xFFD9A600)
+val OnSunnyYellow = Color(0xFF2B2D42)
 
-val SecondaryAccent = Color(0xFF38BDF8)
-val OnSecondaryAccent = Color(0xFF082F49)
-val SecondaryContainerDark = Color(0xFF0C4A6E)
-val OnSecondaryContainerDark = Color(0xFFBAE6FD)
+val SkyBlue = Color(0xFF1CB0F6)
+val SkyBlueDepth = Color(0xFF148CC4)
+val OnSkyBlue = Color(0xFFFFFFFF)
 
-val ErrorAgain = Color(0xFFF87171)
-val OnErrorAgain = Color(0xFF450A0A)
-val ErrorContainerDark = Color(0xFF7F1D1D)
-val OnErrorContainerDark = Color(0xFFFECACA)
+val CoralAgain = Color(0xFFFF5C5C)
+val CoralAgainDepth = Color(0xFFD94343)
+val OnCoralAgain = Color(0xFFFFFFFF)
 
-val TextPrimary = Color(0xFFF8FAFC)
-val TextSecondary = Color(0xFFCBD5E1)
-val TextMuted = Color(0xFF94A3B8)
-val OutlineDark = Color(0xFF2E2E2E)
-val OutlineVariantDark = Color(0xFF1E1E1E)
+val WarmOrangeHard = Color(0xFFFF9600)
+val WarmOrangeHardDepth = Color(0xFFD47B00)
+val OnWarmOrangeHard = Color(0xFFFFFFFF)
 
-// Semantic SRS rating button colors
-val RatingAgainColor = ErrorAgain
-val RatingHardColor = Color(0xFFFBBF24)
-val RatingGoodColor = PrimaryAccent
-val RatingEasyColor = SecondaryAccent
+val SoftPurple = Color(0xFF9775FA)
+
+// Light Theme Surfaces & Text
+val LightBackground = Color(0xFFFFFDF7)
+val LightCardSurface = Color(0xFFFFFFFF)
+val LightElevatedSurface = Color(0xFFF6F2E7)
+val LightCardBorder = Color(0xFFEBE6DA)
+val LightTextPrimary = Color(0xFF2B2D42)
+val LightTextSecondary = Color(0xFF6E7485)
+val LightTextMuted = Color(0xFF9399A8)
+
+// Soft Dark Theme Surfaces & Text
+val DarkBackground = Color(0xFF14171F)
+val DarkCardSurface = Color(0xFF1E222D)
+val DarkElevatedSurface = Color(0xFF262B38)
+val DarkCardBorder = Color(0xFF313748)
+val DarkTextPrimary = Color(0xFFF4F6FB)
+val DarkTextSecondary = Color(0xFFB7C0D4)
+val DarkTextMuted = Color(0xFF848FA6)
+
+// 5 Memory Levels
+val MemoryLevel1Color = Color(0xFFFF6B6B)
+val MemoryLevel2Color = Color(0xFFFFA94D)
+val MemoryLevel3Color = Color(0xFFFFD43B)
+val MemoryLevel4Color = Color(0xFF69DB7C)
+val MemoryLevel5Color = Color(0xFF2F9E44)
+
+// Italian Flag Tricolore Accents
+val ItalyGreen = Color(0xFF009246)
+val ItalyWhite = Color(0xFFFFFFFF)
+val ItalyRed = Color(0xFFCE2B37)
+
+// Semantic SRS rating aliases
+val RatingAgainColor = CoralAgain
+val RatingHardColor = WarmOrangeHard
+val RatingGoodColor = ActionGreen
+val RatingEasyColor = SkyBlue

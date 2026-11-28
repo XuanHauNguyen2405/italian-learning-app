@@ -26,5 +26,7 @@ data class SrsProgressEntity(
     val easeFactor: Float = 2.5f,
     val intervalDays: Int = 0,
     val nextReviewAt: Long,
-    val lastReviewedAt: Long? = null
+    val lastReviewedAt: Long? = null,
+    val rememberCount: Int = 0,
+    val forgetCount: Int = 0
 )

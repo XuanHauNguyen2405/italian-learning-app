@@ -8,15 +8,27 @@ import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.GeminiFlashcardResponse
 import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.PrepositionGuide
+import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
+import java.util.Locale
+
+data class AddedAiWordResult(
+    val wordId: Long,
+    val savedWord: WordEntity,
+    val relatedWords: List<RelatedWordSuggestion>,
+    val triggerRelatedFlow: Boolean,
+    val skippedAsDuplicate: Boolean = false
+)
 
 class WordRepository(
     private val wordDao: WordDao,
     private val geminiService: GeminiService = GeminiService(),
-    private val json: Json = GeminiService.defaultJson()
+    private val json: Json = GeminiService.defaultJson(),
+    private val onWordsChanged: (() -> Unit)? = null
 ) {
 
     fun getDueWords(now: Long = System.currentTimeMillis()): Flow<List<WordWithDetails>> =
@@ -25,14 +37,25 @@ class WordRepository(
     suspend fun getDueWordsOnce(now: Long = System.currentTimeMillis()): List<WordWithDetails> =
         wordDao.getDueWordsOnce(now)
 
-    fun getDueCount(now: Long = System.currentTimeMillis()): Flow<Int> =
+    fun observeDueCount(now: Long = System.currentTimeMillis()): Flow<Int> =
+        wordDao.observeDueCount(now)
+
+    suspend fun getDueCount(now: Long = System.currentTimeMillis()): Int =
         wordDao.getDueCount(now)
 
-    suspend fun getDueCountOnce(now: Long = System.currentTimeMillis()): Int =
-        wordDao.getDueCountOnce(now)
+    suspend fun getEarliestUpcomingReviewAt(now: Long = System.currentTimeMillis()): Long? =
+        wordDao.getEarliestUpcomingReviewAt(now)
+
+    suspend fun getUpcomingBatchCount(
+        targetTime: Long,
+        windowMillis: Long = 15L * 60L * 1000L
+    ): Int = wordDao.getUpcomingBatchCount(targetTime = targetTime, windowMillis = windowMillis)
 
     fun getAllWords(): Flow<List<WordWithDetails>> =
         wordDao.getAllWords()
+
+    suspend fun getAllWordsOnce(): List<WordWithDetails> =
+        wordDao.getAllWordsOnce()
 
     fun searchWords(query: String): Flow<List<WordWithDetails>> =
         if (query.isBlank()) wordDao.getAllWords() else wordDao.searchWords(query.trim())
@@ -40,17 +63,108 @@ class WordRepository(
     fun getWordById(wordId: Long): Flow<WordWithDetails?> =
         wordDao.getWordById(wordId)
 
+    /**
+     * Returns all saved words indexed by article-stripped lowercase key so duplicate checks
+     * treat "la frequenza" and "frequenza" (or "l'acqua" and "acqua") as identical.
+     */
+    suspend fun getNormalizedExistingWordsMap(): Map<String, WordWithDetails> {
+        val all = wordDao.getAllWordsOnce()
+        val map = LinkedHashMap<String, WordWithDetails>(all.size)
+        for (item in all) {
+            val key = normalizeItalianWordKey(item.word.italianWord)
+            if (key.isNotEmpty() && !map.containsKey(key)) {
+                map[key] = item
+            }
+        }
+        return map
+    }
+
+    suspend fun findExistingWordByNormalizedName(rawWord: String): WordWithDetails? {
+        val targetKey = normalizeItalianWordKey(rawWord)
+        if (targetKey.isEmpty()) return null
+        return wordDao.getAllWordsOnce().firstOrNull {
+            normalizeItalianWordKey(it.word.italianWord) == targetKey
+        }
+    }
+
     suspend fun addWordWithAi(
         inputWord: String,
-        now: Long = System.currentTimeMillis()
-    ): Result<Long> {
+        now: Long = System.currentTimeMillis(),
+        triggerRelatedFlow: Boolean = true
+    ): Result<AddedAiWordResult> {
+        // When enqueued by background related-word importer, avoid duplicate API calls & entries
+        if (!triggerRelatedFlow) {
+            val existing = findExistingWordByNormalizedName(inputWord)
+            if (existing != null) {
+                return Result.success(
+                    AddedAiWordResult(
+                        wordId = existing.word.id,
+                        savedWord = existing.word,
+                        relatedWords = emptyList(),
+                        triggerRelatedFlow = false,
+                        skippedAsDuplicate = true
+                    )
+                )
+            }
+        }
+
         return geminiService.generateFlashcard(inputWord).mapCatching { generated ->
-            val wordEntity = generated.toWordEntity(now)
+            val sanitizedRelated = sanitizeRelatedWords(
+                rawRelated = generated.relatedWords,
+                sourceWord = generated.italianWord.trim().ifEmpty { inputWord.trim() },
+                explicitLemma = generated.lemma
+            )
+            val wordEntity = generated.toWordEntity(
+                createdAt = now,
+                sanitizedRelatedWords = sanitizedRelated
+            )
             val conjugationEntity = generated.toVerbConjugationEntityOrNull()
-            wordDao.insertWordWithDetails(
+            val wordId = wordDao.insertWordWithDetails(
                 word = wordEntity,
                 verbConjugation = conjugationEntity,
                 initialNextReviewAt = now
+            )
+            onWordsChanged?.invoke()
+            AddedAiWordResult(
+                wordId = wordId,
+                savedWord = wordEntity.copy(id = wordId),
+                relatedWords = sanitizedRelated,
+                triggerRelatedFlow = triggerRelatedFlow,
+                skippedAsDuplicate = false
+            )
+        }
+    }
+
+    /**
+     * Re-generates dictionary + AI multi-sense AND related_words data for an already-saved word
+     * while strictly preserving its Room ID, createdAt timestamp, and entire SRS progress row.
+     */
+    suspend fun enrichExistingWordWithAi(existing: WordWithDetails): Result<WordWithDetails> {
+        val lookupWord = existing.word.italianWord.trim()
+        return geminiService.generateFlashcard(lookupWord).mapCatching { generated ->
+            val sanitizedRelated = sanitizeRelatedWords(
+                rawRelated = generated.relatedWords,
+                sourceWord = existing.word.italianWord,
+                explicitLemma = generated.lemma
+            )
+            val enrichedWord = generated.toWordEntity(
+                createdAt = existing.word.createdAt,
+                existingId = existing.word.id,
+                preserveItalianWord = existing.word.italianWord,
+                sanitizedRelatedWords = sanitizedRelated
+            )
+            val enrichedConjugation = generated.toVerbConjugationEntityOrNull()
+                ?.copy(wordId = existing.word.id)
+                ?: existing.verbConjugation
+            wordDao.updateWordWithDetails(
+                word = enrichedWord,
+                verbConjugation = enrichedConjugation
+            )
+            onWordsChanged?.invoke()
+            WordWithDetails(
+                word = enrichedWord,
+                verbConjugation = enrichedConjugation,
+                srsProgress = existing.srsProgress
             )
         }
     }
@@ -60,11 +174,13 @@ class WordRepository(
         verbConjugation: VerbConjugationEntity? = null,
         initialNextReviewAt: Long = System.currentTimeMillis()
     ): Long {
-        return wordDao.insertWordWithDetails(
+        val wordId = wordDao.insertWordWithDetails(
             word = word,
             verbConjugation = verbConjugation,
             initialNextReviewAt = initialNextReviewAt
         )
+        onWordsChanged?.invoke()
+        return wordId
     }
 
     suspend fun updateWord(
@@ -72,10 +188,12 @@ class WordRepository(
         verbConjugation: VerbConjugationEntity? = null
     ) {
         wordDao.updateWordWithDetails(word = word, verbConjugation = verbConjugation)
+        onWordsChanged?.invoke()
     }
 
     suspend fun deleteWord(wordId: Long) {
         wordDao.deleteWordById(wordId)
+        onWordsChanged?.invoke()
     }
 
     suspend fun recordReview(
@@ -85,8 +203,30 @@ class WordRepository(
     ): SrsProgressEntity {
         val updated = SrsScheduler.schedule(progress = progress, rating = rating, now = now)
         wordDao.updateSrsProgress(updated)
+        onWordsChanged?.invoke()
         return updated
     }
+
+    suspend fun restoreSrsProgress(progress: SrsProgressEntity) {
+        wordDao.updateSrsProgress(progress)
+        onWordsChanged?.invoke()
+    }
+
+    fun hasAiApiKey(): Boolean = geminiService.hasApiKey()
+
+    fun getLatestAiRateLimitStatus() = geminiService.getLatestRateLimitStatus()
+
+    fun clearAiRateLimitStatus() = geminiService.clearRateLimitStatus()
+
+    suspend fun testAiConnection(
+        apiKeyOverride: String? = null,
+        baseUrlOverride: String? = null,
+        modelIdOverride: String? = null
+    ): Result<String> = geminiService.testConnection(
+        apiKeyOverride = apiKeyOverride,
+        baseUrlOverride = baseUrlOverride,
+        modelIdOverride = modelIdOverride
+    )
 
     suspend fun askAiAboutWord(
         word: String,
@@ -100,29 +240,74 @@ class WordRepository(
         )
     }
 
-    private fun GeminiFlashcardResponse.toWordEntity(createdAt: Long): WordEntity {
-        val bilingualExamples = examples.map { example ->
-            BilingualExample(
-                italian = example.it,
-                vietnamese = example.vi
+    private fun GeminiFlashcardResponse.toWordEntity(
+        createdAt: Long,
+        existingId: Long = 0L,
+        preserveItalianWord: String? = null,
+        sanitizedRelatedWords: List<RelatedWordSuggestion> = emptyList()
+    ): WordEntity {
+        val normalizedSenses = senses.mapNotNull { sense ->
+            val cleanMeaning = sense.meaningVi.trim()
+            if (cleanMeaning.isEmpty()) return@mapNotNull null
+            sense.copy(
+                partOfSpeech = sense.partOfSpeech.trim().lowercase().ifEmpty { partOfSpeech.trim().lowercase() },
+                meaningVi = cleanMeaning,
+                usageContext = sense.usageContext.trim(),
+                collocations = sense.collocations.map { it.trim() }.filter { it.isNotEmpty() },
+                synonyms = sense.synonyms.map { it.trim() }.filter { it.isNotEmpty() },
+                exampleIt = sense.exampleIt.trim(),
+                exampleVi = sense.exampleVi.trim()
             )
         }
+        val bilingualExamples = if (examples.isNotEmpty()) {
+            examples.map { example ->
+                BilingualExample(
+                    italian = example.it.trim(),
+                    vietnamese = example.vi.trim()
+                )
+            }
+        } else {
+            normalizedSenses.take(2).mapNotNull { sense ->
+                if (sense.exampleIt.isNotBlank()) {
+                    BilingualExample(
+                        italian = sense.exampleIt,
+                        vietnamese = sense.exampleVi
+                    )
+                } else {
+                    null
+                }
+            }
+        }
+        val finalItalianWord = preserveItalianWord?.trim()?.takeIf { it.isNotEmpty() }
+            ?: italianWord.trim()
+        val normalizedLemma = lemma?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(finalItalianWord, ignoreCase = true)
+        }
+        val sanitizedPrepositionGuide = sanitizePrepositionGuide(prepositionGuide)
         return WordEntity(
-            italianWord = italianWord.trim(),
+            id = existingId,
+            italianWord = finalItalianWord,
             article = article?.trim()?.takeIf { it.isNotEmpty() },
             partOfSpeech = partOfSpeech.trim().lowercase(),
             cefrLevel = cefrLevel.trim().uppercase().ifEmpty { "B1" },
             meaningVi = meaningVi.trim(),
             nuanceNote = nuanceNote.trim(),
             examplesJson = json.encodeToString(bilingualExamples),
+            lemma = normalizedLemma,
+            sensesJson = json.encodeToString(normalizedSenses),
+            relatedWordsJson = json.encodeToString(sanitizedRelatedWords),
+            prepositionGuideJson = sanitizedPrepositionGuide?.let { json.encodeToString(it) }.orEmpty(),
+            enrichmentVersion = WordEntity.CURRENT_ENRICHMENT_VERSION,
             createdAt = createdAt
         )
     }
 
     private fun GeminiFlashcardResponse.toVerbConjugationEntityOrNull(): VerbConjugationEntity? {
-        val isVerb = partOfSpeech.trim().equals("verbo", ignoreCase = true)
-        val conj = conjugation
-        if (!isVerb || conj == null) return null
+        val conj = conjugation ?: return null
+        val isOrHasVerb = partOfSpeech.trim().equals("verbo", ignoreCase = true) ||
+            senses.any { it.partOfSpeech.trim().equals("verbo", ignoreCase = true) } ||
+            !lemma.isNullOrBlank()
+        if (!isOrHasVerb) return null
 
         return VerbConjugationEntity(
             wordId = 0L,
@@ -132,5 +317,114 @@ class WordRepository(
             isIrregular = conj.isIrregular,
             tensesJson = json.encodeToString(conj.tenses)
         )
+    }
+
+    companion object {
+        private val LEADING_ARTICLE_PREFIXES = listOf(
+            "gli ",
+            "una ",
+            "uno ",
+            "un'",
+            "un ",
+            "il ",
+            "lo ",
+            "la ",
+            "l'",
+            "le ",
+            "i "
+        )
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
+        /**
+         * Normalizes an Italian word or phrase for duplicate detection by lowercasing,
+         * collapsing whitespace, and stripping leading Italian articles (`il `, `lo `, `la `,
+         * `l'`, `i `, `gli `, `le `, `un `, `una `, `un'`).
+         */
+        fun normalizeItalianWordKey(rawWord: String): String {
+            var cleaned = rawWord
+                .trim()
+                .replace('’', '\'')
+                .lowercase(Locale.ROOT)
+                .replace(WHITESPACE_REGEX, " ")
+            for (prefix in LEADING_ARTICLE_PREFIXES) {
+                if (cleaned.startsWith(prefix)) {
+                    cleaned = cleaned.removePrefix(prefix).trim()
+                    break
+                }
+            }
+            return cleaned
+        }
+
+        /**
+         * Cleans, deduplicates, filters out self-references, and orders `lemma` first.
+         */
+        internal fun sanitizeRelatedWords(
+            rawRelated: List<RelatedWordSuggestion>,
+            sourceWord: String,
+            explicitLemma: String?
+        ): List<RelatedWordSuggestion> {
+            val sourceKey = normalizeItalianWordKey(sourceWord)
+            val seenKeys = mutableSetOf<String>()
+            val cleaned = mutableListOf<RelatedWordSuggestion>()
+
+            for (item in rawRelated) {
+                val wordTrimmed = item.word.trim()
+                val key = normalizeItalianWordKey(wordTrimmed)
+                if (key.isEmpty() || key == sourceKey || !seenKeys.add(key)) {
+                    continue
+                }
+                val normalizedRelation = item.relationType.trim().lowercase(Locale.ROOT).let { rel ->
+                    if (rel in VALID_RELATION_TYPES) rel else "family"
+                }
+                cleaned += item.copy(
+                    word = wordTrimmed,
+                    partOfSpeech = item.partOfSpeech.trim().lowercase(Locale.ROOT).ifEmpty { "sostantivo" },
+                    relationType = normalizedRelation,
+                    shortMeaningVi = item.shortMeaningVi.trim()
+                )
+            }
+
+            // If AI returned a distinct `lemma` field but forgot to include it in related_words, inject it first
+            val lemmaTrimmed = explicitLemma?.trim().orEmpty()
+            val lemmaKey = normalizeItalianWordKey(lemmaTrimmed)
+            if (lemmaKey.isNotEmpty() && lemmaKey != sourceKey && seenKeys.add(lemmaKey)) {
+                cleaned.add(
+                    0,
+                    RelatedWordSuggestion(
+                        word = lemmaTrimmed,
+                        partOfSpeech = "verbo",
+                        relationType = "lemma",
+                        shortMeaningVi = "Từ gốc của $sourceWord"
+                    )
+                )
+            }
+
+            // Always put "lemma" items first while preserving relative order of others
+            return cleaned.sortedBy { if (it.relationType == "lemma") 0 else 1 }
+        }
+
+        internal fun sanitizePrepositionGuide(raw: PrepositionGuide?): PrepositionGuide? {
+            if (raw == null) return null
+            val cleanedUsages = raw.usages.mapNotNull { usage ->
+                val prep = usage.preposition.trim()
+                val meaning = usage.meaningVi.trim()
+                if (prep.isEmpty() || meaning.isEmpty()) return@mapNotNull null
+                usage.copy(
+                    preposition = prep,
+                    pattern = usage.pattern.trim().ifEmpty { prep },
+                    meaningVi = meaning,
+                    whenToUse = usage.whenToUse.trim(),
+                    exampleIt = usage.exampleIt.trim(),
+                    exampleVi = usage.exampleVi.trim()
+                )
+            }
+            if (cleanedUsages.isEmpty()) return null
+            return PrepositionGuide(
+                contrastTip = raw.contrastTip.trim(),
+                usages = cleanedUsages
+            )
+        }
+
+        private val VALID_RELATION_TYPES = setOf("lemma", "family", "synonym", "antonym", "phrase")
     }
 }

@@ -1,0 +1,773 @@
+package com.example.italianlearningapp.ui.dashboard
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.example.italianlearningapp.domain.MemoryLevel
+import com.example.italianlearningapp.ui.components.ChunkyButton
+import com.example.italianlearningapp.ui.theme.AppTheme
+import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
+import com.example.italianlearningapp.ui.theme.ItalyGreen
+import com.example.italianlearningapp.ui.theme.ItalyRed
+import com.example.italianlearningapp.ui.theme.ItalyWhite
+import com.example.italianlearningapp.ui.theme.OnActionGreen
+import com.example.italianlearningapp.ui.theme.OnSunnyYellow
+import com.example.italianlearningapp.ui.viewmodel.HomeUiState
+import kotlinx.coroutines.delay
+import kotlin.math.max
+
+@Composable
+fun DashboardScreen(
+    uiState: HomeUiState,
+    streakDays: Int,
+    onStartStudy: () -> Unit,
+    onSelectMemoryLevel: (MemoryLevel) -> Unit,
+    onGoToNotebook: () -> Unit,
+    onSeedSampleWords: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(uiState.dueCount, uiState.earliestUpcomingReviewAt) {
+        if (uiState.dueCount == 0 && uiState.earliestUpcomingReviewAt != null) {
+            while (true) {
+                nowMillis = System.currentTimeMillis()
+                delay(30_000L)
+            }
+        }
+    }
+
+    DashboardScreenContent(
+        totalCount = uiState.totalCount,
+        dueCount = uiState.dueCount,
+        masteredCount = uiState.masteredCount,
+        streakDays = streakDays,
+        levelCounts = uiState.levelCounts,
+        earliestUpcomingReviewAt = uiState.earliestUpcomingReviewAt,
+        nowMillis = nowMillis,
+        onStartStudy = onStartStudy,
+        onSelectMemoryLevel = onSelectMemoryLevel,
+        onGoToNotebook = onGoToNotebook,
+        onSeedSampleWords = onSeedSampleWords,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun DashboardScreenContent(
+    totalCount: Int,
+    dueCount: Int,
+    masteredCount: Int,
+    streakDays: Int,
+    levelCounts: Map<MemoryLevel, Int>,
+    earliestUpcomingReviewAt: Long?,
+    nowMillis: Long,
+    onStartStudy: () -> Unit,
+    onSelectMemoryLevel: (MemoryLevel) -> Unit,
+    onGoToNotebook: () -> Unit,
+    onSeedSampleWords: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Friendly Greeting Header with Italian Mascot Badge & Streak / Mastered Pills
+        DashboardHeader(
+            streakDays = streakDays,
+            masteredCount = masteredCount,
+            totalCount = totalCount
+        )
+
+        // 5-Level Memory Bar Chart Card
+        MemoryLevelsBarChartCard(
+            levelCounts = levelCounts,
+            totalCount = totalCount,
+            onSelectMemoryLevel = onSelectMemoryLevel
+        )
+
+        // Golden Time ("Thời điểm vàng") Callout Card
+        GoldenTimeCalloutCard(
+            totalCount = totalCount,
+            dueCount = dueCount,
+            earliestUpcomingReviewAt = earliestUpcomingReviewAt,
+            nowMillis = nowMillis,
+            onStartStudy = onStartStudy,
+            onGoToNotebook = onGoToNotebook,
+            onSeedSampleWords = onSeedSampleWords
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun DashboardHeader(
+    streakDays: Int,
+    masteredCount: Int,
+    totalCount: Int
+) {
+    val colors = AppTheme.colors
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            ItalianMascotBadge()
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Ciao! Học tiếng Ý thôi",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Italiano SRS • $totalCount từ trong sổ",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+            }
+        }
+
+        // Streak & Mastered pill badges
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                color = colors.cardSurface,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.5.dp, colors.warmOrange.copy(alpha = 0.45f)),
+                shadowElevation = 2.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LocalFireDepartment,
+                        contentDescription = null,
+                        tint = colors.warmOrange,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "$streakDays ngày",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                }
+            }
+
+            Surface(
+                color = colors.cardSurface,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.5.dp, colors.primaryGreen.copy(alpha = 0.45f)),
+                shadowElevation = 2.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = null,
+                        tint = colors.sunnyYellow,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "$masteredCount thành thạo",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ItalianMascotBadge() {
+    val colors = AppTheme.colors
+
+    Surface(
+        color = colors.cardSurface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.5.dp, colors.cardBorder),
+        shadowElevation = 3.dp,
+        modifier = Modifier.size(54.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(6.dp)
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val stripeW = w / 3f
+
+                // Soft rounded Italian tricolore badge
+                drawRoundRect(
+                    color = ItalyGreen,
+                    topLeft = Offset(0f, 0f),
+                    size = Size(stripeW + 4f, h),
+                    cornerRadius = CornerRadius(12f, 12f)
+                )
+                drawRect(
+                    color = ItalyWhite,
+                    topLeft = Offset(stripeW, 0f),
+                    size = Size(stripeW, h)
+                )
+                drawRoundRect(
+                    color = ItalyRed,
+                    topLeft = Offset(stripeW * 2f - 4f, 0f),
+                    size = Size(stripeW + 4f, h),
+                    cornerRadius = CornerRadius(12f, 12f)
+                )
+                // Friendly cute eyes & smile in the center white stripe
+                val centerX = w / 2f
+                val eyeY = h * 0.43f
+                drawCircle(
+                    color = Color(0xFF2B2D42),
+                    radius = w * 0.055f,
+                    center = Offset(centerX - w * 0.1f, eyeY)
+                )
+                drawCircle(
+                    color = Color(0xFF2B2D42),
+                    radius = w * 0.055f,
+                    center = Offset(centerX + w * 0.1f, eyeY)
+                )
+                drawCircle(
+                    color = Color(0xFFFFCB05),
+                    radius = w * 0.075f,
+                    center = Offset(centerX, h * 0.65f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemoryLevelsBarChartCard(
+    levelCounts: Map<MemoryLevel, Int>,
+    totalCount: Int,
+    onSelectMemoryLevel: (MemoryLevel) -> Unit
+) {
+    val colors = AppTheme.colors
+    val maxCount = max(1, levelCounts.values.maxOrNull() ?: 0)
+
+    Surface(
+        color = colors.cardSurface,
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.5.dp, colors.cardBorder),
+        shadowElevation = 3.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        text = "Biểu đồ trí nhớ",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Chạm vào cột để lọc từ theo cấp độ",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary
+                    )
+                }
+
+                Surface(
+                    color = colors.elevatedSurface,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "$totalCount từ",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            // 5 Animated Rounded Columns
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                MemoryLevel.entries.forEach { level ->
+                    val count = levelCounts[level] ?: 0
+                    val targetFraction = if (count == 0) {
+                        0.08f
+                    } else {
+                        (count.toFloat() / maxCount.toFloat()).coerceIn(0.18f, 1f)
+                    }
+                    val animatedFraction by animateFloatAsState(
+                        targetValue = targetFraction,
+                        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+                        label = "bar_${level.name}"
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelectMemoryLevel(level) }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Bottom
+                    ) {
+                        Text(
+                            text = "$count",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (count > 0) level.color else colors.textMuted
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.elevatedSurface),
+                            contentAlignment = Alignment.BottomCenter
+                        ) {
+                            // Colored rounded bar
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .fillMaxHeight(animatedFraction)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        if (count > 0) level.color else level.color.copy(alpha = 0.25f)
+                                    )
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Text(
+                            text = level.shortLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoldenTimeCalloutCard(
+    totalCount: Int,
+    dueCount: Int,
+    earliestUpcomingReviewAt: Long?,
+    nowMillis: Long,
+    onStartStudy: () -> Unit,
+    onGoToNotebook: () -> Unit,
+    onSeedSampleWords: () -> Unit
+) {
+    val colors = AppTheme.colors
+
+    if (dueCount > 0) {
+        // Golden Time Ready!
+        Surface(
+            color = colors.goldenBannerBg,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.5.dp, colors.goldenBannerBorder),
+            shadowElevation = 4.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = colors.sunnyYellow,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = OnSunnyYellow,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "THỜI ĐIỂM VÀNG",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = OnSunnyYellow
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Đã đến Thời điểm vàng!",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.textPrimary
+                )
+
+                Text(
+                    text = "Bạn có $dueCount từ đang chuẩn bị quên. Ôn ngay bây giờ giúp ghi nhớ dài lâu gấp nhiều lần!",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                ChunkyButton(
+                    onClick = onStartStudy,
+                    containerColor = colors.primaryGreen,
+                    depthColor = colors.primaryGreenDepth,
+                    contentColor = OnActionGreen,
+                    minHeight = 56.dp,
+                    cornerRadius = 18.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Ôn tập ngay ($dueCount từ)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+        }
+    } else if (totalCount > 0) {
+        // Cheerful Completed State with live countdown
+        val countdownLabel = remember(earliestUpcomingReviewAt, nowMillis) {
+            formatCountdownVietnamese(earliestUpcomingReviewAt, nowMillis)
+        }
+
+        Surface(
+            color = colors.mintBannerBg,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.5.dp, colors.mintBannerBorder),
+            shadowElevation = 3.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(58.dp)
+                        .clip(CircleShape)
+                        .background(colors.primaryGreen.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = colors.primaryGreen,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+
+                Text(
+                    text = "Bạn đã hoàn thành đợt ôn!",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center
+                )
+
+                Surface(
+                    color = colors.cardSurface,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, colors.cardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = colors.skyBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = countdownLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                ChunkyButton(
+                    onClick = onGoToNotebook,
+                    containerColor = colors.sunnyYellow,
+                    depthColor = colors.sunnyYellowDepth,
+                    contentColor = OnSunnyYellow,
+                    minHeight = 50.dp,
+                    cornerRadius = 16.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Thêm từ mới vào Sổ từ",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    } else {
+        // Empty vocabulary welcome card
+        Surface(
+            color = colors.cardSurface,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.5.dp, colors.cardBorder),
+            shadowElevation = 3.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Bắt đầu hành trình tiếng Ý!",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "Sổ từ đang trống. Thêm từ mới bằng AI trong Sổ từ hoặc nạp nhanh 3 từ mẫu B1–B2 để trải nghiệm ngay.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center
+                )
+
+                ChunkyButton(
+                    onClick = onGoToNotebook,
+                    containerColor = colors.sunnyYellow,
+                    depthColor = colors.sunnyYellowDepth,
+                    contentColor = OnSunnyYellow,
+                    minHeight = 52.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Mở Sổ từ để thêm từ mới",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onSeedSampleWords,
+                    border = BorderStroke(1.5.dp, colors.skyBlue.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.skyBlue),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = "Thêm 3 từ mẫu B1–B2",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun formatCountdownVietnamese(
+    nextReviewAt: Long?,
+    nowMillis: Long
+): String {
+    if (nextReviewAt == null) return "Chưa có lịch ôn tập tiếp theo"
+    val diffMs = nextReviewAt - nowMillis
+    if (diffMs <= 60_000L) return "Đợt ôn tiếp theo sắp bắt đầu!"
+
+    val totalMinutes = diffMs / 60_000L
+    val days = totalMinutes / (24L * 60L)
+    val hours = (totalMinutes % (24L * 60L)) / 60L
+    val minutes = totalMinutes % 60L
+
+    return when {
+        days > 0L && hours > 0L -> "Đợt ôn tiếp theo sau ${days} ngày ${hours}g"
+        days > 0L -> "Đợt ôn tiếp theo sau ${days} ngày"
+        hours > 0L && minutes > 0L -> "Đợt ôn tiếp theo sau ${hours}g ${minutes}p"
+        hours > 0L -> "Đợt ôn tiếp theo sau ${hours} giờ"
+        else -> "Đợt ôn tiếp theo sau ${minutes}p"
+    }
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+private fun DashboardGoldenTimePreview() {
+    ItalianLearningAppTheme(darkTheme = false) {
+        DashboardScreenContent(
+            totalCount = 32,
+            dueCount = 7,
+            masteredCount = 9,
+            streakDays = 5,
+            levelCounts = mapOf(
+                MemoryLevel.LEVEL_1 to 4,
+                MemoryLevel.LEVEL_2 to 6,
+                MemoryLevel.LEVEL_3 to 8,
+                MemoryLevel.LEVEL_4 to 5,
+                MemoryLevel.LEVEL_5 to 9
+            ),
+            earliestUpcomingReviewAt = null,
+            nowMillis = 0L,
+            onStartStudy = {},
+            onSelectMemoryLevel = {},
+            onGoToNotebook = {},
+            onSeedSampleWords = {}
+        )
+    }
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 915)
+@Composable
+private fun DashboardCompletedPreview() {
+    ItalianLearningAppTheme(darkTheme = false) {
+        DashboardScreenContent(
+            totalCount = 24,
+            dueCount = 0,
+            masteredCount = 11,
+            streakDays = 12,
+            levelCounts = mapOf(
+                MemoryLevel.LEVEL_1 to 1,
+                MemoryLevel.LEVEL_2 to 3,
+                MemoryLevel.LEVEL_3 to 4,
+                MemoryLevel.LEVEL_4 to 5,
+                MemoryLevel.LEVEL_5 to 11
+            ),
+            earliestUpcomingReviewAt = 1000L + (2L * 60L + 15L) * 60_000L,
+            nowMillis = 1000L,
+            onStartStudy = {},
+            onSelectMemoryLevel = {},
+            onGoToNotebook = {},
+            onSeedSampleWords = {}
+        )
+    }
+}

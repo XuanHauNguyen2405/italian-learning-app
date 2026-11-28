@@ -66,20 +66,34 @@ class ItalianTtsManager(
     }
 
     fun speakWord(word: String, article: String? = null) {
-        val text = buildString {
-            if (!article.isNullOrBlank()) {
-                append(article.trim())
-                if (!article.trim().endsWith("'")) {
-                    append(' ')
-                }
-            }
-            append(word.trim())
-        }
-        speak(text = text, speechRate = 0.9f)
+        speak(text = combineWordWithArticle(word, article), speechRate = NORMAL_SPEECH_RATE)
+    }
+
+    fun speakWordSlow(word: String, article: String? = null) {
+        speakSlow(combineWordWithArticle(word, article))
+    }
+
+    fun speakSlow(text: String) {
+        speak(text = text.trim(), speechRate = SLOW_SPEECH_RATE)
     }
 
     fun speakSentence(sentence: String) {
-        speak(text = sentence.trim(), speechRate = 0.95f)
+        speak(text = sentence.trim(), speechRate = NORMAL_SPEECH_RATE)
+    }
+
+    private fun combineWordWithArticle(word: String, article: String?): String = buildString {
+        if (!article.isNullOrBlank()) {
+            append(article.trim())
+            if (!article.trim().endsWith("'")) {
+                append(' ')
+            }
+        }
+        append(word.trim())
+    }
+
+    companion object {
+        const val NORMAL_SPEECH_RATE = 1.0f
+        const val SLOW_SPEECH_RATE = 0.75f
     }
 
     fun speak(text: String, speechRate: Float = 0.95f) {

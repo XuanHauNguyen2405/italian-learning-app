@@ -4,38 +4,92 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class WordSense(
+    @SerialName("part_of_speech")
+    val partOfSpeech: String = "",
+    @SerialName("meaning_vi")
+    val meaningVi: String = "",
+    @SerialName("usage_context")
+    val usageContext: String = "",
+    val collocations: List<String> = emptyList(),
+    val synonyms: List<String> = emptyList(),
+    @SerialName("example_it")
+    val exampleIt: String = "",
+    @SerialName("example_vi")
+    val exampleVi: String = ""
+)
+
+@Serializable
+data class RelatedWordSuggestion(
+    val word: String = "",
+    @SerialName("part_of_speech")
+    val partOfSpeech: String = "",
+    @SerialName("relation_type")
+    val relationType: String = "family", // "lemma", "family", "synonym", "antonym", "phrase"
+    @SerialName("short_meaning_vi")
+    val shortMeaningVi: String = ""
+)
+
+@Serializable
+data class PrepositionUsage(
+    val preposition: String = "",
+    val pattern: String = "",
+    @SerialName("meaning_vi")
+    val meaningVi: String = "",
+    @SerialName("when_to_use")
+    val whenToUse: String = "",
+    @SerialName("example_it")
+    val exampleIt: String = "",
+    @SerialName("example_vi")
+    val exampleVi: String = ""
+)
+
+@Serializable
+data class PrepositionGuide(
+    @SerialName("contrast_tip")
+    val contrastTip: String = "",
+    val usages: List<PrepositionUsage> = emptyList()
+)
+
+@Serializable
 data class GeminiFlashcardResponse(
     @SerialName("italian_word")
-    val italianWord: String,
+    val italianWord: String = "",
     val article: String? = null,
     @SerialName("part_of_speech")
-    val partOfSpeech: String,
+    val partOfSpeech: String = "sostantivo",
     @SerialName("cefr_level")
     val cefrLevel: String = "B1",
     @SerialName("meaning_vi")
-    val meaningVi: String,
+    val meaningVi: String = "",
     @SerialName("nuance_note")
     val nuanceNote: String = "",
+    val lemma: String? = null,
+    val senses: List<WordSense> = emptyList(),
+    @SerialName("related_words")
+    val relatedWords: List<RelatedWordSuggestion> = emptyList(),
+    @SerialName("preposition_guide")
+    val prepositionGuide: PrepositionGuide? = null,
     val examples: List<GeminiExampleDto> = emptyList(),
     val conjugation: GeminiConjugationDto? = null
 )
 
 @Serializable
 data class GeminiExampleDto(
-    val it: String,
-    val vi: String
+    val it: String = "",
+    val vi: String = ""
 )
 
 @Serializable
 data class GeminiConjugationDto(
     @SerialName("verb_group")
-    val verbGroup: String,
+    val verbGroup: String = "",
     @SerialName("auxiliary_verb")
-    val auxiliaryVerb: String,
+    val auxiliaryVerb: String = "",
     @SerialName("past_participle")
-    val pastParticiple: String,
+    val pastParticiple: String = "",
     @SerialName("is_irregular")
-    val isIrregular: Boolean,
+    val isIrregular: Boolean = false,
     val tenses: GeminiTensesDto
 )
 

@@ -2,28 +2,75 @@ package com.example.italianlearningapp.data.remote
 
 import com.example.italianlearningapp.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.add
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import kotlin.math.ceil
+
+data class AiRateLimitStatus(
+    val remainingTokens: Int? = null,
+    val resetAfterSeconds: Int? = null,
+    val recordedAtMillis: Long = System.currentTimeMillis()
+)
 
 class GeminiService(
-    private val apiKey: String = BuildConfig.AI_API_KEY,
-    private val baseUrl: String = BASE_URL,
-    private val modelId: String = MODEL_ID,
+    private val apiKeyProvider: () -> String,
+    private val baseUrlProvider: () -> String = { BASE_URL },
+    private val modelIdProvider: () -> String = { MODEL_ID },
     private val client: OkHttpClient = defaultOkHttpClient(),
-    private val json: Json = defaultJson()
+    private val json: Json = defaultJson(),
+    private val wiktionaryService: WiktionaryService = WiktionaryService(),
+    private val clockProvider: () -> Long = { System.currentTimeMillis() },
+    private val delayFn: suspend (Long) -> Unit = { delay(it) }
 ) {
+    constructor(
+        apiKey: String = BuildConfig.AI_API_KEY,
+        baseUrl: String = BASE_URL,
+        modelId: String = MODEL_ID,
+        client: OkHttpClient = defaultOkHttpClient(),
+        json: Json = defaultJson(),
+        wiktionaryService: WiktionaryService = WiktionaryService()
+    ) : this(
+        apiKeyProvider = { apiKey },
+        baseUrlProvider = { baseUrl },
+        modelIdProvider = { modelId },
+        client = client,
+        json = json,
+        wiktionaryService = wiktionaryService
+    )
+
+    @Volatile
+    private var latestRateLimitStatus: AiRateLimitStatus = AiRateLimitStatus()
+
+    fun hasApiKey(): Boolean = apiKeyProvider().trim().isNotBlank()
+
+    fun getLatestRateLimitStatus(): AiRateLimitStatus = latestRateLimitStatus
+
+    fun clearRateLimitStatus() {
+        latestRateLimitStatus = AiRateLimitStatus()
+    }
 
     suspend fun generateFlashcard(inputWord: String): Result<GeminiFlashcardResponse> {
         val trimmed = inputWord.trim()
@@ -31,15 +78,24 @@ class GeminiService(
             return Result.failure(IllegalArgumentException("Input word cannot be empty"))
         }
 
-        val systemPrompt = buildString {
-            appendLine(FLASHCARD_SYSTEM_INSTRUCTION)
-            appendLine()
-            appendLine("Respond ONLY with a valid JSON object matching this exact JSON schema:")
-            append(flashcardResponseSchema.toString())
+        // Fast-fail before hitting Wiktionary if API key is missing
+        if (!hasApiKey()) {
+            return Result.failure(
+                IllegalStateException(
+                    "AI_API_KEY is missing. Enter an API key in Settings or add AI_API_KEY=... to local.properties."
+                )
+            )
         }
 
+        val wiktionaryReference = wiktionaryService.fetchItalianDictionaryReference(trimmed)
+        val resolvedModel = modelIdProvider().trim().ifBlank { MODEL_ID }
+        val userPrompt = buildFlashcardUserPrompt(
+            inputWord = trimmed,
+            wiktionaryReference = wiktionaryReference
+        )
+
         val requestPayload = buildJsonObject {
-            put("model", modelId)
+            put("model", resolvedModel)
             put("temperature", 0.2)
             put("reasoning_effort", REASONING_EFFORT)
             put("max_completion_tokens", MAX_COMPLETION_TOKENS)
@@ -50,16 +106,13 @@ class GeminiService(
                 add(
                     buildJsonObject {
                         put("role", "system")
-                        put("content", systemPrompt)
+                        put("content", FLASHCARD_SYSTEM_PROMPT)
                     }
                 )
                 add(
                     buildJsonObject {
                         put("role", "user")
-                        put(
-                            "content",
-                            "Generate a complete Italian flashcard JSON entry for: \"$trimmed\""
-                        )
+                        put("content", userPrompt)
                     }
                 )
             }
@@ -69,6 +122,32 @@ class GeminiService(
             parseFlashcardJson(responseText)
         }
     }
+
+    internal fun buildFlashcardUserPrompt(
+        inputWord: String,
+        wiktionaryReference: String?
+    ): String = buildString {
+        appendLine("Target Italian word: \"$inputWord\"")
+        if (!wiktionaryReference.isNullOrBlank()) {
+            appendLine()
+            appendLine("Wiktionary Italian dictionary reference:")
+            appendLine(wiktionaryReference.take(WiktionaryService.MAX_REFERENCE_CHARS))
+            appendLine()
+            append(
+                "Capture ALL common meanings/POS in `senses` using natural Vietnamese (no literal calques). " +
+                    "Set `lemma` if inflected, populate `conjugation` for the infinitive if a verb, " +
+                    "populate `preposition_guide` ONLY if the word/lemma has important preposition contrasts (else null), " +
+                    "and list 3-5 `related_words` (lemma first if inflected, include noun articles, exclude the input word)."
+            )
+        } else {
+            append(
+                "Capture ALL common meanings/POS in `senses` using natural Vietnamese (no literal calques). " +
+                    "Set `lemma` if inflected, populate `conjugation` for the infinitive if a verb, " +
+                    "populate `preposition_guide` ONLY if the word/lemma has important preposition contrasts (else null), " +
+                    "and list 3-5 `related_words` (lemma first if inflected, include noun articles, exclude the input word)."
+            )
+        }
+    }.trim()
 
     suspend fun askAiAboutWord(
         word: String,
@@ -80,6 +159,7 @@ class GeminiService(
             return Result.failure(IllegalArgumentException("Question cannot be empty"))
         }
 
+        val resolvedModel = modelIdProvider().trim().ifBlank { MODEL_ID }
         val userPrompt = buildString {
             appendLine("Italian word/expression: $word")
             if (contextMeaning.isNotBlank()) {
@@ -89,7 +169,7 @@ class GeminiService(
         }
 
         val requestPayload = buildJsonObject {
-            put("model", modelId)
+            put("model", resolvedModel)
             put("temperature", 0.4)
             put("reasoning_effort", REASONING_EFFORT)
             put("max_completion_tokens", MAX_COMPLETION_TOKENS)
@@ -112,6 +192,100 @@ class GeminiService(
         return executeChatCompletion(requestPayload)
     }
 
+    suspend fun testConnection(
+        apiKeyOverride: String? = null,
+        baseUrlOverride: String? = null,
+        modelIdOverride: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val resolvedKey = (apiKeyOverride ?: apiKeyProvider()).trim()
+        if (resolvedKey.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("Vui lòng nhập API Key trước khi kiểm tra.")
+            )
+        }
+
+        val resolvedBaseUrl = (baseUrlOverride ?: baseUrlProvider()).trim().ifBlank { BASE_URL }
+        val resolvedModel = (modelIdOverride ?: modelIdProvider()).trim().ifBlank { MODEL_ID }
+        val endpoint = "${resolvedBaseUrl.trimEnd('/')}/chat/completions"
+
+        val payload = buildJsonObject {
+            put("model", resolvedModel)
+            put("temperature", 0.0)
+            put("reasoning_effort", REASONING_EFFORT)
+            put("max_completion_tokens", TEST_MAX_COMPLETION_TOKENS)
+            putJsonArray("messages") {
+                add(
+                    buildJsonObject {
+                        put("role", "user")
+                        put("content", "Reply with OK.")
+                    }
+                )
+            }
+        }
+
+        val request = try {
+            Request.Builder()
+                .url(endpoint)
+                .addHeader("Authorization", "Bearer $resolvedKey")
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        } catch (_: IllegalArgumentException) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Base URL không hợp lệ.")
+            )
+        }
+
+        try {
+            client.newCall(request).execute().use { response ->
+                recordRateLimitHeaders(response.headers)
+                val rawBody = response.body.string()
+                val parsedEnvelope = runCatching {
+                    json.decodeFromString<OpenAiChatCompletionResponse>(rawBody)
+                }.getOrNull()
+
+                if (!response.isSuccessful) {
+                    val serverMsg = parsedEnvelope?.error?.message.orEmpty()
+                    val friendlyMessage = mapTestConnectionError(
+                        httpCode = response.code,
+                        serverMessage = serverMsg,
+                        modelId = resolvedModel
+                    )
+                    return@withContext Result.failure(IOException(friendlyMessage))
+                }
+
+                if (parsedEnvelope?.error != null) {
+                    val friendlyMessage = mapTestConnectionError(
+                        httpCode = response.code,
+                        serverMessage = parsedEnvelope.error.message.orEmpty(),
+                        modelId = resolvedModel
+                    )
+                    return@withContext Result.failure(IOException(friendlyMessage))
+                }
+
+                val hasChoice = parsedEnvelope?.choices?.isNotEmpty() == true
+                if (!hasChoice) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Máy chủ không trả về phản hồi hợp lệ.")
+                    )
+                }
+
+                Result.success("Kết nối thành công! ($resolvedModel)")
+            }
+        } catch (_: UnknownHostException) {
+            Result.failure(IOException("Không có kết nối mạng"))
+        } catch (_: ConnectException) {
+            Result.failure(IOException("Không có kết nối mạng"))
+        } catch (_: SocketTimeoutException) {
+            Result.failure(IOException("Quá thời gian kết nối. Vui lòng kiểm tra mạng."))
+        } catch (_: IOException) {
+            Result.failure(IOException("Không có kết nối mạng"))
+        } catch (e: Exception) {
+            Result.failure(
+                IllegalStateException(e.message ?: "Không thể kết nối tới máy chủ AI.")
+            )
+        }
+    }
+
     internal fun parseFlashcardJson(rawJson: String): GeminiFlashcardResponse {
         val withoutThinkTags = rawJson
             .replace(THINK_TAG_REGEX, "")
@@ -120,91 +294,400 @@ class GeminiService(
             .replace(OPENING_FENCE_REGEX, "")
             .replace(CLOSING_FENCE_REGEX, "")
             .trim()
-        return json.decodeFromString<GeminiFlashcardResponse>(cleaned)
+
+        val rootElement = parseResilientJsonElement(cleaned)
+        val targetObject = extractFlashcardJsonObject(rootElement)
+        return json.decodeFromJsonElement(targetObject)
     }
+
+    private fun parseResilientJsonElement(cleaned: String): JsonElement {
+        if (cleaned.isBlank()) {
+            throw IllegalStateException("AI trả về phản hồi rỗng, không có dữ liệu JSON.")
+        }
+        val direct = runCatching { json.parseToJsonElement(cleaned) }.getOrNull()
+        if (direct != null) return direct
+
+        val extracted = extractJsonSubstring(cleaned)
+            ?: throw IllegalStateException("AI trả về dữ liệu không phải JSON hợp lệ.")
+        return runCatching { json.parseToJsonElement(extracted) }.getOrElse { err ->
+            throw IllegalStateException(
+                "Không thể phân tích dữ liệu JSON từ AI: ${err.message.orEmpty()}",
+                err
+            )
+        }
+    }
+
+    private fun extractJsonSubstring(text: String): String? {
+        val firstObj = text.indexOf('{')
+        val lastObj = text.lastIndexOf('}')
+        val firstArr = text.indexOf('[')
+        val lastArr = text.lastIndexOf(']')
+
+        val hasObj = firstObj >= 0 && lastObj > firstObj
+        val hasArr = firstArr >= 0 && lastArr > firstArr
+
+        return when {
+            hasObj && hasArr -> {
+                if (firstObj < firstArr) {
+                    text.substring(firstObj, lastObj + 1)
+                } else {
+                    text.substring(firstArr, lastArr + 1)
+                }
+            }
+            hasObj -> text.substring(firstObj, lastObj + 1)
+            hasArr -> text.substring(firstArr, lastArr + 1)
+            else -> null
+        }
+    }
+
+    private fun extractFlashcardJsonObject(
+        element: JsonElement,
+        depth: Int = 0
+    ): JsonObject {
+        if (depth > 3) {
+            throw IllegalStateException("Cấu trúc JSON từ AI lồng nhau quá sâu, không thể đọc.")
+        }
+        return when (element) {
+            is JsonObject -> {
+                if (element.containsKey("italian_word") || element.containsKey("meaning_vi")) {
+                    element
+                } else if (element.size == 1) {
+                    val soleValue = element.values.first()
+                    when (soleValue) {
+                        is JsonObject, is JsonArray -> extractFlashcardJsonObject(soleValue, depth + 1)
+                        else -> element
+                    }
+                } else {
+                    element
+                }
+            }
+            is JsonArray -> {
+                val firstObject = element.firstOrNull { it is JsonObject }
+                    ?: throw IllegalStateException(
+                        "AI trả về danh sách rỗng, không tìm thấy dữ liệu flashcard hợp lệ."
+                    )
+                extractFlashcardJsonObject(firstObject, depth + 1)
+            }
+            else -> throw IllegalStateException("AI trả về dữ liệu JSON không phải đối tượng hợp lệ.")
+        }
+    }
+
+    private data class SingleAttemptOutcome(
+        val result: Result<String>,
+        val httpCode: Int? = null,
+        val retryAfterHeader: String? = null,
+        val rawErrorBody: String? = null
+    )
 
     private suspend fun executeChatCompletion(payload: JsonObject): Result<String> =
         withContext(Dispatchers.IO) {
-            val resolvedKey = apiKey.trim()
+            val resolvedKey = apiKeyProvider().trim()
             if (resolvedKey.isBlank()) {
                 return@withContext Result.failure(
                     IllegalStateException(
-                        "AI_API_KEY is missing. Add AI_API_KEY=... to local.properties."
+                        "AI_API_KEY is missing. Enter an API key in Settings or add AI_API_KEY=... to local.properties."
                     )
                 )
             }
 
-            val endpoint = "${baseUrl.trimEnd('/')}/chat/completions"
-            val requestBody = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
-            val request = Request.Builder()
+            val resolvedBaseUrl = baseUrlProvider().trim().ifBlank { BASE_URL }
+            val endpoint = "${resolvedBaseUrl.trimEnd('/')}/chat/completions"
+
+            val firstAttempt = executeSingleAttempt(
+                endpoint = endpoint,
+                apiKey = resolvedKey,
+                payload = payload
+            )
+            if (firstAttempt.result.isSuccess || firstAttempt.httpCode != HTTP_TOO_MANY_REQUESTS) {
+                return@withContext firstAttempt.result
+            }
+
+            val firstWaitSeconds = parseRetryAfterSeconds(
+                retryAfterHeader = firstAttempt.retryAfterHeader,
+                errorBody = firstAttempt.rawErrorBody
+            )
+            val requestedModel = payload["model"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
+            val retryPayload = if (shouldFallbackToFastModel(requestedModel, firstWaitSeconds)) {
+                withFallbackModel(payload)
+            } else {
+                delayFn(firstWaitSeconds * 1_000L)
+                payload
+            }
+
+            val secondAttempt = executeSingleAttempt(
+                endpoint = endpoint,
+                apiKey = resolvedKey,
+                payload = retryPayload
+            )
+            if (secondAttempt.result.isSuccess) {
+                return@withContext secondAttempt.result
+            }
+            if (secondAttempt.httpCode == HTTP_TOO_MANY_REQUESTS) {
+                val finalWaitSeconds = parseRetryAfterSeconds(
+                    retryAfterHeader = secondAttempt.retryAfterHeader,
+                    errorBody = secondAttempt.rawErrorBody,
+                    defaultSeconds = firstWaitSeconds
+                )
+                return@withContext Result.failure(
+                    IOException(formatRateLimitErrorMessage(finalWaitSeconds))
+                )
+            }
+
+            secondAttempt.result
+        }
+
+    private fun executeSingleAttempt(
+        endpoint: String,
+        apiKey: String,
+        payload: JsonObject
+    ): SingleAttemptOutcome {
+        val requestBody = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
+        val request = try {
+            Request.Builder()
                 .url(endpoint)
-                .addHeader("Authorization", "Bearer $resolvedKey")
+                .addHeader("Authorization", "Bearer $apiKey")
                 .post(requestBody)
                 .build()
-
-            try {
-                client.newCall(request).execute().use { response ->
-                    val rawBody = response.body.string()
-                    val parsedEnvelope = runCatching {
-                        json.decodeFromString<OpenAiChatCompletionResponse>(rawBody)
-                    }.getOrNull()
-
-                    if (!response.isSuccessful) {
-                        val errorMessage = parsedEnvelope?.error?.message
-                            ?: "AI API HTTP ${response.code}: ${response.message}"
-                        return@withContext Result.failure(IOException(errorMessage))
-                    }
-
-                    if (parsedEnvelope?.error != null) {
-                        val err = parsedEnvelope.error
-                        return@withContext Result.failure(
-                            IOException(err.message ?: "AI API error (${err.code?.content})")
-                        )
-                    }
-
-                    val text = parsedEnvelope
-                        ?.choices
-                        ?.firstOrNull()
-                        ?.message
-                        ?.content
-                        ?.trim()
-
-                    if (text.isNullOrEmpty()) {
-                        return@withContext Result.failure(
-                            IllegalStateException("AI provider returned an empty response")
-                        )
-                    }
-
-                    Result.success(text)
-                }
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+        } catch (_: IllegalArgumentException) {
+            return SingleAttemptOutcome(
+                result = Result.failure(
+                    IllegalArgumentException("Base URL không hợp lệ: $endpoint")
+                )
+            )
         }
+
+        return try {
+            client.newCall(request).execute().use { response ->
+                recordRateLimitHeaders(response.headers)
+                val rawBody = response.body.string()
+                val parsedEnvelope = runCatching {
+                    json.decodeFromString<OpenAiChatCompletionResponse>(rawBody)
+                }.getOrNull()
+
+                if (!response.isSuccessful) {
+                    val errorMessage = parsedEnvelope?.error?.message
+                        ?: "AI API HTTP ${response.code}: ${response.message}"
+                    return@use SingleAttemptOutcome(
+                        result = Result.failure(IOException(errorMessage)),
+                        httpCode = response.code,
+                        retryAfterHeader = response.header("Retry-After"),
+                        rawErrorBody = parsedEnvelope?.error?.message ?: rawBody
+                    )
+                }
+
+                if (parsedEnvelope?.error != null) {
+                    val err = parsedEnvelope.error
+                    return@use SingleAttemptOutcome(
+                        result = Result.failure(
+                            IOException(err.message ?: "AI API error (${err.code?.content})")
+                        ),
+                        httpCode = response.code,
+                        rawErrorBody = err.message ?: rawBody
+                    )
+                }
+
+                val text = parsedEnvelope
+                    ?.choices
+                    ?.firstOrNull()
+                    ?.message
+                    ?.content
+                    ?.trim()
+
+                if (text.isNullOrEmpty()) {
+                    return@use SingleAttemptOutcome(
+                        result = Result.failure(
+                            IllegalStateException("AI provider returned an empty response")
+                        ),
+                        httpCode = response.code
+                    )
+                }
+
+                SingleAttemptOutcome(
+                    result = Result.success(text),
+                    httpCode = response.code
+                )
+            }
+        } catch (e: Exception) {
+            SingleAttemptOutcome(result = Result.failure(e))
+        }
+    }
+
+    private fun recordRateLimitHeaders(headers: Headers) {
+        val remaining = headers["x-ratelimit-remaining-tokens"]?.trim()?.toIntOrNull()
+        val resetHeader = headers["x-ratelimit-reset-tokens"]
+        val resetSeconds = parseResetDurationSeconds(resetHeader)
+        if (remaining != null || resetSeconds != null) {
+            latestRateLimitStatus = AiRateLimitStatus(
+                remainingTokens = remaining ?: latestRateLimitStatus.remainingTokens,
+                resetAfterSeconds = resetSeconds,
+                recordedAtMillis = clockProvider()
+            )
+        }
+    }
+
+    private fun withFallbackModel(payload: JsonObject): JsonObject {
+        val updated = LinkedHashMap(payload)
+        updated["model"] = JsonPrimitive(FALLBACK_MODEL_ID)
+        return JsonObject(updated)
+    }
+
+    private fun mapTestConnectionError(
+        httpCode: Int,
+        serverMessage: String,
+        modelId: String
+    ): String {
+        val lower = serverMessage.lowercase()
+        return when {
+            httpCode == 401 || httpCode == 403 -> "API Key không hợp lệ ($httpCode)"
+            httpCode == 404 ||
+                (lower.contains("model") &&
+                    (lower.contains("not found") ||
+                        lower.contains("does not exist") ||
+                        lower.contains("decommissioned") ||
+                        lower.contains("invalid"))) ->
+                "Model không khả dụng ($modelId)"
+            httpCode == HTTP_TOO_MANY_REQUESTS ->
+                "Vượt giới hạn lượt gọi (429). Thử lại sau hoặc chọn model khác."
+            serverMessage.isNotBlank() ->
+                "Lỗi kết nối ($httpCode): $serverMessage"
+            else ->
+                "Lỗi kết nối máy chủ ($httpCode)"
+        }
+    }
 
     companion object {
         const val BASE_URL = "https://api.groq.com/openai/v1/"
         const val MODEL_ID = "openai/gpt-oss-120b"
+        const val FALLBACK_MODEL_ID = "openai/gpt-oss-20b"
+        val QUICK_MODELS = listOf(
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b"
+        )
+        private const val HTTP_TOO_MANY_REQUESTS = 429
         private const val REASONING_EFFORT = "low"
-        private const val MAX_COMPLETION_TOKENS = 4096
+        internal const val MAX_COMPLETION_TOKENS = 2500
+        private const val TEST_MAX_COMPLETION_TOKENS = 128
+
+        internal const val MIN_RETRY_WAIT_SECONDS = 2
+        internal const val MAX_RETRY_WAIT_SECONDS = 30
+        internal const val RETRY_SAFETY_BUFFER_SECONDS = 1
+        internal const val FALLBACK_WAIT_THRESHOLD_SECONDS = 10
+        private const val DEFAULT_RETRY_WAIT_SECONDS = 5
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val THINK_TAG_REGEX = Regex("(?is)<think>.*?</think>")
         private val OPENING_FENCE_REGEX = Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE)
         private val CLOSING_FENCE_REGEX = Regex("\\s*```$")
 
-        private const val FLASHCARD_SYSTEM_INSTRUCTION =
-            "You are an expert Italian tutor for Vietnamese learners (B1-B2). " +
-                "Given an Italian word or expression, return accurate Vietnamese meaning, " +
-                "usage nuance, 2 natural Italian example sentences with Vietnamese translations, " +
-                "and full conjugation data ONLY if `part_of_speech` is `verbo` " +
-                "(including reflexive verbs like `rendersi`). Otherwise set `conjugation` to null."
+        private val TRY_AGAIN_SECONDS_REGEX = Regex(
+            pattern = "try\\s+again\\s+in\\s+([0-9]+(?:\\.[0-9]+)?)\\s*(ms|s)\\b",
+            option = RegexOption.IGNORE_CASE
+        )
+        private val DURATION_PART_REGEX = Regex(
+            pattern = "([0-9]+(?:\\.[0-9]+)?)(ms|m|s)",
+            option = RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * Parses wait time in seconds from `Retry-After` header or Groq's
+         * `try again in X.XXs` error message, clamped between [MIN_RETRY_WAIT_SECONDS]
+         * and [MAX_RETRY_WAIT_SECONDS] with a [RETRY_SAFETY_BUFFER_SECONDS] buffer.
+         */
+        internal fun parseRetryAfterSeconds(
+            retryAfterHeader: String?,
+            errorBody: String?,
+            defaultSeconds: Int = DEFAULT_RETRY_WAIT_SECONDS
+        ): Int {
+            val fromHeader = retryAfterHeader
+                ?.trim()
+                ?.toDoubleOrNull()
+                ?.takeIf { it >= 0.0 }
+
+            val fromBody = if (fromHeader == null && !errorBody.isNullOrBlank()) {
+                TRY_AGAIN_SECONDS_REGEX.find(errorBody)?.let { match ->
+                    val amount = match.groupValues[1].toDoubleOrNull()
+                    val unit = match.groupValues[2].lowercase()
+                    when {
+                        amount == null -> null
+                        unit == "ms" -> amount / 1_000.0
+                        else -> amount
+                    }
+                }
+            } else {
+                null
+            }
+
+            val rawSeconds = fromHeader ?: fromBody ?: defaultSeconds.toDouble()
+            return (ceil(rawSeconds).toInt() + RETRY_SAFETY_BUFFER_SECONDS)
+                .coerceIn(MIN_RETRY_WAIT_SECONDS, MAX_RETRY_WAIT_SECONDS)
+        }
+
+        /**
+         * Parses Groq's `x-ratelimit-reset-tokens` values such as `"12.4s"`, `"1m5.2s"`,
+         * `"850ms"`, or `"14"` into whole ceiling seconds.
+         */
+        internal fun parseResetDurationSeconds(headerValue: String?): Int? {
+            val raw = headerValue?.trim().orEmpty()
+            if (raw.isEmpty()) return null
+            raw.toDoubleOrNull()?.let { numeric ->
+                return if (numeric >= 0.0) ceil(numeric).toInt() else null
+            }
+            var totalSeconds = 0.0
+            var matchedAny = false
+            for (match in DURATION_PART_REGEX.findAll(raw)) {
+                val value = match.groupValues[1].toDoubleOrNull() ?: continue
+                when (match.groupValues[2].lowercase()) {
+                    "m" -> totalSeconds += value * 60.0
+                    "s" -> totalSeconds += value
+                    "ms" -> totalSeconds += value / 1_000.0
+                }
+                matchedAny = true
+            }
+            return if (matchedAny) ceil(totalSeconds).toInt() else null
+        }
+
+        internal fun shouldFallbackToFastModel(
+            currentModel: String,
+            waitSeconds: Int
+        ): Boolean = currentModel.trim().equals(MODEL_ID, ignoreCase = true) &&
+            waitSeconds > FALLBACK_WAIT_THRESHOLD_SECONDS
+
+        internal fun formatRateLimitErrorMessage(waitSeconds: Int): String =
+            "Groq đang bận giới hạn tốc độ, vui lòng thử lại sau ${waitSeconds} giây " +
+                "hoặc đổi sang model gpt-oss-20b trong Cài đặt."
+
+        private const val FLASHCARD_SYSTEM_PROMPT =
+            "Italian lexicographer for Vietnamese B1-B2 learners. Return ONLY valid JSON matching:\n" +
+                "{\"italian_word\":string,\"article\":string|null," +
+                "\"part_of_speech\":\"verbo\"|\"sostantivo\"|\"aggettivo\"|\"avverbio\"|\"espressione\"," +
+                "\"cefr_level\":\"A1\"-\"C2\",\"lemma\":string|null," +
+                "\"meaning_vi\":string (concise top 2-3 senses separated by '; ')," +
+                "\"nuance_note\":string (concise Vietnamese grammar/usage tip)," +
+                "\"senses\":[{\"part_of_speech\":pos,\"meaning_vi\":string,\"usage_context\":string," +
+                "\"collocations\":[string],\"synonyms\":[string],\"example_it\":string,\"example_vi\":string}]," +
+                "\"related_words\":[{\"word\":string (include article for nouns),\"part_of_speech\":pos," +
+                "\"relation_type\":\"lemma\"|\"family\"|\"synonym\"|\"antonym\"|\"phrase\",\"short_meaning_vi\":string (3-6 words)}]," +
+                "\"preposition_guide\":null|{\"contrast_tip\":string,\"usages\":[{\"preposition\":string,\"pattern\":string," +
+                "\"meaning_vi\":string,\"when_to_use\":string,\"example_it\":string,\"example_vi\":string}]}," +
+                "\"examples\":[{\"it\":string,\"vi\":string}] (2 best examples)," +
+                "\"conjugation\":null|{\"verb_group\":string,\"auxiliary_verb\":\"essere\"|\"avere\",\"past_participle\":string,\"is_irregular\":boolean," +
+                "\"tenses\":{\"presente\":P,\"passato_prossimo\":P,\"imperfetto\":P,\"futuro_semplice\":P," +
+                "\"futuro_anteriore\":P,\"condizionale_presente\":P,\"congiuntivo_presente\":P,\"congiuntivo_imperfetto\":P}}" +
+                " where P={\"io\":s,\"tu\":s,\"lui_lei\":s,\"noi\":s,\"voi\":s,\"loro\":s}}\n" +
+                "Rules: natural Vietnamese (no literal calques); cover ALL common senses; set `lemma` to base form if inflected else null; " +
+                "populate `conjugation` for the infinitive if input or lemma is a verb (incl. reflexive), else null; " +
+                "3-5 `related_words` with `lemma` first when inflected and NEVER include the input word; " +
+                "populate `preposition_guide` ONLY when the word/lemma has important prepositional rules or changes meaning with different prepositions " +
+                "(e.g., andare, venire, stare, pensare, parlare, credere, provare, cercare, riuscire, cominciare, pronto, bravo, interessato, soddisfatto) " +
+                "with 2-5 essential prepositions (a, in, da, di, su, per, con) and a 1-2 sentence Vietnamese `contrast_tip` explaining how to choose; " +
+                "otherwise set `preposition_guide` to null. " +
+                "Return ONLY ONE single root JSON object starting with '{' and ending with '}'. NEVER wrap the result in a JSON array '[...]'."
 
         private const val GRAMMAR_QA_SYSTEM_INSTRUCTION =
-            "You are an expert Italian tutor for Vietnamese B1-B2 learners. " +
-                "Answer the learner's grammar or usage question concisely and clearly in Vietnamese " +
-                "(explain prepositions, essere vs avere, pronomi combinati, register, or synonyms " +
-                "with short Italian examples and Vietnamese translations)."
+            "Expert Italian tutor for Vietnamese B1-B2 learners. Answer concisely in Vietnamese " +
+                "(prepositions, essere/avere, pronomi, register, synonyms) with short Italian examples + Vietnamese translations."
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -212,119 +695,13 @@ class GeminiService(
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
 
+        @OptIn(ExperimentalSerializationApi::class)
         fun defaultJson(): Json = Json {
             ignoreUnknownKeys = true
             isLenient = true
+            coerceInputValues = true
+            explicitNulls = false
             encodeDefaults = true
-        }
-
-        private fun tensePersonsSchema(): JsonObject = buildJsonObject {
-            put("type", "OBJECT")
-            putJsonObject("properties") {
-                putJsonObject("io") { put("type", "STRING") }
-                putJsonObject("tu") { put("type", "STRING") }
-                putJsonObject("lui_lei") { put("type", "STRING") }
-                putJsonObject("noi") { put("type", "STRING") }
-                putJsonObject("voi") { put("type", "STRING") }
-                putJsonObject("loro") { put("type", "STRING") }
-            }
-            putJsonArray("required") {
-                add("io")
-                add("tu")
-                add("lui_lei")
-                add("noi")
-                add("voi")
-                add("loro")
-            }
-        }
-
-        private val flashcardResponseSchema: JsonObject = buildJsonObject {
-            put("type", "OBJECT")
-            putJsonObject("properties") {
-                putJsonObject("italian_word") { put("type", "STRING") }
-                putJsonObject("article") {
-                    put("type", "STRING")
-                    put("nullable", true)
-                }
-                putJsonObject("part_of_speech") {
-                    put("type", "STRING")
-                    putJsonArray("enum") {
-                        add("verbo")
-                        add("sostantivo")
-                        add("aggettivo")
-                        add("avverbio")
-                        add("espressione")
-                    }
-                }
-                putJsonObject("cefr_level") { put("type", "STRING") }
-                putJsonObject("meaning_vi") { put("type", "STRING") }
-                putJsonObject("nuance_note") { put("type", "STRING") }
-                putJsonObject("examples") {
-                    put("type", "ARRAY")
-                    putJsonObject("items") {
-                        put("type", "OBJECT")
-                        putJsonObject("properties") {
-                            putJsonObject("it") { put("type", "STRING") }
-                            putJsonObject("vi") { put("type", "STRING") }
-                        }
-                        putJsonArray("required") {
-                            add("it")
-                            add("vi")
-                        }
-                    }
-                }
-                putJsonObject("conjugation") {
-                    put("type", "OBJECT")
-                    put("nullable", true)
-                    putJsonObject("properties") {
-                        putJsonObject("verb_group") { put("type", "STRING") }
-                        putJsonObject("auxiliary_verb") { put("type", "STRING") }
-                        putJsonObject("past_participle") { put("type", "STRING") }
-                        putJsonObject("is_irregular") { put("type", "BOOLEAN") }
-                        putJsonObject("tenses") {
-                            put("type", "OBJECT")
-                            putJsonObject("properties") {
-                                val persons = tensePersonsSchema()
-                                put("presente", persons)
-                                put("passato_prossimo", persons)
-                                put("imperfetto", persons)
-                                put("futuro_semplice", persons)
-                                put("futuro_anteriore", persons)
-                                put("condizionale_presente", persons)
-                                put("congiuntivo_presente", persons)
-                                put("congiuntivo_imperfetto", persons)
-                            }
-                            putJsonArray("required") {
-                                add("presente")
-                                add("passato_prossimo")
-                                add("imperfetto")
-                                add("futuro_semplice")
-                                add("futuro_anteriore")
-                                add("condizionale_presente")
-                                add("congiuntivo_presente")
-                                add("congiuntivo_imperfetto")
-                            }
-                        }
-                    }
-                    putJsonArray("required") {
-                        add("verb_group")
-                        add("auxiliary_verb")
-                        add("past_participle")
-                        add("is_irregular")
-                        add("tenses")
-                    }
-                }
-            }
-            putJsonArray("required") {
-                add("italian_word")
-                add("article")
-                add("part_of_speech")
-                add("cefr_level")
-                add("meaning_vi")
-                add("nuance_note")
-                add("examples")
-                add("conjugation")
-            }
         }
     }
 }

@@ -42,6 +42,7 @@ android {
 
     buildTypes {
         release {
+            buildConfigField("String", "AI_API_KEY", "\"\"")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")

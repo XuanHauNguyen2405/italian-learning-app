@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationManagerCompat
 import com.example.italianlearningapp.data.local.AppDatabase
+import com.example.italianlearningapp.data.local.StudyStreakPreferences
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -34,16 +35,22 @@ class ReviewActionReceiver : BroadcastReceiver() {
                     val wordDao = AppDatabase.getInstance(appContext).wordDao()
                     val currentProgress = wordDao.getSrsProgress(wordId)
                     if (currentProgress != null) {
+                        val now = System.currentTimeMillis()
                         val updated = SrsScheduler.schedule(
                             progress = currentProgress,
                             rating = rating,
-                            now = System.currentTimeMillis()
+                            now = now
                         )
                         wordDao.updateSrsProgress(updated)
+                        StudyStreakPreferences(appContext).recordReviewCompleted(now)
                     }
                 }
-            } finally {
                 NotificationManagerCompat.from(appContext).cancel(notificationId)
+                SrsNotificationCoordinator.syncNotificationsAndAlarm(
+                    context = appContext,
+                    isAlarmTrigger = false
+                )
+            } finally {
                 pendingResult.finish()
             }
         }

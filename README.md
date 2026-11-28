@@ -1,100 +1,105 @@
 # Italiano SRS
 
-An Android vocabulary learning app for Vietnamese learners of Italian (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (AMOLED dark theme), **Room**, and **OpenAI-compatible AI** (defaulting to Groq).
+An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **Room** (non-destructive migrations up to v6), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
 
 ---
 
 ## Core Features
 
-### 1. SM-2 Spaced Repetition (`SrsScheduler`)
-- Implements an SM-2 scheduling algorithm in [`SrsScheduler.kt`](app/src/main/java/com/example/italianlearningapp/domain/SrsScheduler.kt) with 4 review ratings:
-  - **Again** (`AGAIN`): resets repetitions and schedules a 10-minute re-review.
-  - **Hard** (`HARD`): scales interval by `1.2x` (minimum 1 day) and lowers ease factor by `0.15` (floor `1.3`).
-  - **Good** (`GOOD`): 1 day → 6 days → `interval * easeFactor`.
-  - **Easy** (`EASY`): boosts interval (`1.3x` bonus, minimum 4 days on first review) and increases ease factor by `0.15`.
-- Real-time interval previews are displayed on study rating buttons.
+### 1. MochiMochi-Style Dashboard & 5 Memory Levels
+- Warm, gamified UI with Light (default cream `#FFFDF7`) and Soft Dark (`#14171F`) themes toggleable in Settings ([`Theme.kt`](app/src/main/java/com/example/italianlearningapp/ui/theme/Theme.kt), [`ChunkyButton.kt`](app/src/main/java/com/example/italianlearningapp/ui/components/ChunkyButton.kt)).
+- Visualizes vocabulary mastery across **5 Memory Levels** (`Cấp 1` → `Cấp 5`) and tracks daily study streaks ([`DashboardScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/dashboard/DashboardScreen.kt), [`MemoryLevel.kt`](app/src/main/java/com/example/italianlearningapp/domain/MemoryLevel.kt), [`StudyStreakPreferences.kt`](app/src/main/java/com/example/italianlearningapp/data/local/StudyStreakPreferences.kt)).
 
-### 2. AI Flashcard Generation & Grammar Q&A (`GeminiService`)
-- Uses an OpenAI-compatible `POST /chat/completions` client in [`GeminiService.kt`](app/src/main/java/com/example/italianlearningapp/data/remote/GeminiService.kt) (configured for **Groq**'s free tier by default):
-  - **Default Base URL**: `https://api.groq.com/openai/v1/`
-  - **Default Model ID**: `openai/gpt-oss-120b` (with `reasoning_effort = "low"` and `max_completion_tokens = 4096`)
-- **Quick-Add AI Flashcard**: generates Vietnamese meaning, article (`il`, `la`, `l'`, etc.), part of speech, CEFR level, usage nuance notes, 2 bilingual Italian–Vietnamese example sentences, and full verb conjugation data when `part_of_speech == "verbo"` (`response_format: { "type": "json_object" }`).
-- **Ask AI (`askAiAboutWord`)**: interactive grammar & usage Q&A during study sessions (prepositions, `essere` vs `avere`, combined pronouns, register, synonyms).
-- Resilient response parser strips `<think>...</think>` blocks and Markdown code fences so it works across Groq, OpenRouter, and DeepSeek models.
-- Offline fallback: words can also be added/edited manually via [`WordDetailSheet.kt`](app/src/main/java/com/example/italianlearningapp/ui/components/WordDetailSheet.kt) or seeded with 3 B1–B2 sample words (`rendersi`, `abitudine`, `magari`).
+### 2. Swipe Left / Right Adaptive SRS (`SrsScheduler`)
+- Tinder-style flashcard review in [`StudyScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/study/StudyScreen.kt): swipe **Right (`Nhớ ✓`)** or **Left (`Quên ✕`)**, with one-handed bottom controls and **Undo**.
+- Tracks per-word `rememberCount` and `forgetCount` in [`SrsProgressEntity.kt`](app/src/main/java/com/example/italianlearningapp/data/local/SrsProgressEntity.kt) and dynamically scales review intervals in [`SrsScheduler.kt`](app/src/main/java/com/example/italianlearningapp/domain/SrsScheduler.kt), prioritizing struggling words and requeuing forgotten cards within the active session.
 
-### 3. Italian Verb Conjugation Table (`ConjugationBottomSheet`)
-- Interactive verb conjugation bottom sheet ([`ConjugationBottomSheet.kt`](app/src/main/java/com/example/italianlearningapp/ui/components/ConjugationBottomSheet.kt)) with verb group, auxiliary (`essere`/`avere`), past participle, irregular indicator, and 6 persons (`io`, `tu`, `lui/lei`, `noi`, `voi`, `loro`) split across two tabs:
-  - **Basic**: *Presente*, *Passato Prossimo*, *Imperfetto*, *Futuro Semplice*
-  - **Advanced**: *Futuro Anteriore*, *Condizionale Presente*, *Congiuntivo Presente*, *Congiuntivo Imperfetto*
-- Tap any conjugated form to hear its Italian pronunciation.
+### 3. Live Countdown & Exact "Keng" Chime SRS Notifications
+- Dynamic SRS notification coordinator ([`SrsNotificationCoordinator.kt`](app/src/main/java/com/example/italianlearningapp/notification/SrsNotificationCoordinator.kt)) using two dedicated channels:
+  - **Channel A (Persistent Live Countdown):** Non-dismissible ongoing countdown synced to the exact earliest upcoming review timestamp (auto-reposted if dismissed via [`CountdownDismissedReceiver.kt`](app/src/main/java/com/example/italianlearningapp/notification/CountdownDismissedReceiver.kt)).
+  - **Channel B (Due Review Alert):** Fires right as the countdown reaches `00:00` with a custom crisp `"keng"` chime ([`review_keng.wav`](app/src/main/res/raw/review_keng.wav)) and direct **"Đã nhớ"** / **"Ôn lại"** action buttons ([`ReviewActionReceiver.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReviewActionReceiver.kt)).
+- Backed by `AlarmManager` exact alarms, a `WorkManager` periodic fallback ([`ReminderFallbackWorker.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReminderFallbackWorker.kt)), and automatic rescheduling on reboot ([`BootCompletedReceiver.kt`](app/src/main/java/com/example/italianlearningapp/notification/BootCompletedReceiver.kt)).
 
-### 4. Italian Text-to-Speech (`ItalianTtsManager`)
-- Uses Android's native `TextToSpeech` with `Locale.ITALIAN` ([`ItalianTtsManager.kt`](app/src/main/java/com/example/italianlearningapp/util/ItalianTtsManager.kt)).
-- Automatically prepends noun articles (`il`, `lo`, `la`, `l'`, etc.) and adjusts speech rate (`0.9f` for single words, `0.95f` for example sentences).
+### 4. Wiktionary + Groq Grounded Multi-Sense AI (`WiktionaryService` & `GeminiService`)
+- Grounds AI generation with live Italian definitions from **Wiktionary REST API** ([`WiktionaryService.kt`](app/src/main/java/com/example/italianlearningapp/data/remote/WiktionaryService.kt)), automatically following inflected forms to their base lemma (e.g., `frequentata` → `frequentato` → `frequentare`).
+- Produces full multi-sense dictionary entries grouped by part of speech with natural Vietnamese meanings, collocations, synonyms, and per-sense examples ([`WordSensesBottomSheet.kt`](app/src/main/java/com/example/italianlearningapp/ui/components/WordSensesBottomSheet.kt)).
+- **Rate-Limit & JSON Resilience** ([`GeminiService.kt`](app/src/main/java/com/example/italianlearningapp/data/remote/GeminiService.kt)):
+  - Trims Wiktionary context (`<= 1,200` chars) and balances `max_completion_tokens = 2500` (`reasoning_effort = "low"`) for Groq's free tier.
+  - Handles HTTP `429` automatically with `Retry-After` / `try again in Xs` retry or instant fallback from `openai/gpt-oss-120b` to `openai/gpt-oss-20b` when wait > `10s`.
+  - Resilient parser strips `<think>...</think>`, markdown fences, stray prose, single-key wrappers, and root arrays cleanly.
+- **Ask AI (`askAiAboutWord`)**: interactive Italian grammar & nuance Q&A during study sessions.
 
-### 5. Actionable Review Notifications & Daily Reminders
-- Three customizable daily reminder slots (default `08:30`, `13:00`, `21:00`) persisted via [`ReminderPreferences.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReminderPreferences.kt).
-- Scheduled with `AlarmManager` (`setExactAndAllowWhileIdle` when permitted) + a 6-hour `WorkManager` periodic fallback ([`ReminderScheduler.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReminderScheduler.kt), [`ReminderFallbackWorker.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReminderFallbackWorker.kt)) and rescheduled automatically on device boot ([`BootCompletedReceiver.kt`](app/src/main/java/com/example/italianlearningapp/notification/BootCompletedReceiver.kt)).
-- Notifications include direct **"Đã nhớ"** (`GOOD`) and **"Ôn lại"** (`AGAIN`) action buttons handled in the background by [`ReviewActionReceiver.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReviewActionReceiver.kt).
+### 5. Preposition Contrasts (`preposition_guide`)
+- Automatically highlights essential Italian preposition contrasts (e.g., `andare a` vs `in` vs `da`, `pensare a` vs `di`, `parlare di` vs `con`) with a dynamic **"🔀 Giới từ: a • in • da"** pill on study cards and an inline section in Word Detail ([`PrepositionGuideComponents.kt`](app/src/main/java/com/example/italianlearningapp/ui/components/PrepositionGuideComponents.kt)).
+- Includes a warm-yellow `"💡 Mẹo phân biệt nhanh"` callout, color-coded preposition cards, and per-example Italian TTS playback.
+
+### 6. Related Words & Auto-Lemma Background Queue
+- Discovers base lemmas and 3–5 related Italian words (word family, synonyms, antonyms, phrases) when creating a card ([`RelatedWordsComponents.kt`](app/src/main/java/com/example/italianlearningapp/ui/components/RelatedWordsComponents.kt)).
+- Supports optional **Auto-Add Lemma** and 1-tap related-word selection processed sequentially in the background with token-aware Groq rate-limit pacing (`x-ratelimit-remaining-tokens` live cooldown).
+
+### 7. Enrichment Status Indicators & Batch Update (`Sổ từ`)
+- Tracks dictionary completeness via `enrichmentVersion` ([`WordEnrichmentStatus.kt`](app/src/main/java/com/example/italianlearningapp/domain/WordEnrichmentStatus.kt)), displaying `✓ Đủ nghĩa (N)` (with `🔀` when a preposition guide exists) or `⚠ Chưa đủ nghĩa` + 1-tap `✨` single-word enrichment on every card in [`HomeScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/home/HomeScreen.kt).
+- Includes `"Chưa đủ nghĩa"` / `"Đủ nghĩa"` filter chips and a cancellable, rate-limit-aware **"✨ Cập nhật tất cả"** batch updater that enriches older words while strictly preserving all SRS progress.
+
+### 8. Verb Conjugation Access Everywhere (`ConjugationBottomSheet`)
+- Interactive 8-tense × 6-person conjugation sheet ([`ConjugationBottomSheet.kt`](app/src/main/java/com/example/italianlearningapp/ui/components/ConjugationBottomSheet.kt)) with tap-to-speak Italian TTS:
+  - **Basic:** *Presente*, *Passato Prossimo*, *Imperfetto*, *Futuro Semplice*
+  - **Advanced:** *Futuro Anteriore*, *Condizionale Presente*, *Congiuntivo Presente*, *Congiuntivo Imperfetto*
+- Accessible directly from `Ôn tập`, `Sổ từ` verb cards (`📖 Chia động từ`), and `Chi tiết & Chỉnh sửa` (with 1-tap AI loading when a manually added verb lacks conjugation data).
+
+### 9. Italian Text-to-Speech (`ItalianTtsManager`)
+- Native Android `TextToSpeech` configured for `Locale.ITALIAN` ([`ItalianTtsManager.kt`](app/src/main/java/com/example/italianlearningapp/util/ItalianTtsManager.kt)) with normal & slow playback modes and automatic article prepending.
+
+---
+
+## Hướng dẫn cài đặt & Kích hoạt AI miễn phí (Groq API)
+
+### Bước 1: Cài đặt APK trên Android
+1. Tải file `.apk` về điện thoại Android (Android 7.0 / API 24 trở lên).
+2. Mở file APK; nếu hệ thống hỏi quyền, hãy bật **"Cho phép cài đặt ứng dụng từ nguồn này"** (*Install unknown apps*).
+3. **Lưu ý cho máy Samsung (One UI):** Để đồng hồ đếm ngược và tiếng chuông *"keng"* nhắc ôn tập hoạt động đúng từng giây, hãy vào **Cài đặt (⚙)** trong app → bấm **"Tắt giới hạn pin Samsung (One UI)"** và chọn **Không bị hạn chế (*Unrestricted*)**.
+
+### Bước 2: Tạo API Key miễn phí trên Groq
+1. Truy cập [`https://console.groq.com/keys`](https://console.groq.com/keys) (có thể mở nhanh bằng nút **"Lấy API Key Groq miễn phí"** ngay trong phần Cài đặt của app).
+2. Đăng nhập bằng tài khoản **Google** hoặc **GitHub** (hoàn toàn miễn phí, **không cần thẻ thanh toán**).
+3. Bấm **Create API Key**, đặt tên bất kỳ rồi sao chép chuỗi key vừa tạo (bắt đầu bằng `gsk_...`).
+
+### Bước 3: Nhập API Key vào ứng dụng
+1. Mở app **Italiano SRS** → chuyển sang tab **Cài đặt (⚙)**.
+2. Kéo tới mục **Cấu hình AI (Groq / OpenAI-Compatible)**.
+3. Bấm nút **Dán** để dán nhanh chuỗi `gsk_...` vừa sao chép (hoặc tự nhập vào ô **API Key**).
+4. Giữ nguyên Model mặc định **`openai/gpt-oss-120b`** và bấm **Kiểm tra kết nối** để xác nhận hiển thị *"Kết nối thành công!"*.
+
+### Mẹo & Bảo mật
+- **Bảo mật tuyệt đối:** API Key bạn nhập chỉ được lưu cục bộ ngay trên điện thoại (`SharedPreferences` riêng tư của app) và chỉ gửi trực tiếp tới nhà cung cấp AI bạn đã cấu hình (Groq/OpenRouter/DeepSeek). Bản phát hành (`release`) không bao giờ nhúng sẵn API Key của nhà phát triển.
+- **Tự động tránh lỗi giới hạn tốc độ (`429`):** App tự động tối ưu lượng token, chờ nạp hạn mức hoặc chuyển dự phòng sang **`openai/gpt-oss-20b`** khi Groq bận; bạn cũng có thể chọn nhanh chip **`openai/gpt-oss-20b`** hoặc **`qwen/qwen3.8-27b`** trong **Cài đặt**.
 
 ---
 
 ## Tech Stack
 
 - **Language**: Kotlin (`2.2.10`), Coroutines & Flow, Kotlinx Serialization (`1.9.0`)
-- **UI**: Jetpack Compose (BOM `2026.02.01`), Material 3, pure AMOLED dark theme ([`Color.kt`](app/src/main/java/com/example/italianlearningapp/ui/theme/Color.kt), [`Theme.kt`](app/src/main/java/com/example/italianlearningapp/ui/theme/Theme.kt))
-- **Local Persistence**: Room (`2.8.5`) with KSP ([`AppDatabase.kt`](app/src/main/java/com/example/italianlearningapp/data/local/AppDatabase.kt), [`WordDao.kt`](app/src/main/java/com/example/italianlearningapp/data/local/WordDao.kt))
-- **Networking**: OkHttp (`5.5.1`)
+- **UI**: Jetpack Compose (BOM `2026.02.01`), Material 3, Light & Soft Dark themes
+- **Local Persistence**: Room (`2.8.5`) with KSP and non-destructive schema migrations `v1` → `v6` ([`AppDatabase.kt`](app/src/main/java/com/example/italianlearningapp/data/local/AppDatabase.kt))
+- **Networking**: OkHttp (`5.5.1`) + Wiktionary REST v1 + OpenAI-compatible Chat Completions
 - **Background Scheduling**: `AlarmManager`, `WorkManager` (`2.12.0`), `BroadcastReceiver`
 - **Build & SDK**: AGP `9.5.3`, `minSdk 24`, `compileSdk 37`, `targetSdk 37`, Java 11
 
 ---
 
-## Setup Guide
+## Developer Setup & Build
 
-### 1. Configure `AI_API_KEY` in `local.properties`
-Create or open `local.properties` in the project root (ignored by `.gitignore` so your key is never committed to GitHub) and add your Groq or OpenAI-compatible API key:
+### Local Debug API Key (Optional)
+For local development builds (`debug` only), you can optionally add `AI_API_KEY=...` to `local.properties` (ignored by `.gitignore`). Note that `release` builds explicitly leave `BuildConfig.AI_API_KEY` empty (`""`) so end users bring their own key via **Settings**.
 
-```properties
-AI_API_KEY=your_api_key_here
-```
-
-[`app/build.gradle.kts`](app/build.gradle.kts) reads `AI_API_KEY` from `local.properties` at build time and exposes it via `BuildConfig.AI_API_KEY` (defaulting to `""` if omitted).
-
-### 2. Changing the Endpoint or `MODEL_ID`
-To switch models or providers (e.g., another Groq model, OpenRouter, or DeepSeek), update `BASE_URL` and `MODEL_ID` in [`GeminiService.kt`](app/src/main/java/com/example/italianlearningapp/data/remote/GeminiService.kt):
-
-```kotlin
-companion object {
-    const val BASE_URL = "https://api.groq.com/openai/v1/"
-    const val MODEL_ID = "openai/gpt-oss-120b"
-    ...
-}
-```
-
-### 3. Samsung One UI Battery Restriction (Recommended for Reliable Reminders)
-On Samsung devices (One UI), aggressive background power saving can delay `AlarmManager` and `WorkManager` reminders:
-1. Open the app and tap **Settings** (gear icon).
-2. Grant **Notification permission** (`POST_NOTIFICATIONS`) and enable **Exact Alarms** (`SCHEDULE_EXACT_ALARM`).
-3. Tap **"Tắt giới hạn pin Samsung (One UI)"** (or go to Android **Settings → Apps → Italian Learning App → Battery**) and select **Unrestricted** (*Không bị hạn chế*).
-
----
-
-## Build & Run
-
-### Command Line
+### Build & Test Commands
 ```bash
+# Run all unit tests
+./gradlew testDebugUnitTest
+
 # Build debug APK
 ./gradlew assembleDebug
 
-# Run unit tests
-./gradlew testDebugUnitTest
+# Build release APK
+./gradlew assembleRelease
 ```
-
-The generated APK will be located at `app/build/outputs/apk/debug/app-debug.apk`.
-
-### Android Studio
-1. Open the project in Android Studio.
-2. Ensure `local.properties` contains your `sdk.dir` and `AI_API_KEY`.
-3. Select an Android Emulator or physical device (API 24+) and click **Run (`Shift+F10`)**.

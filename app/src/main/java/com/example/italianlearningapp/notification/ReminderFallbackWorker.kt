@@ -4,34 +4,21 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 
+/**
+ * Periodic safety-net worker (every 1 hour) that resyncs the dynamic SRS alarm and
+ * persistent live countdown notification in case the OS cleared an exact alarm or
+ * dismissed the notification shade entry.
+ */
 class ReminderFallbackWorker(
     appContext: Context,
     workerParams: WorkerParameters
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        val prefs = ReminderPreferences(applicationContext)
-        val settings = prefs.getSettings()
-        if (!settings.notificationsEnabled) {
-            return Result.success()
-        }
-
-        // Re-ensure AlarmManager alarms remain registered in case One UI cleared them
-        ReminderScheduler.scheduleExactAlarmsOnly(applicationContext)
-
-        val now = System.currentTimeMillis()
-        val elapsedSinceLastNotify = now - prefs.getLastNotifiedAt()
-        if (elapsedSinceLastNotify >= MIN_FALLBACK_INTERVAL_MS) {
-            ReviewNotificationHelper.showDueWordNotification(
-                context = applicationContext,
-                forceDemoIfEmpty = false
-            )
-        }
-
+        SrsNotificationCoordinator.syncNotificationsAndAlarm(
+            context = applicationContext,
+            isAlarmTrigger = true
+        )
         return Result.success()
-    }
-
-    companion object {
-        private const val MIN_FALLBACK_INTERVAL_MS = 4L * 60L * 60L * 1000L
     }
 }

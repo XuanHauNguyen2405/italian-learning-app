@@ -2,11 +2,22 @@ package com.example.italianlearningapp.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
+import com.example.italianlearningapp.data.remote.AiRateLimitStatus
+import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
+import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.data.repository.WordRepository
+import com.example.italianlearningapp.domain.MemoryLevel
+import com.example.italianlearningapp.domain.isFullyEnriched
+import com.example.italianlearningapp.domain.toMemoryLevel
 import com.example.italianlearningapp.ui.preview.SampleData
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -18,48 +29,201 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+enum class NotebookFilter(val label: String) {
+    ALL("Tất cả"),
+    DUE("Cần ôn"),
+    INCOMPLETE("Chưa đủ nghĩa"),
+    COMPLETE("Đủ nghĩa"),
+    LEVEL_1("Cấp 1"),
+    LEVEL_2("Cấp 2"),
+    LEVEL_3("Cấp 3"),
+    LEVEL_4("Cấp 4"),
+    LEVEL_5("Cấp 5"),
+    VERBS("Động từ (Verbo)");
+
+    fun toMemoryLevelOrNull(): MemoryLevel? = when (this) {
+        LEVEL_1 -> MemoryLevel.LEVEL_1
+        LEVEL_2 -> MemoryLevel.LEVEL_2
+        LEVEL_3 -> MemoryLevel.LEVEL_3
+        LEVEL_4 -> MemoryLevel.LEVEL_4
+        LEVEL_5 -> MemoryLevel.LEVEL_5
+        else -> null
+    }
+
+    companion object {
+        fun fromMemoryLevel(level: MemoryLevel): NotebookFilter = when (level) {
+            MemoryLevel.LEVEL_1 -> LEVEL_1
+            MemoryLevel.LEVEL_2 -> LEVEL_2
+            MemoryLevel.LEVEL_3 -> LEVEL_3
+            MemoryLevel.LEVEL_4 -> LEVEL_4
+            MemoryLevel.LEVEL_5 -> LEVEL_5
+        }
+    }
+}
+
+data class RelatedSuggestionUiItem(
+    val suggestion: RelatedWordSuggestion,
+    val alreadyExists: Boolean,
+    val autoQueued: Boolean = false
+)
+
+data class RelatedSuggestionsPrompt(
+    val sourceWord: String,
+    val items: List<RelatedSuggestionUiItem>
+)
+
+data class RelatedQueueProgress(
+    val currentWord: String,
+    val processedCount: Int,
+    val totalCount: Int,
+    val cooldownRemainingSeconds: Int? = null
+)
+
+data class BatchEnrichmentState(
+    val isRunning: Boolean = false,
+    val currentIndex: Int = 0,
+    val totalCount: Int = 0,
+    val currentWord: String = "",
+    val currentWordId: Long? = null,
+    val succeededCount: Int = 0,
+    val failedCount: Int = 0,
+    val rateLimitWaitSeconds: Int = 0
+)
+
 data class HomeUiState(
     val searchQuery: String = "",
+    val selectedFilter: NotebookFilter = NotebookFilter.ALL,
     val quickAddInput: String = "",
     val isGeneratingWord: Boolean = false,
+    val showMissingApiKeyDialog: Boolean = false,
     val words: List<WordWithDetails> = emptyList(),
+    val wordsByNormalizedKey: Map<String, WordWithDetails> = emptyMap(),
     val totalCount: Int = 0,
-    val dueCount: Int = 0
+    val dueCount: Int = 0,
+    val masteredCount: Int = 0,
+    val incompleteCount: Int = 0,
+    val completeCount: Int = 0,
+    val levelCounts: Map<MemoryLevel, Int> = MemoryLevel.entries.associateWith { 0 },
+    val earliestUpcomingReviewAt: Long? = null,
+    val relatedSuggestionsPrompt: RelatedSuggestionsPrompt? = null,
+    val relatedQueueProgress: RelatedQueueProgress? = null,
+    val queuedRelatedNormalizedKeys: Set<String> = emptySet(),
+    val batchEnrichmentState: BatchEnrichmentState = BatchEnrichmentState(),
+    val enrichingWordIds: Set<Long> = emptySet()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel(
-    private val repository: WordRepository
+    private val repository: WordRepository,
+    private val autoAddLemmaProvider: () -> Boolean = { true }
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
+    private val _selectedFilter = MutableStateFlow(NotebookFilter.ALL)
     private val _quickAddInput = MutableStateFlow("")
     private val _isGeneratingWord = MutableStateFlow(false)
+    private val _showMissingApiKeyDialog = MutableStateFlow(false)
+    private val _relatedSuggestionsPrompt = MutableStateFlow<RelatedSuggestionsPrompt?>(null)
+    private val _relatedQueueProgress = MutableStateFlow<RelatedQueueProgress?>(null)
+    private val _queuedRelatedNormalizedKeys = MutableStateFlow<Set<String>>(emptySet())
+    private val _batchEnrichmentState = MutableStateFlow(BatchEnrichmentState())
+    private val _enrichingWordIds = MutableStateFlow<Set<Long>>(emptySet())
 
-    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
-    private val filteredWordsFlow = _searchQuery.flatMapLatest { query ->
+    // Sequential background importer queue (token-aware pacing, triggerRelatedFlow = false)
+    private val pendingRelatedQueue = ArrayDeque<String>()
+    private var relatedQueueJob: Job? = null
+    private var batchEnrichmentJob: Job? = null
+    private var batchTotalCount = 0
+    private var batchProcessedCount = 0
+    private var batchAddedCount = 0
+
+    private val searchedWordsFlow = _searchQuery.flatMapLatest { query ->
         repository.searchWords(query)
     }
 
     private val allWordsFlow = repository.getAllWords()
 
+    private val relatedUiFlow = combine(
+        _relatedSuggestionsPrompt,
+        _relatedQueueProgress,
+        _queuedRelatedNormalizedKeys
+    ) { prompt, progress, queuedKeys ->
+        Triple(prompt, progress, queuedKeys)
+    }
+
+    private val enrichmentUiFlow = combine(
+        _batchEnrichmentState,
+        _enrichingWordIds
+    ) { batchState, enrichingIds ->
+        batchState to enrichingIds
+    }
+
     val uiState: StateFlow<HomeUiState> = combine(
         _searchQuery,
+        _selectedFilter,
         _quickAddInput,
         _isGeneratingWord,
-        filteredWordsFlow,
-        allWordsFlow
-    ) { searchQuery, quickAddInput, isGenerating, filteredWords, allWords ->
+        _showMissingApiKeyDialog,
+        searchedWordsFlow,
+        allWordsFlow,
+        relatedUiFlow,
+        enrichmentUiFlow
+    ) { values ->
+        val searchQuery = values[0] as String
+        val selectedFilter = values[1] as NotebookFilter
+        val quickAddInput = values[2] as String
+        val isGenerating = values[3] as Boolean
+        val showMissingApiKey = values[4] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val searchedWords = values[5] as List<WordWithDetails>
+        @Suppress("UNCHECKED_CAST")
+        val allWords = values[6] as List<WordWithDetails>
+        @Suppress("UNCHECKED_CAST")
+        val relatedTriple = values[7] as Triple<RelatedSuggestionsPrompt?, RelatedQueueProgress?, Set<String>>
+        @Suppress("UNCHECKED_CAST")
+        val enrichmentPair = values[8] as Pair<BatchEnrichmentState, Set<Long>>
+
         val now = System.currentTimeMillis()
+        val levelCounts = MemoryLevel.countByLevel(allWords)
+        val filteredWords = applyFilter(searchedWords, selectedFilter, now)
+        val dueCount = allWords.count { it.srsProgress.nextReviewAt <= now }
+        val completeCount = allWords.count { it.word.isFullyEnriched() }
+        val incompleteCount = allWords.size - completeCount
+        val earliestUpcoming = allWords
+            .map { it.srsProgress.nextReviewAt }
+            .filter { it > now }
+            .minOrNull()
+        val normalizedMap = LinkedHashMap<String, WordWithDetails>(allWords.size)
+        for (item in allWords) {
+            val key = WordRepository.normalizeItalianWordKey(item.word.italianWord)
+            if (key.isNotEmpty() && !normalizedMap.containsKey(key)) {
+                normalizedMap[key] = item
+            }
+        }
+
         HomeUiState(
             searchQuery = searchQuery,
+            selectedFilter = selectedFilter,
             quickAddInput = quickAddInput,
             isGeneratingWord = isGenerating,
+            showMissingApiKeyDialog = showMissingApiKey,
             words = filteredWords,
+            wordsByNormalizedKey = normalizedMap,
             totalCount = allWords.size,
-            dueCount = allWords.count { it.srsProgress.nextReviewAt <= now }
+            dueCount = dueCount,
+            masteredCount = levelCounts[MemoryLevel.LEVEL_5] ?: 0,
+            incompleteCount = incompleteCount,
+            completeCount = completeCount,
+            levelCounts = levelCounts,
+            earliestUpcomingReviewAt = earliestUpcoming,
+            relatedSuggestionsPrompt = relatedTriple.first,
+            relatedQueueProgress = relatedTriple.second,
+            queuedRelatedNormalizedKeys = relatedTriple.third,
+            batchEnrichmentState = enrichmentPair.first,
+            enrichingWordIds = enrichmentPair.second
         )
     }.stateIn(
         scope = viewModelScope,
@@ -71,35 +235,458 @@ class HomeViewModel(
         _searchQuery.value = query
     }
 
+    fun onFilterChange(filter: NotebookFilter) {
+        _selectedFilter.value = filter
+    }
+
+    fun filterByMemoryLevel(level: MemoryLevel) {
+        _searchQuery.value = ""
+        _selectedFilter.value = NotebookFilter.fromMemoryLevel(level)
+    }
+
     fun onQuickAddInputChange(input: String) {
         _quickAddInput.value = input
     }
 
-    fun generateWordWithAi() {
+    fun generateWordWithAi(triggerRelatedFlow: Boolean = true) {
         val rawInput = _quickAddInput.value.trim()
         if (rawInput.isEmpty() || _isGeneratingWord.value) return
 
+        if (!repository.hasAiApiKey()) {
+            _showMissingApiKeyDialog.value = true
+            return
+        }
+
         viewModelScope.launch {
             _isGeneratingWord.value = true
-            val result = repository.addWordWithAi(rawInput)
+            val result = repository.addWordWithAi(
+                inputWord = rawInput,
+                triggerRelatedFlow = triggerRelatedFlow
+            )
             _isGeneratingWord.value = false
 
-            result.onSuccess {
+            result.onSuccess { added ->
                 _quickAddInput.value = ""
-                _snackbarEvents.emit("Đã tạo flashcard cho \"$rawInput\"!")
+                _snackbarEvents.emit("Đã tạo flashcard cho \"${added.savedWord.italianWord}\"!")
+
+                if (added.triggerRelatedFlow && added.relatedWords.isNotEmpty()) {
+                    handlePostCreationRelatedFlow(
+                        sourceWord = added.savedWord.italianWord,
+                        relatedWords = added.relatedWords
+                    )
+                }
             }.onFailure { error ->
-                _snackbarEvents.emit(toFriendlyVietnameseError(error))
+                handleAiError(error)
             }
         }
     }
 
-    fun saveManualWord(word: WordEntity) {
+    private suspend fun handlePostCreationRelatedFlow(
+        sourceWord: String,
+        relatedWords: List<RelatedWordSuggestion>
+    ) {
+        val existingMap = repository.getNormalizedExistingWordsMap()
+        val autoLemmaEnabled = autoAddLemmaProvider()
+
+        var autoQueuedLemmaKey: String? = null
+        val autoLemmaCandidate = if (autoLemmaEnabled) {
+            relatedWords.firstOrNull { suggestion ->
+                suggestion.relationType.equals("lemma", ignoreCase = true) &&
+                    !existingMap.containsKey(WordRepository.normalizeItalianWordKey(suggestion.word))
+            }
+        } else {
+            null
+        }
+
+        if (autoLemmaCandidate != null) {
+            autoQueuedLemmaKey = WordRepository.normalizeItalianWordKey(autoLemmaCandidate.word)
+            enqueueRelatedWords(listOf(autoLemmaCandidate.word))
+        }
+
+        val taggedItems = relatedWords.mapNotNull { suggestion ->
+            val key = WordRepository.normalizeItalianWordKey(suggestion.word)
+            if (key == autoQueuedLemmaKey) {
+                return@mapNotNull null
+            }
+            RelatedSuggestionUiItem(
+                suggestion = suggestion,
+                alreadyExists = existingMap.containsKey(key),
+                autoQueued = false
+            )
+        }
+
+        val hasRemainingUnsaved = taggedItems.any { !it.alreadyExists }
+        if (hasRemainingUnsaved) {
+            _relatedSuggestionsPrompt.value = RelatedSuggestionsPrompt(
+                sourceWord = sourceWord,
+                items = taggedItems
+            )
+        }
+    }
+
+    fun dismissRelatedSuggestionsPrompt() {
+        _relatedSuggestionsPrompt.value = null
+    }
+
+    fun confirmRelatedSuggestions(selectedWords: List<String>) {
+        _relatedSuggestionsPrompt.value = null
+        if (selectedWords.isNotEmpty()) {
+            enqueueRelatedWords(selectedWords)
+        }
+    }
+
+    fun enqueueRelatedWord(suggestion: RelatedWordSuggestion) {
+        enqueueRelatedWords(listOf(suggestion.word))
+    }
+
+    fun enqueueRelatedWords(words: List<String>) {
+        if (words.isEmpty()) return
+        if (!repository.hasAiApiKey()) {
+            _showMissingApiKeyDialog.value = true
+            return
+        }
+
+        val existingKeys = uiState.value.wordsByNormalizedKey.keys
+        val currentQueued = _queuedRelatedNormalizedKeys.value.toMutableSet()
+        var newlyEnqueued = 0
+
+        for (rawWord in words) {
+            val cleaned = rawWord.trim()
+            val key = WordRepository.normalizeItalianWordKey(cleaned)
+            if (key.isEmpty() || existingKeys.contains(key) || currentQueued.contains(key)) {
+                continue
+            }
+            pendingRelatedQueue.addLast(cleaned)
+            currentQueued.add(key)
+            newlyEnqueued++
+        }
+
+        if (newlyEnqueued == 0) return
+
+        batchTotalCount += newlyEnqueued
+        _queuedRelatedNormalizedKeys.value = currentQueued
+
+        if (relatedQueueJob?.isActive != true) {
+            relatedQueueJob = viewModelScope.launch {
+                processRelatedQueueSequentially()
+            }
+        }
+    }
+
+    private suspend fun processRelatedQueueSequentially() {
+        try {
+            while (pendingRelatedQueue.isNotEmpty()) {
+                val nextWord = pendingRelatedQueue.removeFirst()
+                val normalizedKey = WordRepository.normalizeItalianWordKey(nextWord)
+                batchProcessedCount++
+                val totalForDisplay = batchTotalCount.coerceAtLeast(batchProcessedCount)
+
+                val cooldownSeconds = computeCooldownSeconds(
+                    status = repository.getLatestAiRateLimitStatus(),
+                    nowMillis = System.currentTimeMillis()
+                )
+                if (cooldownSeconds > 0) {
+                    for (remainingSec in cooldownSeconds downTo 1) {
+                        _relatedQueueProgress.value = RelatedQueueProgress(
+                            currentWord = nextWord,
+                            processedCount = batchProcessedCount,
+                            totalCount = totalForDisplay,
+                            cooldownRemainingSeconds = remainingSec
+                        )
+                        delay(1_000L)
+                    }
+                    repository.clearAiRateLimitStatus()
+                }
+
+                _relatedQueueProgress.value = RelatedQueueProgress(
+                    currentWord = nextWord,
+                    processedCount = batchProcessedCount,
+                    totalCount = totalForDisplay,
+                    cooldownRemainingSeconds = null
+                )
+
+                val result = repository.addWordWithAi(
+                    inputWord = nextWord,
+                    triggerRelatedFlow = false
+                )
+
+                result.onSuccess { added ->
+                    if (!added.skippedAsDuplicate) {
+                        batchAddedCount++
+                    }
+                }.onFailure { error ->
+                    handleAiError(error)
+                }
+
+                _queuedRelatedNormalizedKeys.value =
+                    _queuedRelatedNormalizedKeys.value - normalizedKey
+
+                if (pendingRelatedQueue.isNotEmpty()) {
+                    val needsImmediateCooldown = computeCooldownSeconds(
+                        status = repository.getLatestAiRateLimitStatus(),
+                        nowMillis = System.currentTimeMillis()
+                    ) > 0
+                    if (!needsImmediateCooldown) {
+                        delay(RELATED_QUEUE_DELAY_MS)
+                    }
+                }
+            }
+
+            if (batchAddedCount > 0) {
+                val label = if (batchAddedCount == 1) {
+                    "Đã thêm 1 từ liên quan vào Sổ từ!"
+                } else {
+                    "Đã thêm $batchAddedCount từ liên quan vào Sổ từ!"
+                }
+                _snackbarEvents.emit(label)
+            }
+        } finally {
+            _relatedQueueProgress.value = null
+            _queuedRelatedNormalizedKeys.value = emptySet()
+            batchTotalCount = 0
+            batchProcessedCount = 0
+            batchAddedCount = 0
+        }
+    }
+
+    fun dismissMissingApiKeyDialog() {
+        _showMissingApiKeyDialog.value = false
+    }
+
+    fun enrichExistingWordWithAi(
+        existing: WordWithDetails,
+        onComplete: (Result<WordWithDetails>) -> Unit
+    ) {
+        if (!repository.hasAiApiKey()) {
+            _showMissingApiKeyDialog.value = true
+            onComplete(
+                Result.failure(
+                    IllegalStateException("Chưa có AI_API_KEY. Vào Cài đặt để nhập API Key.")
+                )
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            _enrichingWordIds.value = _enrichingWordIds.value + existing.word.id
+            try {
+                val result = repository.enrichExistingWordWithAi(existing)
+                result.onSuccess { enriched ->
+                    val count = runCatching {
+                        GeminiService.defaultJson()
+                            .decodeFromString<List<WordSense>>(enriched.word.sensesJson)
+                            .size
+                    }.getOrDefault(0)
+                    val suffix = if (count > 0) " ($count trường nghĩa)" else ""
+                    _snackbarEvents.emit("Đã cập nhật \"${enriched.word.italianWord}\"$suffix!")
+                }.onFailure { error ->
+                    handleAiError(error)
+                }
+                onComplete(result)
+            } finally {
+                _enrichingWordIds.value = _enrichingWordIds.value - existing.word.id
+            }
+        }
+    }
+
+    /**
+     * Enriches a single incomplete word directly from the Notebook list or conjugation prompt
+     * without losing its Room ID or SRS progress.
+     */
+    fun enrichSingleWord(
+        wordId: Long,
+        onComplete: (Result<WordWithDetails>) -> Unit = {}
+    ) {
+        if (!repository.hasAiApiKey()) {
+            _showMissingApiKeyDialog.value = true
+            onComplete(
+                Result.failure(
+                    IllegalStateException("Chưa có AI_API_KEY. Vào Cài đặt để nhập API Key.")
+                )
+            )
+            return
+        }
+        if (_enrichingWordIds.value.contains(wordId)) return
+
+        viewModelScope.launch {
+            val target = repository.getAllWordsOnce().firstOrNull { it.word.id == wordId }
+            if (target == null) {
+                onComplete(Result.failure(IllegalStateException("Không tìm thấy từ trong sổ từ.")))
+                return@launch
+            }
+            enrichExistingWordWithAi(target, onComplete)
+        }
+    }
+
+    /**
+     * Sequentially enriches all words where `!word.isFullyEnriched()`, preserving all SRS
+     * progress, never triggering the related-words popup, and applying Groq token-aware pacing.
+     */
+    fun enrichAllIncompleteWords() {
+        if (batchEnrichmentJob?.isActive == true) return
+        if (!repository.hasAiApiKey()) {
+            _showMissingApiKeyDialog.value = true
+            return
+        }
+
+        batchEnrichmentJob = viewModelScope.launch {
+            val targets = repository.getAllWordsOnce().filter { !it.word.isFullyEnriched() }
+            if (targets.isEmpty()) {
+                _snackbarEvents.emit("Tất cả từ vựng đều đã cập nhật đủ trường nghĩa!")
+                return@launch
+            }
+
+            val total = targets.size
+            var succeeded = 0
+            var failed = 0
+            var wasCanceled = false
+            var missingKeyHit = false
+
+            try {
+                for ((index, target) in targets.withIndex()) {
+                    val wordText = target.word.italianWord
+                    val wordId = target.word.id
+
+                    // Pause cleanly if Groq remaining tokens dropped below 2,500
+                    val preCooldown = computeCooldownSeconds(
+                        status = repository.getLatestAiRateLimitStatus(),
+                        nowMillis = System.currentTimeMillis()
+                    )
+                    if (preCooldown > 0) {
+                        runBatchCooldownCountdown(
+                            seconds = preCooldown,
+                            currentIndex = index + 1,
+                            totalCount = total,
+                            currentWord = wordText,
+                            currentWordId = wordId,
+                            succeeded = succeeded,
+                            failed = failed
+                        )
+                        repository.clearAiRateLimitStatus()
+                    }
+
+                    _batchEnrichmentState.value = BatchEnrichmentState(
+                        isRunning = true,
+                        currentIndex = index + 1,
+                        totalCount = total,
+                        currentWord = wordText,
+                        currentWordId = wordId,
+                        succeededCount = succeeded,
+                        failedCount = failed,
+                        rateLimitWaitSeconds = 0
+                    )
+
+                    val result = repository.enrichExistingWordWithAi(target)
+                    var extraRetryCooldown = 0
+                    result.onSuccess {
+                        succeeded++
+                    }.onFailure { error ->
+                        val msg = error.message.orEmpty()
+                        if (msg.contains("AI_API_KEY", ignoreCase = true) ||
+                            msg.contains("GEMINI_API_KEY", ignoreCase = true)
+                        ) {
+                            missingKeyHit = true
+                            _showMissingApiKeyDialog.value = true
+                        } else {
+                            failed++
+                            if (msg.startsWith("Groq đang bận")) {
+                                extraRetryCooldown = extractVietnameseWaitSeconds(msg)
+                            }
+                        }
+                    }
+
+                    if (missingKeyHit) break
+
+                    if (index < targets.lastIndex) {
+                        val postCooldown = maxOf(
+                            extraRetryCooldown,
+                            computeCooldownSeconds(
+                                status = repository.getLatestAiRateLimitStatus(),
+                                nowMillis = System.currentTimeMillis()
+                            )
+                        )
+                        if (postCooldown > 0) {
+                            val nextWord = targets[index + 1].word
+                            runBatchCooldownCountdown(
+                                seconds = postCooldown,
+                                currentIndex = index + 2,
+                                totalCount = total,
+                                currentWord = nextWord.italianWord,
+                                currentWordId = nextWord.id,
+                                succeeded = succeeded,
+                                failed = failed
+                            )
+                            repository.clearAiRateLimitStatus()
+                        } else {
+                            delay(RELATED_QUEUE_DELAY_MS)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                wasCanceled = true
+                throw e
+            } finally {
+                _batchEnrichmentState.value = BatchEnrichmentState()
+                if (!missingKeyHit && (succeeded > 0 || failed > 0 || wasCanceled)) {
+                    _snackbarEvents.tryEmit(
+                        formatBatchEnrichmentSummary(
+                            succeeded = succeeded,
+                            failed = failed,
+                            total = total,
+                            wasCanceled = wasCanceled
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelBatchEnrichment() {
+        batchEnrichmentJob?.cancel()
+    }
+
+    private suspend fun runBatchCooldownCountdown(
+        seconds: Int,
+        currentIndex: Int,
+        totalCount: Int,
+        currentWord: String,
+        currentWordId: Long,
+        succeeded: Int,
+        failed: Int
+    ) {
+        for (remainingSec in seconds downTo 1) {
+            _batchEnrichmentState.value = BatchEnrichmentState(
+                isRunning = true,
+                currentIndex = currentIndex,
+                totalCount = totalCount,
+                currentWord = currentWord,
+                currentWordId = currentWordId,
+                succeededCount = succeeded,
+                failedCount = failed,
+                rateLimitWaitSeconds = remainingSec
+            )
+            delay(1_000L)
+        }
+    }
+
+    private fun extractVietnameseWaitSeconds(message: String): Int {
+        val match = VIETNAMESE_SECONDS_REGEX.find(message)
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(3, 35) ?: 10
+    }
+
+    fun saveManualWord(
+        word: WordEntity,
+        existingConjugation: VerbConjugationEntity? = null
+    ) {
         viewModelScope.launch {
             if (word.id == 0L) {
                 repository.addManualWord(word)
                 _snackbarEvents.emit("Đã thêm \"${word.italianWord}\".")
             } else {
-                repository.updateWord(word)
+                repository.updateWord(
+                    word = word,
+                    verbConjugation = existingConjugation
+                )
                 _snackbarEvents.emit("Đã cập nhật \"${word.italianWord}\".")
             }
         }
@@ -131,18 +718,102 @@ class HomeViewModel(
         }
     }
 
+    private suspend fun handleAiError(error: Throwable) {
+        val message = error.message.orEmpty()
+        if (message.contains("AI_API_KEY", ignoreCase = true) ||
+            message.contains("GEMINI_API_KEY", ignoreCase = true)
+        ) {
+            _showMissingApiKeyDialog.value = true
+        } else {
+            _snackbarEvents.emit(toFriendlyVietnameseError(error))
+        }
+    }
+
+    private fun applyFilter(
+        words: List<WordWithDetails>,
+        filter: NotebookFilter,
+        now: Long
+    ): List<WordWithDetails> {
+        return when (filter) {
+            NotebookFilter.ALL -> words
+            NotebookFilter.DUE -> words.filter { it.srsProgress.nextReviewAt <= now }
+            NotebookFilter.INCOMPLETE -> words.filter { !it.word.isFullyEnriched() }
+            NotebookFilter.COMPLETE -> words.filter { it.word.isFullyEnriched() }
+            NotebookFilter.VERBS -> words.filter {
+                it.word.partOfSpeech.equals("verbo", ignoreCase = true)
+            }
+            NotebookFilter.LEVEL_1,
+            NotebookFilter.LEVEL_2,
+            NotebookFilter.LEVEL_3,
+            NotebookFilter.LEVEL_4,
+            NotebookFilter.LEVEL_5 -> {
+                val targetLevel = filter.toMemoryLevelOrNull()
+                words.filter { it.srsProgress.toMemoryLevel() == targetLevel }
+            }
+        }
+    }
+
     private fun toFriendlyVietnameseError(error: Throwable): String {
         val message = error.message.orEmpty()
         return when {
             message.contains("AI_API_KEY", ignoreCase = true) ||
                 message.contains("GEMINI_API_KEY", ignoreCase = true) ->
-                "Chưa có AI_API_KEY trong local.properties. Hãy thêm key hoặc dùng nút + để tạo thủ công."
+                "Chưa có AI_API_KEY. Hãy vào Cài đặt để nhập API key hoặc dùng nút + để tạo thủ công."
+            message.startsWith("Groq đang bận") ->
+                message
             message.contains("Unable to resolve host", ignoreCase = true) ||
                 message.contains("Failed to connect", ignoreCase = true) ||
                 message.contains("timeout", ignoreCase = true) ->
-                "Không thể kết nối mạng tới Gemini. Vui lòng kiểm tra Wi-Fi/4G và thử lại."
+                "Không thể kết nối mạng tới máy chủ AI. Vui lòng kiểm tra Wi-Fi/4G và thử lại."
             else ->
                 "Không thể tạo từ bằng AI: ${message.ifBlank { "Lỗi không xác định" }}"
+        }
+    }
+
+    companion object {
+        internal const val RELATED_QUEUE_DELAY_MS = 2_500L
+        internal const val MIN_REMAINING_TOKENS_THRESHOLD = 2_500
+        private const val DEFAULT_COOLDOWN_SECONDS = 15
+        private const val MIN_COOLDOWN_SECONDS = 3
+        private const val MAX_COOLDOWN_SECONDS = 35
+        private const val MAX_RATE_LIMIT_AGE_SECONDS = 60
+        private val VIETNAMESE_SECONDS_REGEX = Regex("(\\d+)\\s*giây")
+
+        internal fun formatBatchEnrichmentSummary(
+            succeeded: Int,
+            failed: Int,
+            total: Int,
+            wasCanceled: Boolean
+        ): String = when {
+            wasCanceled && failed > 0 ->
+                "Đã dừng cập nhật: $succeeded/$total từ ($failed từ lỗi)."
+            wasCanceled ->
+                "Đã dừng cập nhật: hoàn thành $succeeded/$total từ."
+            failed == 0 ->
+                "Đã cập nhật đủ nghĩa cho $succeeded/$total từ!"
+            else ->
+                "Đã cập nhật $succeeded/$total từ ($failed từ lỗi, bấm thử lại sau)."
+        }
+
+        /**
+         * Returns the number of seconds to pause the related-word background queue when
+         * Groq's `x-ratelimit-remaining-tokens` drops below [MIN_REMAINING_TOKENS_THRESHOLD].
+         */
+        internal fun computeCooldownSeconds(
+            status: AiRateLimitStatus,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Int {
+            val remainingTokens = status.remainingTokens ?: return 0
+            if (remainingTokens >= MIN_REMAINING_TOKENS_THRESHOLD) return 0
+
+            val elapsedSeconds = ((nowMillis - status.recordedAtMillis).coerceAtLeast(0L) / 1_000L).toInt()
+            if (elapsedSeconds >= MAX_RATE_LIMIT_AGE_SECONDS) return 0
+
+            val baseResetSeconds = status.resetAfterSeconds ?: DEFAULT_COOLDOWN_SECONDS
+            val remainingReset = baseResetSeconds - elapsedSeconds + 1
+            if (remainingReset <= 0) return 0
+
+            return remainingReset.coerceIn(MIN_COOLDOWN_SECONDS, MAX_COOLDOWN_SECONDS)
         }
     }
 }

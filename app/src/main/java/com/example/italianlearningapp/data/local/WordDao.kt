@@ -34,10 +34,43 @@ interface WordDao {
     suspend fun getDueWordsOnce(now: Long): List<WordWithDetails>
 
     @Query("SELECT COUNT(*) FROM srs_progress WHERE nextReviewAt <= :now")
-    fun getDueCount(now: Long): Flow<Int>
+    fun observeDueCount(now: Long): Flow<Int>
 
     @Query("SELECT COUNT(*) FROM srs_progress WHERE nextReviewAt <= :now")
-    suspend fun getDueCountOnce(now: Long): Int
+    suspend fun getDueCount(now: Long): Int
+
+    @Query("SELECT COUNT(*) FROM words")
+    suspend fun getTotalWordCount(): Int
+
+    @Query("SELECT MIN(nextReviewAt) FROM srs_progress WHERE nextReviewAt > :now")
+    suspend fun getEarliestUpcomingReviewAt(now: Long): Long?
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM srs_progress
+        WHERE nextReviewAt >= :targetTime
+          AND nextReviewAt <= (:targetTime + :windowMillis)
+        """
+    )
+    suspend fun getUpcomingBatchCount(
+        targetTime: Long,
+        windowMillis: Long = 15L * 60L * 1000L
+    ): Int
+
+    @Transaction
+    @Query(
+        """
+        SELECT words.* FROM words
+        INNER JOIN srs_progress ON words.id = srs_progress.wordId
+        WHERE srs_progress.nextReviewAt >= :targetTime
+          AND srs_progress.nextReviewAt <= (:targetTime + :windowMillis)
+        ORDER BY srs_progress.nextReviewAt ASC
+        """
+    )
+    suspend fun getUpcomingBatchWordsOnce(
+        targetTime: Long,
+        windowMillis: Long = 15L * 60L * 1000L
+    ): List<WordWithDetails>
 
     @Transaction
     @Query(
@@ -60,6 +93,16 @@ interface WordDao {
         """
     )
     fun getAllWords(): Flow<List<WordWithDetails>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT words.* FROM words
+        INNER JOIN srs_progress ON words.id = srs_progress.wordId
+        ORDER BY words.createdAt DESC
+        """
+    )
+    suspend fun getAllWordsOnce(): List<WordWithDetails>
 
     @Transaction
     @Query(
