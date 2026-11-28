@@ -102,6 +102,13 @@ class ReminderPreferences(context: Context) {
         prefs.edit { putLong(KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS, targetMillis) }
     }
 
+    fun hasCompletedPermissionOnboarding(): Boolean =
+        prefs.getBoolean(KEY_HAS_COMPLETED_PERMISSION_ONBOARDING, false)
+
+    fun setHasCompletedPermissionOnboarding(completed: Boolean) {
+        prefs.edit { putBoolean(KEY_HAS_COMPLETED_PERMISSION_ONBOARDING, completed) }
+    }
+
     private fun readSettings(): ReminderSettings {
         val enabled = prefs.getBoolean(KEY_ENABLED, true)
         val liveCountdown = prefs.getBoolean(KEY_LIVE_COUNTDOWN_ENABLED, true)
@@ -147,5 +154,7 @@ class ReminderPreferences(context: Context) {
         private const val KEY_LAST_NOTIFIED_AT = "last_notified_at"
         private const val KEY_EXPECTED_ALARM_TARGET_MILLIS = "expected_alarm_target_millis"
         private const val KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS = "expected_countdown_target_millis"
+        private const val KEY_HAS_COMPLETED_PERMISSION_ONBOARDING =
+            "has_completed_permission_onboarding"
     }
 }

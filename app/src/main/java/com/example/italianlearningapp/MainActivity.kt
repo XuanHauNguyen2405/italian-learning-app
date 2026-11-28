@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -55,6 +56,9 @@ import com.example.italianlearningapp.notification.ReviewNotificationHelper
 import com.example.italianlearningapp.notification.SrsNotificationCoordinator
 import com.example.italianlearningapp.ui.dashboard.DashboardScreen
 import com.example.italianlearningapp.ui.home.HomeScreen
+import com.example.italianlearningapp.ui.onboarding.PermissionOnboardingScreen
+import com.example.italianlearningapp.ui.onboarding.readOnboardingPermissionState
+import com.example.italianlearningapp.ui.onboarding.shouldShowPermissionOnboarding
 import com.example.italianlearningapp.ui.settings.SettingsScreen
 import com.example.italianlearningapp.ui.study.StudyScreen
 import com.example.italianlearningapp.ui.theme.AppTheme
@@ -64,9 +68,11 @@ import com.example.italianlearningapp.ui.viewmodel.AppViewModelFactory
 import com.example.italianlearningapp.ui.viewmodel.HomeViewModel
 import com.example.italianlearningapp.ui.viewmodel.StudyViewModel
 import com.example.italianlearningapp.util.rememberItalianTtsManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 private enum class MainTab(
     val label: String,
@@ -182,6 +188,7 @@ private fun ItalianLearningAppRoot(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val homeViewModel: HomeViewModel = viewModel(factory = viewModelFactory)
     val studyViewModel: StudyViewModel = viewModel(factory = viewModelFactory)
     val ttsManager = rememberItalianTtsManager()
@@ -192,12 +199,22 @@ private fun ItalianLearningAppRoot(
     val isTtsReady by ttsManager.isReady.collectAsStateWithLifecycle()
     val shouldOpenStudy by openStudyRequest.collectAsStateWithLifecycle()
 
+    var showPermissionOnboarding by rememberSaveable {
+        mutableStateOf(
+            shouldShowPermissionOnboarding(
+                hasCompletedOnboarding = reminderPreferences.hasCompletedPermissionOnboarding(),
+                permissionState = readOnboardingPermissionState(context)
+            )
+        )
+    }
+
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
     var isStudying by rememberSaveable { mutableStateOf(false) }
     var returnToStudyFromSettings by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(shouldOpenStudy) {
         if (shouldOpenStudy) {
+            showPermissionOnboarding = false
             returnToStudyFromSettings = false
             isStudying = true
             onConsumeOpenStudyRequest()
@@ -214,6 +231,20 @@ private fun ItalianLearningAppRoot(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (showPermissionOnboarding) {
+        PermissionOnboardingScreen(
+            onFinishOnboarding = {
+                reminderPreferences.setHasCompletedPermissionOnboarding(true)
+                showPermissionOnboarding = false
+                val appContext = context.applicationContext
+                scope.launch(Dispatchers.IO) {
+                    SrsNotificationCoordinator.syncNotificationsAndAlarm(appContext)
+                }
+            }
+        )
+        return
     }
 
     BackHandler(enabled = isStudying || selectedTab != MainTab.DASHBOARD) {
