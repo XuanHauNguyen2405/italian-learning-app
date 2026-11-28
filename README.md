@@ -1,4 +1,4 @@
-# Italiano SRS
+# Italiano SRS (v1.1.0)
 
 An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **Room** (non-destructive migrations up to v6), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
 
