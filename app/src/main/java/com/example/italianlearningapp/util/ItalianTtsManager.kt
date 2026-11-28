@@ -81,15 +81,8 @@ class ItalianTtsManager(
         speak(text = sentence.trim(), speechRate = NORMAL_SPEECH_RATE)
     }
 
-    private fun combineWordWithArticle(word: String, article: String?): String = buildString {
-        if (!article.isNullOrBlank()) {
-            append(article.trim())
-            if (!article.trim().endsWith("'")) {
-                append(' ')
-            }
-        }
-        append(word.trim())
-    }
+    private fun combineWordWithArticle(word: String, article: String?): String =
+        ItalianWordFormatter.formatWithArticle(article = article, word = word)
 
     companion object {
         const val NORMAL_SPEECH_RATE = 1.0f

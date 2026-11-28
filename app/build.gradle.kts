@@ -32,7 +32,7 @@ val keystoreProperties = Properties().apply {
 val hasReleaseKeystore = keystoreProperties.getProperty("storeFile")
     ?.let { rootProject.file(it).exists() } == true
 
-val appVersionName = "1.1.0"
+val appVersionName = "1.1.1"
 
 base {
     archivesName.set("ItalianoSRS-v$appVersionName")
@@ -48,7 +48,7 @@ android {
         applicationId = "com.example.italianlearningapp"
         minSdk = 24
         targetSdk = 37
-        versionCode = 2
+        versionCode = 3
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

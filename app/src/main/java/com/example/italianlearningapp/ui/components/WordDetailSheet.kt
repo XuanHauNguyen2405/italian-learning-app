@@ -62,11 +62,13 @@ import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.domain.availableTenseCount
 import com.example.italianlearningapp.domain.conjugationVerbTitle
 import com.example.italianlearningapp.domain.hasConjugation
+import com.example.italianlearningapp.domain.resolveGenderForms
 import com.example.italianlearningapp.ui.preview.SampleData
 import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
 import com.example.italianlearningapp.ui.theme.OnActionGreen
 import com.example.italianlearningapp.ui.theme.SoftPurple
+import com.example.italianlearningapp.util.ItalianWordFormatter
 
 private val PART_OF_SPEECH_OPTIONS = listOf(
     "verbo",
@@ -172,8 +174,18 @@ fun WordDetailEditSheetContent(
         decodePrepositionGuideOrNull(initialWord?.prepositionGuideJson.orEmpty())
     }
 
-    var italianWord by remember(initialWord) { mutableStateOf(initialWord?.italianWord.orEmpty()) }
-    var article by remember(initialWord) { mutableStateOf(initialWord?.article.orEmpty()) }
+    val (initialCleanArticle, initialCleanWord) = remember(initialWord) {
+        if (initialWord == null) {
+            null to ""
+        } else {
+            ItalianWordFormatter.normalizeWordAndArticle(
+                rawWord = initialWord.italianWord,
+                rawArticle = initialWord.article
+            )
+        }
+    }
+    var italianWord by remember(initialWord) { mutableStateOf(initialCleanWord) }
+    var article by remember(initialWord) { mutableStateOf(initialCleanArticle.orEmpty()) }
     var lemma by remember(initialWord) { mutableStateOf(initialWord?.lemma.orEmpty()) }
     var partOfSpeech by remember(initialWord) {
         mutableStateOf(initialWord?.partOfSpeech ?: "sostantivo")
@@ -373,6 +385,30 @@ fun WordDetailEditSheetContent(
                 shape = RoundedCornerShape(16.dp),
                 colors = textFieldColors,
                 modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Gender & Plural Forms Card (2×2 grid with TTS speaker icons)
+        val resolvedGenderForms = remember(
+            initialWord?.genderFormsJson,
+            italianWord,
+            article,
+            partOfSpeech
+        ) {
+            val previewEntity = WordEntity(
+                id = initialWord?.id ?: 0L,
+                italianWord = italianWord,
+                article = article.ifBlank { null },
+                partOfSpeech = partOfSpeech,
+                meaningVi = meaningVi,
+                genderFormsJson = initialWord?.genderFormsJson.orEmpty()
+            )
+            resolveGenderForms(previewEntity)
+        }
+        if (resolvedGenderForms != null) {
+            GenderFormsDetailCard(
+                genderForms = resolvedGenderForms,
+                onSpeakForm = { form -> onSpeak(form, null) }
             )
         }
 
@@ -707,14 +743,18 @@ fun WordDetailEditSheetContent(
                         )
                     }
                     val json = GeminiService.defaultJson()
-                    val cleanItalian = italianWord.trim()
+                    val (cleanArticle, normalizedItalian) = ItalianWordFormatter.normalizeWordAndArticle(
+                        rawWord = italianWord,
+                        rawArticle = article
+                    )
+                    val cleanItalian = normalizedItalian.ifEmpty { italianWord.trim() }
                     val cleanLemma = lemma.trim().takeIf {
                         it.isNotEmpty() && !it.equals(cleanItalian, ignoreCase = true)
                     }
                     val entity = WordEntity(
                         id = initialWord?.id ?: 0L,
                         italianWord = cleanItalian,
-                        article = article.trim().ifBlank { null },
+                        article = cleanArticle,
                         partOfSpeech = partOfSpeech,
                         cefrLevel = cefrLevel.trim().ifBlank { "B1" },
                         meaningVi = meaningVi.trim(),
@@ -724,6 +764,7 @@ fun WordDetailEditSheetContent(
                         sensesJson = json.encodeToString(cleanedSenses),
                         relatedWordsJson = initialWord?.relatedWordsJson ?: "[]",
                         prepositionGuideJson = initialWord?.prepositionGuideJson ?: "",
+                        genderFormsJson = initialWord?.genderFormsJson ?: "",
                         enrichmentVersion = initialWord?.enrichmentVersion ?: 0,
                         createdAt = initialWord?.createdAt ?: System.currentTimeMillis()
                     )

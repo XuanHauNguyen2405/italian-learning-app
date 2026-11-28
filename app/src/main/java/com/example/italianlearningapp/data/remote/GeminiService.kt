@@ -1,6 +1,7 @@
 package com.example.italianlearningapp.data.remote
 
 import com.example.italianlearningapp.BuildConfig
+import com.example.italianlearningapp.util.ItalianWordFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -135,14 +136,18 @@ class GeminiService(
             appendLine()
             append(
                 "Capture ALL common meanings/POS in `senses` using natural Vietnamese (no literal calques). " +
+                    "Put article ONLY in `article` and ONLY the bare word in `italian_word`. " +
                     "Set `lemma` if inflected, populate `conjugation` for the infinitive if a verb, " +
+                    "populate `gender_forms` ONLY for adjectives or gendered noun pairs (else null), " +
                     "populate `preposition_guide` ONLY if the word/lemma has important preposition contrasts (else null), " +
                     "and list 3-5 `related_words` (lemma first if inflected, include noun articles, exclude the input word)."
             )
         } else {
             append(
                 "Capture ALL common meanings/POS in `senses` using natural Vietnamese (no literal calques). " +
+                    "Put article ONLY in `article` and ONLY the bare word in `italian_word`. " +
                     "Set `lemma` if inflected, populate `conjugation` for the infinitive if a verb, " +
+                    "populate `gender_forms` ONLY for adjectives or gendered noun pairs (else null), " +
                     "populate `preposition_guide` ONLY if the word/lemma has important preposition contrasts (else null), " +
                     "and list 3-5 `related_words` (lemma first if inflected, include noun articles, exclude the input word)."
             )
@@ -297,7 +302,15 @@ class GeminiService(
 
         val rootElement = parseResilientJsonElement(cleaned)
         val targetObject = extractFlashcardJsonObject(rootElement)
-        return json.decodeFromJsonElement(targetObject)
+        val parsed = json.decodeFromJsonElement<GeminiFlashcardResponse>(targetObject)
+        val (cleanArticle, cleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
+            rawWord = parsed.italianWord,
+            rawArticle = parsed.article
+        )
+        return parsed.copy(
+            italianWord = cleanWord,
+            article = cleanArticle
+        )
     }
 
     private fun parseResilientJsonElement(cleaned: String): JsonElement {
@@ -671,13 +684,18 @@ class GeminiService(
                 "\"relation_type\":\"lemma\"|\"family\"|\"synonym\"|\"antonym\"|\"phrase\",\"short_meaning_vi\":string (3-6 words)}]," +
                 "\"preposition_guide\":null|{\"contrast_tip\":string,\"usages\":[{\"preposition\":string,\"pattern\":string," +
                 "\"meaning_vi\":string,\"when_to_use\":string,\"example_it\":string,\"example_vi\":string}]}," +
+                "\"gender_forms\":null|{\"masculine_singular\":string,\"feminine_singular\":string," +
+                "\"masculine_plural\":string,\"feminine_plural\":string,\"note\":string}," +
                 "\"examples\":[{\"it\":string,\"vi\":string}] (2 best examples)," +
                 "\"conjugation\":null|{\"verb_group\":string,\"auxiliary_verb\":\"essere\"|\"avere\",\"past_participle\":string,\"is_irregular\":boolean," +
                 "\"tenses\":{\"presente\":P,\"passato_prossimo\":P,\"imperfetto\":P,\"futuro_semplice\":P," +
                 "\"futuro_anteriore\":P,\"condizionale_presente\":P,\"congiuntivo_presente\":P,\"congiuntivo_imperfetto\":P}}" +
                 " where P={\"io\":s,\"tu\":s,\"lui_lei\":s,\"noi\":s,\"voi\":s,\"loro\":s}}\n" +
-                "Rules: natural Vietnamese (no literal calques); cover ALL common senses; set `lemma` to base form if inflected else null; " +
+                "Rules: Put the article ONLY in 'article' (e.g., 'il', 'la', 'l\\'') and put ONLY the bare word WITHOUT the article in 'italian_word' (e.g., 'cibo', NOT 'il cibo'). " +
+                "Natural Vietnamese (no literal calques); cover ALL common senses; set `lemma` to base form if inflected else null; " +
                 "populate `conjugation` for the infinitive if input or lemma is a verb (incl. reflexive), else null; " +
+                "populate `gender_forms` ONLY for `aggettivo` (and participles used as adjectives or nouns with true masculine/feminine pairs like amico/amica, studente/studentessa); " +
+                "set `gender_forms` to null for verbs, adverbs, expressions, and single-gender nouns; " +
                 "3-5 `related_words` with `lemma` first when inflected and NEVER include the input word; " +
                 "populate `preposition_guide` ONLY when the word/lemma has important prepositional rules or changes meaning with different prepositions " +
                 "(e.g., andare, venire, stare, pensare, parlare, credere, provare, cercare, riuscire, cominciare, pronto, bravo, interessato, soddisfatto) " +

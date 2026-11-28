@@ -67,6 +67,7 @@ import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
 import com.example.italianlearningapp.ui.viewmodel.AppViewModelFactory
 import com.example.italianlearningapp.ui.viewmodel.HomeViewModel
 import com.example.italianlearningapp.ui.viewmodel.StudyViewModel
+import androidx.lifecycle.lifecycleScope
 import com.example.italianlearningapp.util.rememberItalianTtsManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -105,6 +106,7 @@ class MainActivity : ComponentActivity() {
         val aiConfigPreferences = AiConfigPreferences(applicationContext)
         val appThemePreferences = AppThemePreferences(applicationContext)
         val streakPreferences = StudyStreakPreferences(applicationContext)
+        val reminderPreferences = ReminderPreferences(applicationContext)
         val repository = WordRepository(
             wordDao = AppDatabase.getInstance(applicationContext).wordDao(),
             geminiService = GeminiService(
@@ -116,6 +118,14 @@ class MainActivity : ComponentActivity() {
                 SrsNotificationCoordinator.syncAsync(applicationContext)
             }
         )
+        if (!reminderPreferences.hasCleanedDuplicateArticles()) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching {
+                    repository.cleanupDuplicateArticles()
+                    reminderPreferences.setHasCleanedDuplicateArticles(true)
+                }
+            }
+        }
         val viewModelFactory = AppViewModelFactory(
             repository = repository,
             streakPreferences = streakPreferences,

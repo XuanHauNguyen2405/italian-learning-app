@@ -32,6 +32,7 @@ data class WordEntity(
     val sensesJson: String = "[]",
     val relatedWordsJson: String = "[]",
     val prepositionGuideJson: String = "",
+    val genderFormsJson: String = "",
     val enrichmentVersion: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 ) {

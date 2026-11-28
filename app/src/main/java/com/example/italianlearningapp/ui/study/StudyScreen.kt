@@ -93,16 +93,22 @@ import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.GenderForms
 import com.example.italianlearningapp.data.remote.PrepositionGuide
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.data.remote.WordSense
+import com.example.italianlearningapp.domain.GrammaticalGender
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.SwipeIntervalPreview
 import com.example.italianlearningapp.domain.conjugationVerbTitle
+import com.example.italianlearningapp.domain.defaultSelectedGender
+import com.example.italianlearningapp.domain.formatGenderDisplayWord
+import com.example.italianlearningapp.domain.resolveGenderForms
 import com.example.italianlearningapp.domain.toMemoryLevel
 import com.example.italianlearningapp.ui.components.ChunkyButton
 import com.example.italianlearningapp.ui.components.ConjugationBottomSheet
+import com.example.italianlearningapp.ui.components.GenderTogglePillBar
 import com.example.italianlearningapp.ui.components.MissingApiKeyDialog
 import com.example.italianlearningapp.ui.components.PrepositionGuideBottomSheet
 import com.example.italianlearningapp.ui.components.RelatedWordsChipsSection
@@ -471,6 +477,35 @@ fun StudyScreenContent(
                                     )
                                 }
                         ) {
+                            val cardGenderForms = remember(
+                                card.word.id,
+                                card.word.genderFormsJson,
+                                card.word.italianWord,
+                                card.word.partOfSpeech
+                            ) {
+                                resolveGenderForms(card.word)
+                            }
+                            var selectedGender by remember(card.word.id, cardGenderForms) {
+                                mutableStateOf(
+                                    if (cardGenderForms != null) {
+                                        defaultSelectedGender(card.word, cardGenderForms)
+                                    } else {
+                                        GrammaticalGender.MASCULINE
+                                    }
+                                )
+                            }
+                            val (displayedWord, displayedArticle) = remember(
+                                card.word,
+                                cardGenderForms,
+                                selectedGender
+                            ) {
+                                if (cardGenderForms != null) {
+                                    formatGenderDisplayWord(card.word, cardGenderForms, selectedGender)
+                                } else {
+                                    formatItalianDisplayWord(card.word) to null
+                                }
+                            }
+
                             // 3D Flip Layer (tap to flip works smoothly without conflicting with horizontal drag)
                             Box(
                                 modifier = Modifier
@@ -488,13 +523,17 @@ fun StudyScreenContent(
                                 if (rotationYFlip <= 90f) {
                                     FlashcardFront(
                                         item = card,
+                                        displayedWord = displayedWord,
+                                        genderForms = cardGenderForms,
+                                        selectedGender = selectedGender,
+                                        onSelectGender = { selectedGender = it },
                                         isRequeuedInSession = cardItem.isRequeuedInSession,
                                         borderColor = dynamicBorderColor,
                                         onSpeakNormal = {
-                                            onSpeakWord(card.word.italianWord, card.word.article)
+                                            onSpeakWord(displayedWord, displayedArticle)
                                         },
                                         onSpeakSlow = {
-                                            onSpeakWordSlow(card.word.italianWord, card.word.article)
+                                            onSpeakWordSlow(displayedWord, displayedArticle)
                                         }
                                     )
                                 } else {
@@ -505,6 +544,10 @@ fun StudyScreenContent(
                                     ) {
                                         FlashcardBack(
                                             item = card,
+                                            displayedWord = displayedWord,
+                                            genderForms = cardGenderForms,
+                                            selectedGender = selectedGender,
+                                            onSelectGender = { selectedGender = it },
                                             isRequeuedInSession = cardItem.isRequeuedInSession,
                                             borderColor = dynamicBorderColor,
                                             existingWordsByNormalizedKey = existingWordsByNormalizedKey,
@@ -512,10 +555,10 @@ fun StudyScreenContent(
                                             onOpenExistingRelatedWord = onOpenExistingRelatedWord,
                                             onEnqueueRelatedWord = onEnqueueRelatedWord,
                                             onSpeakWord = {
-                                                onSpeakWord(card.word.italianWord, card.word.article)
+                                                onSpeakWord(displayedWord, displayedArticle)
                                             },
                                             onSpeakSlow = {
-                                                onSpeakWordSlow(card.word.italianWord, card.word.article)
+                                                onSpeakWordSlow(displayedWord, displayedArticle)
                                             },
                                             onSpeakSentence = onSpeakSentence,
                                             onOpenSenses = { senses ->
@@ -690,6 +733,10 @@ private fun StudyTopBar(
 @Composable
 private fun FlashcardFront(
     item: WordWithDetails,
+    displayedWord: String,
+    genderForms: GenderForms?,
+    selectedGender: GrammaticalGender,
+    onSelectGender: (GrammaticalGender) -> Unit,
     isRequeuedInSession: Boolean,
     borderColor: Color,
     onSpeakNormal: () -> Unit,
@@ -734,15 +781,23 @@ private fun FlashcardFront(
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(24.dp)
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 Text(
-                    text = formatItalianDisplayWord(word),
+                    text = displayedWord,
                     style = MaterialTheme.typography.displaySmall,
                     fontWeight = FontWeight.ExtraBold,
                     color = colors.textPrimary,
                     textAlign = TextAlign.Center
                 )
+
+                if (genderForms != null) {
+                    GenderTogglePillBar(
+                        genderForms = genderForms,
+                        selectedGender = selectedGender,
+                        onSelectGender = onSelectGender
+                    )
+                }
 
                 // Two circular audio buttons side-by-side: Normal (1.0x) and Slow (0.75x)
                 Row(
@@ -825,6 +880,10 @@ private fun FlashcardFront(
 @Composable
 private fun FlashcardBack(
     item: WordWithDetails,
+    displayedWord: String,
+    genderForms: GenderForms?,
+    selectedGender: GrammaticalGender,
+    onSelectGender: (GrammaticalGender) -> Unit,
     isRequeuedInSession: Boolean,
     borderColor: Color,
     existingWordsByNormalizedKey: Map<String, WordWithDetails>,
@@ -901,7 +960,7 @@ private fun FlashcardBack(
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = formatItalianDisplayWord(word),
+                        text = displayedWord,
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.ExtraBold,
                         color = colors.textPrimary
@@ -955,6 +1014,15 @@ private fun FlashcardBack(
                         }
                     }
                 }
+            }
+
+            if (genderForms != null) {
+                GenderTogglePillBar(
+                    genderForms = genderForms,
+                    selectedGender = selectedGender,
+                    onSelectGender = onSelectGender,
+                    horizontalAlignment = Alignment.Start
+                )
             }
 
             // Clear Vietnamese meaning

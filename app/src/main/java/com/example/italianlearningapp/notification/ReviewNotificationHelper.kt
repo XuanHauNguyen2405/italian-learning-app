@@ -144,7 +144,7 @@ object ReviewNotificationHelper {
         val dismissPendingIntent = createDismissPendingIntent(appContext)
 
         val builder = NotificationCompat.Builder(appContext, LIVE_COUNTDOWN_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_italiano)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -300,7 +300,7 @@ object ReviewNotificationHelper {
         }
 
         val builder = NotificationCompat.Builder(appContext, LIVE_COUNTDOWN_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_italiano)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -365,7 +365,7 @@ object ReviewNotificationHelper {
         val formattedHourMinute = formatTimeHHmm(targetMillis)
 
         val notification = NotificationCompat.Builder(appContext, LIVE_COUNTDOWN_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_italiano)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -481,7 +481,7 @@ object ReviewNotificationHelper {
 
         val summaryLine = body.lineSequence().firstOrNull()?.trim().orEmpty()
         val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_italiano)
             .setContentTitle(title)
             .setContentText(summaryLine)
             .setStyle(

@@ -635,4 +635,47 @@ class GeminiServiceTest {
         assertNotNull(failure)
         assertTrue(failure?.message.orEmpty().contains("danh sách rỗng"))
     }
+
+    @Test
+    fun `parseFlashcardJson strips duplicated article and parses gender_forms`() {
+        val raw = """
+            {
+              "italian_word": "il il cibo",
+              "article": "il",
+              "part_of_speech": "sostantivo",
+              "cefr_level": "A1",
+              "meaning_vi": "thức ăn, đồ ăn",
+              "gender_forms": null
+            }
+        """.trimIndent()
+
+        val parsed = service.parseFlashcardJson(raw)
+        assertEquals("cibo", parsed.italianWord)
+        assertEquals("il", parsed.article)
+        assertNull(parsed.genderForms)
+
+        val adjRaw = """
+            {
+              "italian_word": "frequentata",
+              "article": null,
+              "part_of_speech": "aggettivo",
+              "cefr_level": "B1",
+              "meaning_vi": "đông đúc",
+              "gender_forms": {
+                "masculine_singular": "frequentato",
+                "feminine_singular": "frequentata",
+                "masculine_plural": "frequentati",
+                "feminine_plural": "frequentate",
+                "note": "Chia theo giống và số."
+              }
+            }
+        """.trimIndent()
+
+        val parsedAdj = service.parseFlashcardJson(adjRaw)
+        assertNotNull(parsedAdj.genderForms)
+        assertEquals("frequentato", parsedAdj.genderForms?.masculineSingular)
+        assertEquals("frequentata", parsedAdj.genderForms?.feminineSingular)
+        assertEquals("frequentati", parsedAdj.genderForms?.masculinePlural)
+        assertEquals("frequentate", parsedAdj.genderForms?.femininePlural)
+    }
 }

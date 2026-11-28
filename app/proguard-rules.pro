@@ -1,5 +1,5 @@
 # =====================================================================
-# Italiano SRS (v1.1.0) — R8 / ProGuard Keep Rules
+# Italiano SRS (v1.1.1) — R8 / ProGuard Keep Rules
 # =====================================================================
 
 # --- Kotlinx Serialization (@Serializable models & generated serializers) ---
@@ -23,11 +23,12 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Explicitly preserve all flashcard, multi-sense, related-word, preposition & conjugation DTOs
+# Explicitly preserve all flashcard, multi-sense, related-word, preposition, gender & conjugation DTOs
 -keep class com.example.italianlearningapp.data.remote.WordSense { *; }
 -keep class com.example.italianlearningapp.data.remote.RelatedWordSuggestion { *; }
 -keep class com.example.italianlearningapp.data.remote.PrepositionGuide { *; }
 -keep class com.example.italianlearningapp.data.remote.PrepositionUsage { *; }
+-keep class com.example.italianlearningapp.data.remote.GenderForms { *; }
 -keep class com.example.italianlearningapp.data.remote.GeminiFlashcardResponse { *; }
 -keep class com.example.italianlearningapp.data.remote.GeminiExampleDto { *; }
 -keep class com.example.italianlearningapp.data.remote.GeminiConjugationDto { *; }

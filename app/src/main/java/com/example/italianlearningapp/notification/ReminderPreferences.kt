@@ -109,6 +109,13 @@ class ReminderPreferences(context: Context) {
         prefs.edit { putBoolean(KEY_HAS_COMPLETED_PERMISSION_ONBOARDING, completed) }
     }
 
+    fun hasCleanedDuplicateArticles(): Boolean =
+        prefs.getBoolean(KEY_HAS_CLEANED_DUPLICATE_ARTICLES, false)
+
+    fun setHasCleanedDuplicateArticles(cleaned: Boolean) {
+        prefs.edit { putBoolean(KEY_HAS_CLEANED_DUPLICATE_ARTICLES, cleaned) }
+    }
+
     private fun readSettings(): ReminderSettings {
         val enabled = prefs.getBoolean(KEY_ENABLED, true)
         val liveCountdown = prefs.getBoolean(KEY_LIVE_COUNTDOWN_ENABLED, true)
@@ -156,5 +163,7 @@ class ReminderPreferences(context: Context) {
         private const val KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS = "expected_countdown_target_millis"
         private const val KEY_HAS_COMPLETED_PERMISSION_ONBOARDING =
             "has_completed_permission_onboarding"
+        private const val KEY_HAS_CLEANED_DUPLICATE_ARTICLES =
+            "has_cleaned_duplicate_articles"
     }
 }

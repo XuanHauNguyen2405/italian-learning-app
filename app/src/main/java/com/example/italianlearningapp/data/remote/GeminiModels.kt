@@ -52,6 +52,19 @@ data class PrepositionGuide(
 )
 
 @Serializable
+data class GenderForms(
+    @SerialName("masculine_singular")
+    val masculineSingular: String = "",
+    @SerialName("feminine_singular")
+    val feminineSingular: String = "",
+    @SerialName("masculine_plural")
+    val masculinePlural: String = "",
+    @SerialName("feminine_plural")
+    val femininePlural: String = "",
+    val note: String = ""
+)
+
+@Serializable
 data class GeminiFlashcardResponse(
     @SerialName("italian_word")
     val italianWord: String = "",
@@ -70,6 +83,8 @@ data class GeminiFlashcardResponse(
     val relatedWords: List<RelatedWordSuggestion> = emptyList(),
     @SerialName("preposition_guide")
     val prepositionGuide: PrepositionGuide? = null,
+    @SerialName("gender_forms")
+    val genderForms: GenderForms? = null,
     val examples: List<GeminiExampleDto> = emptyList(),
     val conjugation: GeminiConjugationDto? = null
 )

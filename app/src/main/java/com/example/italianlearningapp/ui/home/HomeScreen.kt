@@ -73,14 +73,18 @@ import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.conjugationVerbTitle
+import com.example.italianlearningapp.domain.defaultSelectedGender
+import com.example.italianlearningapp.domain.formatGenderDisplayWord
 import com.example.italianlearningapp.domain.hasConjugation
 import com.example.italianlearningapp.domain.hasPrepositionGuide
 import com.example.italianlearningapp.domain.isEligibleForConjugation
 import com.example.italianlearningapp.domain.isFullyEnriched
+import com.example.italianlearningapp.domain.resolveGenderForms
 import com.example.italianlearningapp.domain.senseCount
 import com.example.italianlearningapp.domain.toMemoryLevel
 import com.example.italianlearningapp.ui.components.ChunkyButton
 import com.example.italianlearningapp.ui.components.ConjugationBottomSheet
+import com.example.italianlearningapp.ui.components.GenderTogglePillBar
 import com.example.italianlearningapp.ui.components.MissingApiKeyDialog
 import com.example.italianlearningapp.ui.components.MissingConjugationDialog
 import com.example.italianlearningapp.ui.components.RelatedQueueProgressBanner
@@ -95,6 +99,7 @@ import com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState
 import com.example.italianlearningapp.ui.viewmodel.HomeUiState
 import com.example.italianlearningapp.ui.viewmodel.HomeViewModel
 import com.example.italianlearningapp.ui.viewmodel.NotebookFilter
+import com.example.italianlearningapp.util.ItalianWordFormatter
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -608,7 +613,9 @@ fun HomeScreenContent(
                             item = item,
                             isEnriching = isWordEnriching,
                             onClick = { onWordClick(item) },
-                            onSpeak = { onSpeakWord(item.word.italianWord, item.word.article) },
+                            onSpeak = { spokenWord, spokenArticle ->
+                                onSpeakWord(spokenWord, spokenArticle)
+                            },
                             onEnrichWord = { onEnrichSingleWord(item.word.id) },
                             onOpenConjugation = { onOpenConjugation(item) }
                         )
@@ -754,7 +761,7 @@ private fun VocabularyCard(
     item: WordWithDetails,
     isEnriching: Boolean,
     onClick: () -> Unit,
-    onSpeak: () -> Unit,
+    onSpeak: (String, String?) -> Unit,
     onEnrichWord: () -> Unit,
     onOpenConjugation: () -> Unit
 ) {
@@ -765,6 +772,22 @@ private fun VocabularyCard(
     val senseCount = remember(word.sensesJson) { word.senseCount() }
     val hasPreps = remember(word.prepositionGuideJson) { word.hasPrepositionGuide() }
     val isConjugationEligible = remember(item) { item.isEligibleForConjugation() }
+    val genderForms = remember(word.id, word.genderFormsJson, word.italianWord, word.partOfSpeech) {
+        resolveGenderForms(word)
+    }
+    var selectedGender by remember(word.id, genderForms) {
+        mutableStateOf(
+            if (genderForms != null) defaultSelectedGender(word, genderForms)
+            else com.example.italianlearningapp.domain.GrammaticalGender.MASCULINE
+        )
+    }
+    val (displayedWord, displayedArticle) = remember(word, genderForms, selectedGender) {
+        if (genderForms != null) {
+            formatGenderDisplayWord(word, genderForms, selectedGender)
+        } else {
+            formatItalianDisplayWord(word) to null
+        }
+    }
     val now = remember(item.srsProgress.nextReviewAt) { System.currentTimeMillis() }
     val isDue = item.srsProgress.nextReviewAt <= now
     val dueLabel = remember(item.srsProgress.nextReviewAt, isDue) {
@@ -804,7 +827,7 @@ private fun VocabularyCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = formatItalianDisplayWord(word),
+                        text = displayedWord,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                         color = colors.textPrimary,
@@ -838,6 +861,16 @@ private fun VocabularyCard(
                             )
                         }
                     }
+                }
+
+                if (genderForms != null) {
+                    GenderTogglePillBar(
+                        genderForms = genderForms,
+                        selectedGender = selectedGender,
+                        onSelectGender = { selectedGender = it },
+                        compact = true,
+                        horizontalAlignment = Alignment.Start
+                    )
                 }
 
                 Text(
@@ -990,7 +1023,7 @@ private fun VocabularyCard(
 
                 // Circular speaker button
                 Surface(
-                    onClick = onSpeak,
+                    onClick = { onSpeak(displayedWord, displayedArticle) },
                     color = colors.skyBlue.copy(alpha = 0.14f),
                     shape = CircleShape,
                     border = BorderStroke(1.dp, colors.skyBlue.copy(alpha = 0.35f)),
@@ -999,7 +1032,7 @@ private fun VocabularyCard(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = "Nghe ${word.italianWord}",
+                            contentDescription = "Nghe $displayedWord",
                             tint = colors.skyBlue,
                             modifier = Modifier.size(20.dp)
                         )
@@ -1079,15 +1112,8 @@ private fun EmptyNotebookState(
     }
 }
 
-internal fun formatItalianDisplayWord(word: WordEntity): String {
-    val article = word.article?.trim().orEmpty()
-    if (article.isEmpty()) return word.italianWord
-    return if (article.endsWith("'")) {
-        "$article${word.italianWord}"
-    } else {
-        "$article ${word.italianWord}"
-    }
-}
+internal fun formatItalianDisplayWord(word: WordEntity): String =
+    ItalianWordFormatter.formatWithArticle(article = word.article, word = word.italianWord)
 
 @Preview(showBackground = true, widthDp = 412, heightDp = 915)
 @Composable

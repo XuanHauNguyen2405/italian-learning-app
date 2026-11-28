@@ -8,10 +8,12 @@ import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.GeminiFlashcardResponse
 import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.GenderForms
 import com.example.italianlearningapp.data.remote.PrepositionGuide
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
+import com.example.italianlearningapp.util.ItalianWordFormatter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
 import java.util.Locale
@@ -136,21 +138,27 @@ class WordRepository(
     }
 
     /**
-     * Re-generates dictionary + AI multi-sense AND related_words data for an already-saved word
-     * while strictly preserving its Room ID, createdAt timestamp, and entire SRS progress row.
+     * Re-generates dictionary + AI multi-sense, preposition guide, gender forms & related_words data
+     * for an already-saved word while strictly preserving its Room ID, createdAt timestamp,
+     * and entire SRS progress row.
      */
     suspend fun enrichExistingWordWithAi(existing: WordWithDetails): Result<WordWithDetails> {
-        val lookupWord = existing.word.italianWord.trim()
+        val (existingCleanArticle, existingCleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
+            rawWord = existing.word.italianWord,
+            rawArticle = existing.word.article
+        )
+        val lookupWord = existingCleanWord.ifEmpty { existing.word.italianWord.trim() }
         return geminiService.generateFlashcard(lookupWord).mapCatching { generated ->
             val sanitizedRelated = sanitizeRelatedWords(
                 rawRelated = generated.relatedWords,
-                sourceWord = existing.word.italianWord,
+                sourceWord = lookupWord,
                 explicitLemma = generated.lemma
             )
             val enrichedWord = generated.toWordEntity(
                 createdAt = existing.word.createdAt,
                 existingId = existing.word.id,
-                preserveItalianWord = existing.word.italianWord,
+                preserveItalianWord = lookupWord,
+                fallbackArticle = existingCleanArticle,
                 sanitizedRelatedWords = sanitizedRelated
             )
             val enrichedConjugation = generated.toVerbConjugationEntityOrNull()
@@ -169,13 +177,52 @@ class WordRepository(
         }
     }
 
+    /**
+     * One-time safe cleanup pass that strips duplicated/embedded articles from existing saved words
+     * (e.g. `"il il cibo"` -> article `"il"`, word `"cibo"`) while keeping all SRS progress intact.
+     */
+    suspend fun cleanupDuplicateArticles(): Int {
+        val allWords = wordDao.getAllWordsOnce()
+        var fixedCount = 0
+        for (item in allWords) {
+            val word = item.word
+            val (cleanArticle, cleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
+                rawWord = word.italianWord,
+                rawArticle = word.article
+            )
+            if (cleanWord.isNotEmpty() &&
+                (cleanWord != word.italianWord || cleanArticle != word.article)
+            ) {
+                wordDao.updateWord(
+                    word.copy(
+                        italianWord = cleanWord,
+                        article = cleanArticle
+                    )
+                )
+                fixedCount++
+            }
+        }
+        if (fixedCount > 0) {
+            onWordsChanged?.invoke()
+        }
+        return fixedCount
+    }
+
     suspend fun addManualWord(
         word: WordEntity,
         verbConjugation: VerbConjugationEntity? = null,
         initialNextReviewAt: Long = System.currentTimeMillis()
     ): Long {
+        val (cleanArticle, cleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
+            rawWord = word.italianWord,
+            rawArticle = word.article
+        )
+        val normalizedWord = word.copy(
+            italianWord = cleanWord.ifEmpty { word.italianWord.trim() },
+            article = cleanArticle
+        )
         val wordId = wordDao.insertWordWithDetails(
-            word = word,
+            word = normalizedWord,
             verbConjugation = verbConjugation,
             initialNextReviewAt = initialNextReviewAt
         )
@@ -187,7 +234,15 @@ class WordRepository(
         word: WordEntity,
         verbConjugation: VerbConjugationEntity? = null
     ) {
-        wordDao.updateWordWithDetails(word = word, verbConjugation = verbConjugation)
+        val (cleanArticle, cleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
+            rawWord = word.italianWord,
+            rawArticle = word.article
+        )
+        val normalizedWord = word.copy(
+            italianWord = cleanWord.ifEmpty { word.italianWord.trim() },
+            article = cleanArticle
+        )
+        wordDao.updateWordWithDetails(word = normalizedWord, verbConjugation = verbConjugation)
         onWordsChanged?.invoke()
     }
 
@@ -244,6 +299,7 @@ class WordRepository(
         createdAt: Long,
         existingId: Long = 0L,
         preserveItalianWord: String? = null,
+        fallbackArticle: String? = null,
         sanitizedRelatedWords: List<RelatedWordSuggestion> = emptyList()
     ): WordEntity {
         val normalizedSenses = senses.mapNotNull { sense ->
@@ -278,16 +334,22 @@ class WordRepository(
                 }
             }
         }
-        val finalItalianWord = preserveItalianWord?.trim()?.takeIf { it.isNotEmpty() }
+        val candidateRawWord = preserveItalianWord?.trim()?.takeIf { it.isNotEmpty() }
             ?: italianWord.trim()
+        val (cleanArticle, cleanItalianWord) = ItalianWordFormatter.normalizeWordAndArticle(
+            rawWord = candidateRawWord,
+            rawArticle = article?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackArticle
+        )
+        val finalItalianWord = cleanItalianWord.ifEmpty { candidateRawWord }
         val normalizedLemma = lemma?.trim()?.takeIf {
             it.isNotEmpty() && !it.equals(finalItalianWord, ignoreCase = true)
         }
         val sanitizedPrepositionGuide = sanitizePrepositionGuide(prepositionGuide)
+        val sanitizedGenderForms = sanitizeGenderForms(genderForms)
         return WordEntity(
             id = existingId,
             italianWord = finalItalianWord,
-            article = article?.trim()?.takeIf { it.isNotEmpty() },
+            article = cleanArticle,
             partOfSpeech = partOfSpeech.trim().lowercase(),
             cefrLevel = cefrLevel.trim().uppercase().ifEmpty { "B1" },
             meaningVi = meaningVi.trim(),
@@ -297,6 +359,7 @@ class WordRepository(
             sensesJson = json.encodeToString(normalizedSenses),
             relatedWordsJson = json.encodeToString(sanitizedRelatedWords),
             prepositionGuideJson = sanitizedPrepositionGuide?.let { json.encodeToString(it) }.orEmpty(),
+            genderFormsJson = sanitizedGenderForms?.let { json.encodeToString(it) }.orEmpty(),
             enrichmentVersion = WordEntity.CURRENT_ENRICHMENT_VERSION,
             createdAt = createdAt
         )
@@ -320,40 +383,13 @@ class WordRepository(
     }
 
     companion object {
-        private val LEADING_ARTICLE_PREFIXES = listOf(
-            "gli ",
-            "una ",
-            "uno ",
-            "un'",
-            "un ",
-            "il ",
-            "lo ",
-            "la ",
-            "l'",
-            "le ",
-            "i "
-        )
-        private val WHITESPACE_REGEX = Regex("\\s+")
-
         /**
          * Normalizes an Italian word or phrase for duplicate detection by lowercasing,
          * collapsing whitespace, and stripping leading Italian articles (`il `, `lo `, `la `,
          * `l'`, `i `, `gli `, `le `, `un `, `una `, `un'`).
          */
-        fun normalizeItalianWordKey(rawWord: String): String {
-            var cleaned = rawWord
-                .trim()
-                .replace('’', '\'')
-                .lowercase(Locale.ROOT)
-                .replace(WHITESPACE_REGEX, " ")
-            for (prefix in LEADING_ARTICLE_PREFIXES) {
-                if (cleaned.startsWith(prefix)) {
-                    cleaned = cleaned.removePrefix(prefix).trim()
-                    break
-                }
-            }
-            return cleaned
-        }
+        fun normalizeItalianWordKey(rawWord: String): String =
+            ItalianWordFormatter.normalizeComparisonKey(rawWord)
 
         /**
          * Cleans, deduplicates, filters out self-references, and orders `lemma` first.
@@ -422,6 +458,24 @@ class WordRepository(
             return PrepositionGuide(
                 contrastTip = raw.contrastTip.trim(),
                 usages = cleanedUsages
+            )
+        }
+
+        internal fun sanitizeGenderForms(raw: GenderForms?): GenderForms? {
+            if (raw == null) return null
+            val mascSg = raw.masculineSingular.trim()
+            val femSg = raw.feminineSingular.trim()
+            if (mascSg.isEmpty() || femSg.isEmpty()) return null
+            return GenderForms(
+                masculineSingular = ItalianWordFormatter.formatWithArticle(null, mascSg),
+                feminineSingular = ItalianWordFormatter.formatWithArticle(null, femSg),
+                masculinePlural = raw.masculinePlural.trim().let {
+                    if (it.isEmpty()) "" else ItalianWordFormatter.formatWithArticle(null, it)
+                },
+                femininePlural = raw.femininePlural.trim().let {
+                    if (it.isEmpty()) "" else ItalianWordFormatter.formatWithArticle(null, it)
+                },
+                note = raw.note.trim()
             )
         }
 
