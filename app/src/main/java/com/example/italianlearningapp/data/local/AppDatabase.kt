@@ -13,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         VerbConjugationEntity::class,
         SrsProgressEntity::class
     ],
-    version = 7,
+    version = AppDatabase.CURRENT_VERSION,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,6 +22,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         private const val DATABASE_NAME = "italian_learning.db"
+        const val CURRENT_VERSION = 7
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -85,6 +86,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Complete, strictly non-destructive migration chain from schema v1 through [CURRENT_VERSION].
+         * NEVER add fallbackToDestructiveMigration() — every future schema bump must append an
+         * explicit additive Migration(CURRENT_VERSION, CURRENT_VERSION + 1) here.
+         */
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7
+        )
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -95,14 +110,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(
-                        MIGRATION_1_2,
-                        MIGRATION_2_3,
-                        MIGRATION_3_4,
-                        MIGRATION_4_5,
-                        MIGRATION_5_6,
-                        MIGRATION_6_7
-                    )
+                    .addMigrations(*ALL_MIGRATIONS)
                     .build()
                     .also { db ->
                         instance = db

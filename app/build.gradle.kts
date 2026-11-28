@@ -23,14 +23,51 @@ val aiApiKey: String = (
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 
+val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
-    val keystorePropsFile = rootProject.file("keystore.properties")
     if (keystorePropsFile.exists()) {
         keystorePropsFile.inputStream().use { load(it) }
     }
 }
-val hasReleaseKeystore = keystoreProperties.getProperty("storeFile")
-    ?.let { rootProject.file(it).exists() } == true
+val releaseStorePath: String = keystoreProperties.getProperty("storeFile")?.trim().orEmpty()
+val releaseStorePassword: String = keystoreProperties.getProperty("storePassword")?.trim().orEmpty()
+val releaseKeyAlias: String = keystoreProperties.getProperty("keyAlias")?.trim().orEmpty()
+val releaseKeyPassword: String = keystoreProperties.getProperty("keyPassword")?.trim().orEmpty()
+val releaseStoreFile = releaseStorePath.takeIf { it.isNotEmpty() }?.let { rootProject.file(it) }
+val hasValidReleaseKeystore = keystorePropsFile.exists() &&
+    releaseStoreFile?.exists() == true &&
+    releaseStorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty()
+
+val releaseSigningErrorMessage =
+    "Missing original release signing keystore! Both 'keystore.properties' and the referenced " +
+        "'release-keystore.jks' (with storeFile, storePassword, keyAlias, keyPassword) are strictly " +
+        "required to build a Release APK so updates install in-place without wiping user data. " +
+        "Do NOT fall back to the debug key and do NOT regenerate a new keystore."
+
+val isReleaseBuildRequested = gradle.startParameter.taskNames.any { taskName ->
+    val lower = taskName.lowercase()
+    lower.contains("release") &&
+        (lower.contains("assemble") || lower.contains("bundle") || lower.contains("package") || lower.contains("publish"))
+}
+if (isReleaseBuildRequested && !hasValidReleaseKeystore) {
+    throw GradleException(releaseSigningErrorMessage)
+}
+
+gradle.taskGraph.whenReady {
+    val executingReleasePackaging = allTasks.any { task ->
+        task.project == project && (
+            task.name.equals("assembleRelease", ignoreCase = true) ||
+                task.name.equals("bundleRelease", ignoreCase = true) ||
+                task.name.equals("packageRelease", ignoreCase = true) ||
+                task.name.equals("signReleaseBundle", ignoreCase = true)
+            )
+    }
+    if (executingReleasePackaging && !hasValidReleaseKeystore) {
+        throw GradleException(releaseSigningErrorMessage)
+    }
+}
 
 val appVersionName = "1.1.1"
 
@@ -48,6 +85,8 @@ android {
         applicationId = "com.example.italianlearningapp"
         minSdk = 24
         targetSdk = 37
+        // IMPORTANT: Increment versionCode by +1 before building EVERY new Release APK
+        // so Android installs in-place and invalidates launcher/app caches cleanly.
         versionCode = 3
         versionName = appVersionName
 
@@ -56,12 +95,12 @@ android {
     }
 
     signingConfigs {
-        if (hasReleaseKeystore) {
+        if (hasValidReleaseKeystore) {
             create("release") {
-                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
-                storePassword = keystoreProperties.getProperty("storePassword")
-                keyAlias = keystoreProperties.getProperty("keyAlias")
-                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
         }
     }
@@ -75,7 +114,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (hasReleaseKeystore) {
+            // Strictly require the original release keystore; NEVER fall back to debug signing.
+            if (hasValidReleaseKeystore) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
