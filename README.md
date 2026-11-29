@@ -1,6 +1,13 @@
-# Italiano SRS (v1.1.0)
+# Italiano SRS (v1.1.1)
 
-An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **Room** (non-destructive migrations up to v6), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
+An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **Room** (non-destructive migrations up to v7), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
+
+## What's New in v1.1.1
+- **Updated Launcher & Notification Icons:** Adaptive launcher icon (including monochrome themed icon) and dedicated monochrome status-bar notification icon ([`ic_launcher.xml`](app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml), [`ic_stat_italiano.xml`](app/src/main/res/drawable/ic_stat_italiano.xml)).
+- **First-Launch Permission Onboarding:** MochiMochi-styled guided setup for notifications, exact alarms, and battery optimization on first open ([`PermissionOnboardingScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/onboarding/PermissionOnboardingScreen.kt)).
+- **Gender Toggle (`♂ Đực` / `♀ Cái` & Plurals):** Switch masculine/feminine and plural forms directly in Study cards, Notebook (`Sổ từ`), and Word Detail 2×2 grid ([`GenderFormsComponents.kt`](app/src/main/java/com/example/italianlearningapp/ui/components/GenderFormsComponents.kt), [`GenderFormsHelper.kt`](app/src/main/java/com/example/italianlearningapp/domain/GenderFormsHelper.kt)).
+- **Duplicate Article Fix:** Unified article normalization (`ItalianWordFormatter`) across AI parsing, TTS, UI, and one-time DB cleanup preventing duplicates like `il il cibo` or `l' abitudine` ([`ItalianWordFormatter.kt`](app/src/main/java/com/example/italianlearningapp/domain/ItalianWordFormatter.kt)).
+- **Safe In-Place Updates:** Strict non-destructive Room migration chain (`v1` → `v7`, zero destructive fallbacks) and strict release keystore signing guard to preserve user vocabulary and SRS progress across APK upgrades.
 
 ---
 
@@ -80,7 +87,7 @@ An Android Italian vocabulary learning app for Vietnamese learners (targeting B1
 
 - **Language**: Kotlin (`2.2.10`), Coroutines & Flow, Kotlinx Serialization (`1.9.0`)
 - **UI**: Jetpack Compose (BOM `2026.02.01`), Material 3, Light & Soft Dark themes
-- **Local Persistence**: Room (`2.8.5`) with KSP and non-destructive schema migrations `v1` → `v6` ([`AppDatabase.kt`](app/src/main/java/com/example/italianlearningapp/data/local/AppDatabase.kt))
+- **Local Persistence**: Room (`2.8.5`) with KSP and non-destructive schema migrations `v1` → `v7` ([`AppDatabase.kt`](app/src/main/java/com/example/italianlearningapp/data/local/AppDatabase.kt))
 - **Networking**: OkHttp (`5.5.1`) + Wiktionary REST v1 + OpenAI-compatible Chat Completions
 - **Background Scheduling**: `AlarmManager`, `WorkManager` (`2.12.0`), `BroadcastReceiver`
 - **Build & SDK**: AGP `9.5.3`, `minSdk 24`, `compileSdk 37`, `targetSdk 37`, Java 11
