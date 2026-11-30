@@ -31,6 +31,42 @@ data class AlarmNotificationPayload(
     val isTest: Boolean = false
 )
 
+enum class AlertNotificationAction {
+    NONE,
+    CANCEL,
+    POST_LOUD,
+    UPDATE_SILENT
+}
+
+sealed interface CountdownNotificationAction {
+    data object Cancel : CountdownNotificationAction
+    data object ShowEmptyState : CountdownNotificationAction
+    data class ShowUpcomingCountdown(
+        val targetMillis: Long,
+        val batchCount: Int
+    ) : CountdownNotificationAction
+    data class ShowSnoozeCountdown(
+        val snoozeUntilMillis: Long,
+        val dueCount: Int
+    ) : CountdownNotificationAction
+}
+
+data class NotificationSyncPlan(
+    val alertAction: AlertNotificationAction,
+    val countdownAction: CountdownNotificationAction,
+    val nextAlertAlarmTargetMillis: Long?,
+    val nextCountdownAlarmTargetMillis: Long?,
+    val shouldClearSnooze: Boolean,
+    val shouldResetAlertCooldown: Boolean
+)
+
+data class FastPathAlarmDecision(
+    val alertAction: AlertNotificationAction,
+    val shouldCancelCountdown: Boolean,
+    val shouldClearSnooze: Boolean,
+    val shouldRunAlarmTriggerSync: Boolean
+)
+
 object SrsNotificationCoordinator {
 
     private const val DYNAMIC_ALARM_REQUEST_CODE = 2100
@@ -48,18 +84,20 @@ object SrsNotificationCoordinator {
     const val EXTRA_WORD_ID = "extra_word_id"
     const val EXTRA_IS_TEST = "extra_is_test"
 
-    // Short 20-second debounce prevents duplicate rings from coincident triggers
-    // while ensuring consecutive 3m / 5m / 10m SRS reminders always ring the "keng" chime.
+    // Cooldown, snooze, and smart-batching windows
     const val ALERT_DEBOUNCE_MILLIS = 20L * 1000L
     const val STRUGGLING_ALERT_COOLDOWN_MILLIS = 5L * 60L * 1000L
     const val ALERT_COOLDOWN_MILLIS = 15L * 60L * 1000L
+    const val SNOOZE_DURATION_MILLIS = 30L * 60L * 1000L
+    const val SMART_BATCH_MIN_INTERVAL_MILLIS = 30L * 60L * 1000L
+    const val SMART_BATCH_WINDOW_MILLIS = 5L * 60L * 1000L
     const val UPCOMING_BATCH_WINDOW_MILLIS = 15L * 60L * 1000L
 
     // Compensate BroadcastReceiver dispatch + Android audio mixer latency so "keng" rings right at 00:00
     const val ALARM_LEAD_COMPENSATION_MS = 300L
     const val MIN_ALARM_DELAY_MS = 100L
     private const val FALLBACK_INTERVAL_HOURS = 1L
-    private const val COINCIDENT_ALARM_TOLERANCE_MS = 2_000L
+    internal const val COINCIDENT_ALARM_TOLERANCE_MS = 2_000L
 
     private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -193,16 +231,290 @@ object SrsNotificationCoordinator {
     }
 
     /**
-     * Central dynamic SRS coordinator:
-     * 1. Reads due words, totalWordCount, earliestNextReviewAt, and upcoming batch words from Room.
-     * 2. Normalizes earliestNextReviewAt to a whole-second boundary (`targetMillis`) for both
-     *    Channel A `setWhen(targetMillis)` and AlarmManager scheduling.
-     * 3. Updates (or cancels) Channel A (pinned notification, immune to Clear All, no timeout).
-     * 4. On fallback alarm triggers where fast-path didn't already ring, posts Channel B.
-     * 5. Pre-packages upcoming batch count, top word title/body, and wordId directly into the
-     *    alarm Intent extras and persists `expectedAlarmTargetMillis` for zero-latency firing.
-     * 6. Schedules AlarmManager.setAlarmClock() 300ms ahead of `targetMillis`.
-     * 7. Maintains a 1-hour periodic WorkManager fallback as a safety net.
+     * Checks whether the minimum cooldown (default 15 minutes) has elapsed since [lastAlertTimestamp].
+     */
+    internal fun hasAlertCooldownPassed(
+        nowMillis: Long,
+        lastAlertTimestamp: Long,
+        cooldownMillis: Long = ALERT_COOLDOWN_MILLIS
+    ): Boolean {
+        if (lastAlertTimestamp <= 0L) return true
+        if (nowMillis < lastAlertTimestamp) return true
+        return (nowMillis - lastAlertTimestamp) >= cooldownMillis
+    }
+
+    /**
+     * Computes the whole-second normalized snooze target timestamp (`now + 30 minutes`).
+     */
+    internal fun computeSnoozeUntilMillis(
+        nowMillis: Long,
+        durationMillis: Long = SNOOZE_DURATION_MILLIS
+    ): Long {
+        return normalizeToSecondBoundary(nowMillis + durationMillis)
+    }
+
+    /**
+     * Smart batching for Case B (`dueCount == 0`):
+     * If the earliest upcoming review is more than 30 minutes away and additional words become due
+     * within a 5-minute window after it, batch them together at the latest timestamp in that window
+     * so the user gets one combined review notification without double-ringing.
+     * Short intervals (<= 30 minutes) fire at the exact earliest timestamp without delay.
+     */
+    internal fun computeSmartBatchedUpcomingTarget(
+        nowMillis: Long,
+        earliestNextReviewAt: Long?,
+        upcomingReviewTimestamps: List<Long> = listOfNotNull(earliestNextReviewAt)
+    ): Long? {
+        if (earliestNextReviewAt == null) return null
+        val delayUntilEarliest = earliestNextReviewAt - nowMillis
+        if (delayUntilEarliest <= SMART_BATCH_MIN_INTERVAL_MILLIS) {
+            return normalizeToSecondBoundary(earliestNextReviewAt)
+        }
+        val windowEnd = earliestNextReviewAt + SMART_BATCH_WINDOW_MILLIS
+        val latestInWindow = upcomingReviewTimestamps
+            .filter { it in earliestNextReviewAt..windowEnd }
+            .maxOrNull()
+            ?: earliestNextReviewAt
+        return normalizeToSecondBoundary(latestInWindow)
+    }
+
+    /**
+     * Pure "Finish Current Batch First" state machine that determines exact actions for
+     * Channel A (countdown), Channel B (due alert / silent update), and AlarmManager scheduling.
+     */
+    internal fun computeSyncPlan(
+        nowMillis: Long,
+        totalWordCount: Int,
+        dueCount: Int,
+        earliestNextReviewAt: Long?,
+        upcomingReviewTimestamps: List<Long> = listOfNotNull(earliestNextReviewAt),
+        upcomingBatchCount: Int = upcomingReviewTimestamps.size,
+        settings: ReminderSettings,
+        lastAlertTimestamp: Long,
+        snoozeUntilMillis: Long,
+        isDueAlertActive: Boolean,
+        isReviewingInForeground: Boolean,
+        isAlarmTrigger: Boolean,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): NotificationSyncPlan {
+        // Case A-Snoozed: Due words exist, but user explicitly snoozed ("Nhắc sau 30p")
+        if (dueCount > 0 && snoozeUntilMillis > nowMillis) {
+            val normalizedSnoozeAt = normalizeToSecondBoundary(snoozeUntilMillis)
+            val alertAlarmAt = if (settings.notificationsEnabled) {
+                if (settings.quietHoursEnabled) {
+                    normalizeToSecondBoundary(
+                        deferOutsideQuietHours(
+                            timestampMillis = normalizedSnoozeAt,
+                            quietStart = settings.quietHoursStart,
+                            quietEnd = settings.quietHoursEnd,
+                            timeZone = timeZone
+                        )
+                    )
+                } else {
+                    normalizedSnoozeAt
+                }
+            } else {
+                null
+            }
+            val countdownAction = if (settings.liveCountdownEnabled) {
+                CountdownNotificationAction.ShowSnoozeCountdown(
+                    snoozeUntilMillis = normalizedSnoozeAt,
+                    dueCount = dueCount
+                )
+            } else {
+                CountdownNotificationAction.Cancel
+            }
+            val countdownAlarmAt = if (settings.liveCountdownEnabled) normalizedSnoozeAt else null
+            return NotificationSyncPlan(
+                alertAction = AlertNotificationAction.CANCEL,
+                countdownAction = countdownAction,
+                nextAlertAlarmTargetMillis = alertAlarmAt,
+                nextCountdownAlarmTargetMillis = countdownAlarmAt,
+                shouldClearSnooze = false,
+                shouldResetAlertCooldown = false
+            )
+        }
+
+        // Case A: Unfinished review batch exists (dueCount > 0)
+        // Strict rule: cancel any countdown notification and NEVER schedule another chime alarm
+        // for future words until the user finishes the current batch.
+        if (dueCount > 0) {
+            val shouldClearExpiredSnooze = snoozeUntilMillis > 0L
+            val inQuietHours = settings.quietHoursEnabled && isWithinQuietHours(
+                timestampMillis = nowMillis,
+                quietStart = settings.quietHoursStart,
+                quietEnd = settings.quietHoursEnd,
+                timeZone = timeZone
+            )
+            val cooldownPassed = hasAlertCooldownPassed(
+                nowMillis = nowMillis,
+                lastAlertTimestamp = lastAlertTimestamp
+            )
+
+            val alertAction = when {
+                isReviewingInForeground -> AlertNotificationAction.CANCEL
+                !settings.notificationsEnabled -> AlertNotificationAction.CANCEL
+                inQuietHours -> {
+                    if (isDueAlertActive) AlertNotificationAction.UPDATE_SILENT
+                    else AlertNotificationAction.NONE
+                }
+                isDueAlertActive -> AlertNotificationAction.UPDATE_SILENT
+                isAlarmTrigger && cooldownPassed -> AlertNotificationAction.POST_LOUD
+                else -> AlertNotificationAction.NONE
+            }
+
+            // Only schedule a single wakeup at Quiet Hours end if due words arrived during sleep
+            // and no due alert is active yet; never schedule alarms for future words while dueCount > 0.
+            val nextAlertAlarmAt = if (settings.notificationsEnabled &&
+                inQuietHours &&
+                !isDueAlertActive
+            ) {
+                normalizeToSecondBoundary(
+                    deferOutsideQuietHours(
+                        timestampMillis = nowMillis,
+                        quietStart = settings.quietHoursStart,
+                        quietEnd = settings.quietHoursEnd,
+                        timeZone = timeZone
+                    )
+                )
+            } else {
+                null
+            }
+
+            return NotificationSyncPlan(
+                alertAction = alertAction,
+                countdownAction = CountdownNotificationAction.Cancel,
+                nextAlertAlarmTargetMillis = nextAlertAlarmAt,
+                nextCountdownAlarmTargetMillis = null,
+                shouldClearSnooze = shouldClearExpiredSnooze,
+                shouldResetAlertCooldown = false
+            )
+        }
+
+        // Case B: All due words finished (dueCount == 0) and an upcoming review exists
+        val batchedTargetMillis = computeSmartBatchedUpcomingTarget(
+            nowMillis = nowMillis,
+            earliestNextReviewAt = earliestNextReviewAt,
+            upcomingReviewTimestamps = upcomingReviewTimestamps
+        )
+        if (batchedTargetMillis != null) {
+            val countdownAction = if (settings.liveCountdownEnabled) {
+                CountdownNotificationAction.ShowUpcomingCountdown(
+                    targetMillis = batchedTargetMillis,
+                    batchCount = upcomingBatchCount.coerceAtLeast(1)
+                )
+            } else {
+                CountdownNotificationAction.Cancel
+            }
+            val alertAlarmAt = if (settings.notificationsEnabled) {
+                if (settings.quietHoursEnabled) {
+                    normalizeToSecondBoundary(
+                        deferOutsideQuietHours(
+                            timestampMillis = batchedTargetMillis,
+                            quietStart = settings.quietHoursStart,
+                            quietEnd = settings.quietHoursEnd,
+                            timeZone = timeZone
+                        )
+                    )
+                } else {
+                    batchedTargetMillis
+                }
+            } else {
+                null
+            }
+            val countdownAlarmAt = if (settings.liveCountdownEnabled) batchedTargetMillis else null
+
+            return NotificationSyncPlan(
+                alertAction = AlertNotificationAction.CANCEL,
+                countdownAction = countdownAction,
+                nextAlertAlarmTargetMillis = alertAlarmAt,
+                nextCountdownAlarmTargetMillis = countdownAlarmAt,
+                shouldClearSnooze = snoozeUntilMillis > 0L,
+                shouldResetAlertCooldown = lastAlertTimestamp > 0L
+            )
+        }
+
+        // Case C: dueCount == 0 and no upcoming reviews scheduled
+        val emptyCountdownAction = if (settings.liveCountdownEnabled && totalWordCount <= 0) {
+            CountdownNotificationAction.ShowEmptyState
+        } else {
+            CountdownNotificationAction.Cancel
+        }
+        return NotificationSyncPlan(
+            alertAction = AlertNotificationAction.CANCEL,
+            countdownAction = emptyCountdownAction,
+            nextAlertAlarmTargetMillis = null,
+            nextCountdownAlarmTargetMillis = null,
+            shouldClearSnooze = snoozeUntilMillis > 0L,
+            shouldResetAlertCooldown = lastAlertTimestamp > 0L
+        )
+    }
+
+    /**
+     * Pure decision helper for [ReminderAlarmReceiver]'s zero-latency fast path before Room sync.
+     */
+    internal fun evaluateFastPathAlarmDecision(
+        nowMillis: Long,
+        isCountdownOnlyAlarm: Boolean,
+        settings: ReminderSettings,
+        lastAlertTimestamp: Long,
+        snoozeUntilMillis: Long,
+        isDueAlertActive: Boolean,
+        isReviewingInForeground: Boolean,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): FastPathAlarmDecision {
+        // Active foreground study session ALWAYS suppresses due alerts and the "keng" chime
+        if (isReviewingInForeground) {
+            return FastPathAlarmDecision(
+                alertAction = AlertNotificationAction.CANCEL,
+                shouldCancelCountdown = true,
+                shouldClearSnooze = snoozeUntilMillis in 1L..nowMillis + COINCIDENT_ALARM_TOLERANCE_MS,
+                shouldRunAlarmTriggerSync = false
+            )
+        }
+
+        // Respect active snooze if alarm arrived before snoozeUntil
+        if (snoozeUntilMillis > nowMillis + COINCIDENT_ALARM_TOLERANCE_MS) {
+            return FastPathAlarmDecision(
+                alertAction = AlertNotificationAction.NONE,
+                shouldCancelCountdown = false,
+                shouldClearSnooze = false,
+                shouldRunAlarmTriggerSync = false
+            )
+        }
+
+        val snoozeJustExpired = snoozeUntilMillis > 0L
+        val inQuietHours = settings.quietHoursEnabled && isWithinQuietHours(
+            timestampMillis = nowMillis,
+            quietStart = settings.quietHoursStart,
+            quietEnd = settings.quietHoursEnd,
+            timeZone = timeZone
+        )
+        val cooldownPassed = hasAlertCooldownPassed(
+            nowMillis = nowMillis,
+            lastAlertTimestamp = lastAlertTimestamp
+        )
+
+        val alertAction = when {
+            isCountdownOnlyAlarm || !settings.notificationsEnabled || inQuietHours ->
+                AlertNotificationAction.NONE
+            isDueAlertActive -> AlertNotificationAction.UPDATE_SILENT
+            cooldownPassed -> AlertNotificationAction.POST_LOUD
+            else -> AlertNotificationAction.NONE
+        }
+
+        return FastPathAlarmDecision(
+            alertAction = alertAction,
+            shouldCancelCountdown = true,
+            shouldClearSnooze = snoozeJustExpired,
+            shouldRunAlarmTriggerSync = !isCountdownOnlyAlarm
+        )
+    }
+
+    /**
+     * Central dynamic SRS coordinator implementing the strict "Finish Current Batch First"
+     * state machine across Channel A (live/snooze countdown), Channel B (due alert / silent update),
+     * AlarmManager exact wakeup scheduling, and 1-hour WorkManager safety net.
      */
     suspend fun syncNotificationsAndAlarm(
         context: Context,
@@ -219,11 +531,7 @@ object SrsNotificationCoordinator {
         val totalWordCount = wordDao.getTotalWordCount()
         val dueWords = wordDao.getDueWordsOnce(nowMillis)
         val dueCount = dueWords.size
-        val priorityDueWord = selectPriorityDueWord(dueWords)
         val rawEarliestNextReviewAt = wordDao.getEarliestUpcomingReviewAt(nowMillis)
-        val normalizedEarliestNextReviewAt = rawEarliestNextReviewAt?.let {
-            normalizeToSecondBoundary(it)
-        }
         val upcomingBatchWords = if (rawEarliestNextReviewAt != null) {
             wordDao.getUpcomingBatchWordsOnce(
                 targetTime = rawEarliestNextReviewAt,
@@ -232,77 +540,106 @@ object SrsNotificationCoordinator {
         } else {
             emptyList()
         }
-        val upcomingBatchCount = upcomingBatchWords.size
+        val upcomingTimestamps = upcomingBatchWords.map { it.srsProgress.nextReviewAt }
 
-        // Clean up any stale high-priority alert if the user finished all due reviews
-        if (dueCount == 0) {
-            ReviewNotificationHelper.cancelReviewNotification(appContext)
+        val plan = computeSyncPlan(
+            nowMillis = nowMillis,
+            totalWordCount = totalWordCount,
+            dueCount = dueCount,
+            earliestNextReviewAt = rawEarliestNextReviewAt,
+            upcomingReviewTimestamps = upcomingTimestamps,
+            upcomingBatchCount = upcomingBatchWords.size,
+            settings = settings,
+            lastAlertTimestamp = prefs.getLastAlertTimestamp(),
+            snoozeUntilMillis = prefs.getSnoozeUntilMillis(),
+            isDueAlertActive = ReviewNotificationHelper.isDueAlertNotificationActive(appContext),
+            isReviewingInForeground = StudySessionState.isReviewingInForeground,
+            isAlarmTrigger = isAlarmTrigger
+        )
+
+        if (plan.shouldClearSnooze) {
+            prefs.clearSnoozeUntil()
+        }
+        if (plan.shouldResetAlertCooldown) {
+            prefs.clearLastAlertTimestamp()
         }
 
-        // Step 2: Update or cancel Channel A (Pinned Notification) using exact normalized targetMillis
-        if (settings.liveCountdownEnabled) {
-            ReviewNotificationHelper.updateLiveCountdownNotification(
-                context = appContext,
-                totalWordCount = totalWordCount,
-                dueCount = dueCount,
-                priorityDueWord = priorityDueWord,
-                earliestNextReviewAt = normalizedEarliestNextReviewAt,
-                upcomingBatchCount = upcomingBatchCount,
-                nowMillis = nowMillis
-            )
-        } else {
-            ReviewNotificationHelper.cancelLiveCountdownNotification(appContext)
-        }
-
-        // Step 3: Trigger Channel B on fallback alarm paths (when receiver fast-path didn't already post)
-        var lastNotifiedAt = prefs.getLastNotifiedAt()
-        if (isAlarmTrigger && settings.notificationsEnabled && dueCount > 0) {
-            val inQuietHours = settings.quietHoursEnabled && isWithinQuietHours(
-                timestampMillis = nowMillis,
-                quietStart = settings.quietHoursStart,
-                quietEnd = settings.quietHoursEnd
-            )
-            val pastDebounce = (nowMillis - lastNotifiedAt) >= ALERT_DEBOUNCE_MILLIS
-            if (!inQuietHours && pastDebounce) {
-                val posted = ReviewNotificationHelper.showDueWordNotification(
+        // Step 1: Apply Channel B (Due Alert) action
+        when (plan.alertAction) {
+            AlertNotificationAction.CANCEL -> {
+                ReviewNotificationHelper.cancelReviewNotification(appContext)
+            }
+            AlertNotificationAction.POST_LOUD -> {
+                ReviewNotificationHelper.showDueWordNotification(
                     context = appContext,
                     forceDemoIfEmpty = false,
+                    silentUpdate = false,
                     nowMillis = nowMillis
                 )
-                if (posted) {
-                    lastNotifiedAt = System.currentTimeMillis()
-                }
+            }
+            AlertNotificationAction.UPDATE_SILENT -> {
+                ReviewNotificationHelper.showDueWordNotification(
+                    context = appContext,
+                    forceDemoIfEmpty = false,
+                    silentUpdate = true,
+                    nowMillis = nowMillis
+                )
+            }
+            AlertNotificationAction.NONE -> Unit
+        }
+
+        // Step 2: Apply Channel A (Live / Snooze Countdown) action
+        when (val countdown = plan.countdownAction) {
+            CountdownNotificationAction.Cancel -> {
+                ReviewNotificationHelper.cancelLiveCountdownNotification(appContext)
+            }
+            CountdownNotificationAction.ShowEmptyState -> {
+                ReviewNotificationHelper.updateLiveCountdownNotification(
+                    context = appContext,
+                    totalWordCount = 0,
+                    dueCount = 0,
+                    priorityDueWord = null,
+                    earliestNextReviewAt = null,
+                    upcomingBatchCount = 0,
+                    nowMillis = nowMillis
+                )
+            }
+            is CountdownNotificationAction.ShowUpcomingCountdown -> {
+                ReviewNotificationHelper.updateLiveCountdownNotification(
+                    context = appContext,
+                    totalWordCount = totalWordCount,
+                    dueCount = 0,
+                    priorityDueWord = null,
+                    earliestNextReviewAt = countdown.targetMillis,
+                    upcomingBatchCount = countdown.batchCount,
+                    nowMillis = nowMillis
+                )
+            }
+            is CountdownNotificationAction.ShowSnoozeCountdown -> {
+                ReviewNotificationHelper.showSnoozeCountdownNotification(
+                    context = appContext,
+                    snoozeUntilMillis = countdown.snoozeUntilMillis,
+                    dueCount = countdown.dueCount
+                )
             }
         }
 
-        // Step 4: Compute exact whole-second target timestamps & pre-package alarm payloads
-        val nextAlertTargetMillis = computeNextAlertAlarmTimestamp(
-            nowMillis = nowMillis,
-            dueCount = dueCount,
-            earliestNextReviewAt = normalizedEarliestNextReviewAt,
-            lastNotifiedAt = lastNotifiedAt,
-            settings = settings
-        )
-        val nextCountdownTargetMillis = computeNextCountdownAlarmTimestamp(
-            dueCount = dueCount,
-            earliestNextReviewAt = normalizedEarliestNextReviewAt,
-            settings = settings
-        )
-
-        val alertPayload = nextAlertTargetMillis?.let { target ->
+        // Step 3: Schedule or cancel exact alarms strictly according to plan
+        val normalizedEarliest = rawEarliestNextReviewAt?.let { normalizeToSecondBoundary(it) }
+        val alertPayload = plan.nextAlertAlarmTargetMillis?.let { target ->
             buildPayloadForTarget(
                 targetMillis = target,
                 dueWords = dueWords,
                 upcomingBatchWords = upcomingBatchWords,
-                normalizedEarliestNextReviewAt = normalizedEarliestNextReviewAt
+                normalizedEarliestNextReviewAt = normalizedEarliest
             )
         }
-        val countdownPayload = nextCountdownTargetMillis?.let { target ->
+        val countdownPayload = plan.nextCountdownAlarmTargetMillis?.let { target ->
             buildPayloadForTarget(
                 targetMillis = target,
                 dueWords = dueWords,
                 upcomingBatchWords = upcomingBatchWords,
-                normalizedEarliestNextReviewAt = normalizedEarliestNextReviewAt
+                normalizedEarliestNextReviewAt = normalizedEarliest
             )
         }
 
@@ -313,7 +650,7 @@ object SrsNotificationCoordinator {
             countdownPayload = countdownPayload
         )
 
-        // Step 5: Maintain periodic WorkManager safety net (every 1 hour)
+        // Step 4: Maintain periodic WorkManager safety net (every 1 hour)
         syncFallbackWorker(
             context = appContext,
             enabled = settings.notificationsEnabled || settings.liveCountdownEnabled
@@ -329,7 +666,7 @@ object SrsNotificationCoordinator {
         val includesUpcomingBatch = normalizedEarliestNextReviewAt != null &&
             targetMillis >= normalizedEarliestNextReviewAt
         val projectedWords = when {
-            includesUpcomingBatch -> dueWords + upcomingBatchWords
+            dueWords.isNotEmpty() && includesUpcomingBatch -> dueWords + upcomingBatchWords
             dueWords.isNotEmpty() -> dueWords
             else -> upcomingBatchWords
         }
@@ -343,7 +680,7 @@ object SrsNotificationCoordinator {
                 isDemo = false
             )
         } else {
-            "🔥 Thời điểm vàng ($projectedCount từ)" to
+            "🔥 Có $projectedCount từ đến Thời điểm vàng!" to
                 "Có $projectedCount từ tiếng Ý đã sẵn sàng ôn tập."
         }
 
@@ -413,26 +750,41 @@ object SrsNotificationCoordinator {
     }
 
     /**
-     * Decoupled silent countdown-refresh target timestamp (whole-second normalized, no +1000ms delay):
-     * Always aligned right to earliestNextReviewAt (even when Quiet Hours are enabled)
-     * when live countdown is enabled and dueCount == 0.
+     * Decoupled silent countdown-refresh target timestamp:
+     * - While `dueCount > 0` and snoozed: aligned to `snoozeUntilMillis`.
+     * - While `dueCount > 0` and NOT snoozed: `null` (countdown canceled until batch is finished).
+     * - When `dueCount == 0`: aligned to smart-batched `earliestNextReviewAt`.
      */
     internal fun computeNextCountdownAlarmTimestamp(
+        nowMillis: Long = 0L,
         dueCount: Int,
         earliestNextReviewAt: Long?,
-        settings: ReminderSettings
+        settings: ReminderSettings,
+        snoozeUntilMillis: Long = 0L,
+        upcomingReviewTimestamps: List<Long> = listOfNotNull(earliestNextReviewAt)
     ): Long? {
-        if (!settings.liveCountdownEnabled || dueCount > 0 || earliestNextReviewAt == null) {
-            return null
-        }
-        return normalizeToSecondBoundary(earliestNextReviewAt)
+        return computeSyncPlan(
+            nowMillis = nowMillis,
+            totalWordCount = 1,
+            dueCount = dueCount,
+            earliestNextReviewAt = earliestNextReviewAt,
+            upcomingReviewTimestamps = upcomingReviewTimestamps,
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = snoozeUntilMillis,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = false
+        ).nextCountdownAlarmTargetMillis
     }
 
     /**
-     * Loud Channel B alert target timestamp (whole-second normalized, no +1000ms delay):
-     * - Only defers for Quiet Hours when settings.quietHoursEnabled is true.
-     * - Uses a short 20-second debounce (NOT a 5-15m cooldown) so consecutive 3m/5m/10m
-     *   SRS reminders always trigger the "keng" chime right on time.
+     * Loud Channel B alert target timestamp (delegates to [computeSyncPlan]):
+     * - When `dueCount > 0` and snoozed: single alarm at `snoozeUntilMillis`.
+     * - When `dueCount > 0` and NOT snoozed: `null` outside Quiet Hours (NEVER schedules future
+     *   chime alarms while an unfinished review batch exists); Quiet Hours end if due during sleep.
+     * - When `dueCount == 0`: single alarm at smart-batched `earliestNextReviewAt` (deferred past
+     *   Quiet Hours only when `settings.quietHoursEnabled` is `true`).
      */
     internal fun computeNextAlertAlarmTimestamp(
         nowMillis: Long,
@@ -440,56 +792,24 @@ object SrsNotificationCoordinator {
         earliestNextReviewAt: Long?,
         lastNotifiedAt: Long,
         settings: ReminderSettings,
-        debounceMillis: Long = ALERT_DEBOUNCE_MILLIS,
+        snoozeUntilMillis: Long = 0L,
+        upcomingReviewTimestamps: List<Long> = listOfNotNull(earliestNextReviewAt),
         timeZone: TimeZone = TimeZone.getDefault()
     ): Long? {
-        if (!settings.notificationsEnabled) {
-            return null
-        }
-
-        val candidates = mutableListOf<Long>()
-
-        // 1) If Quiet Hours are enabled and words are already due during Quiet Hours,
-        //    schedule right at Quiet Hours end.
-        if (settings.quietHoursEnabled &&
-            dueCount > 0 &&
-            isWithinQuietHours(
-                timestampMillis = nowMillis,
-                quietStart = settings.quietHoursStart,
-                quietEnd = settings.quietHoursEnd,
-                timeZone = timeZone
-            )
-        ) {
-            val quietEndMillis = deferOutsideQuietHours(
-                timestampMillis = nowMillis,
-                quietStart = settings.quietHoursStart,
-                quietEnd = settings.quietHoursEnd,
-                timeZone = timeZone
-            )
-            candidates += maxOf(quietEndMillis, lastNotifiedAt + debounceMillis)
-        }
-
-        // 2) Next upcoming review timestamp, applying short debounce + optional Quiet Hours deferral
-        if (earliestNextReviewAt != null) {
-            val afterDebounce = maxOf(
-                earliestNextReviewAt,
-                lastNotifiedAt + debounceMillis
-            )
-            val alertAt = if (settings.quietHoursEnabled) {
-                deferOutsideQuietHours(
-                    timestampMillis = afterDebounce,
-                    quietStart = settings.quietHoursStart,
-                    quietEnd = settings.quietHoursEnd,
-                    timeZone = timeZone
-                )
-            } else {
-                afterDebounce
-            }
-            candidates += alertAt
-        }
-
-        val earliestCandidate = candidates.minOrNull() ?: return null
-        return normalizeToSecondBoundary(earliestCandidate)
+        return computeSyncPlan(
+            nowMillis = nowMillis,
+            totalWordCount = 1,
+            dueCount = dueCount,
+            earliestNextReviewAt = earliestNextReviewAt,
+            upcomingReviewTimestamps = upcomingReviewTimestamps,
+            settings = settings,
+            lastAlertTimestamp = lastNotifiedAt,
+            snoozeUntilMillis = snoozeUntilMillis,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = false,
+            timeZone = timeZone
+        ).nextAlertAlarmTargetMillis
     }
 
     /**
@@ -501,24 +821,28 @@ object SrsNotificationCoordinator {
         earliestNextReviewAt: Long?,
         lastNotifiedAt: Long,
         settings: ReminderSettings,
-        debounceMillis: Long = ALERT_DEBOUNCE_MILLIS,
+        snoozeUntilMillis: Long = 0L,
+        upcomingReviewTimestamps: List<Long> = listOfNotNull(earliestNextReviewAt),
         timeZone: TimeZone = TimeZone.getDefault()
     ): Long? {
-        val alertAt = computeNextAlertAlarmTimestamp(
+        val plan = computeSyncPlan(
             nowMillis = nowMillis,
+            totalWordCount = 1,
             dueCount = dueCount,
             earliestNextReviewAt = earliestNextReviewAt,
-            lastNotifiedAt = lastNotifiedAt,
+            upcomingReviewTimestamps = upcomingReviewTimestamps,
             settings = settings,
-            debounceMillis = debounceMillis,
+            lastAlertTimestamp = lastNotifiedAt,
+            snoozeUntilMillis = snoozeUntilMillis,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = false,
             timeZone = timeZone
         )
-        val countdownAt = computeNextCountdownAlarmTimestamp(
-            dueCount = dueCount,
-            earliestNextReviewAt = earliestNextReviewAt,
-            settings = settings
-        )
-        return listOfNotNull(alertAt, countdownAt).minOrNull()
+        return listOfNotNull(
+            plan.nextAlertAlarmTargetMillis,
+            plan.nextCountdownAlarmTargetMillis
+        ).minOrNull()
     }
 
     private fun scheduleOrCancelExactAlarms(

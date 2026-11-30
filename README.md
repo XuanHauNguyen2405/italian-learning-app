@@ -1,8 +1,12 @@
-# Italiano SRS (v1.1.1)
+# Italiano SRS (v1.1.2)
 
 An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **Room** (non-destructive migrations up to v7), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
 
-## What's New in v1.1.1
+## What's New in v1.1.2
+- **Smart Review Notification Guard & 30-Minute Snooze:** Suppresses chimes while actively reviewing in foreground ([`StudySessionState.kt`](app/src/main/java/com/example/italianlearningapp/notification/StudySessionState.kt)), enforces strict "Finish Current Batch First" scheduling with silent count updates & 15-minute cooldown ([`SrsNotificationCoordinator.kt`](app/src/main/java/com/example/italianlearningapp/notification/SrsNotificationCoordinator.kt)), and adds a **"Nhắc sau 30p"** snooze action ([`ReviewActionReceiver.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReviewActionReceiver.kt)).
+- **Live Home Countdown & Auto Review Transition:** Displays a 1-second ticking tabular countdown (`tnum`) on the `"Bạn đã hoàn thành đợt ôn!"` card and automatically transitions into `"Ôn tập ngay!"` at `00:00` via reactive `nowMillisFlow` ([`HomeViewModel.kt`](app/src/main/java/com/example/italianlearningapp/ui/viewmodel/HomeViewModel.kt), [`DashboardScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/dashboard/DashboardScreen.kt)).
+
+## Highlights from v1.1.1
 - **Updated Launcher & Notification Icons:** Adaptive launcher icon (including monochrome themed icon) and dedicated monochrome status-bar notification icon ([`ic_launcher.xml`](app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml), [`ic_stat_italiano.xml`](app/src/main/res/drawable/ic_stat_italiano.xml)).
 - **First-Launch Permission Onboarding:** MochiMochi-styled guided setup for notifications, exact alarms, and battery optimization on first open ([`PermissionOnboardingScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/onboarding/PermissionOnboardingScreen.kt)).
 - **Gender Toggle (`♂ Đực` / `♀ Cái` & Plurals):** Switch masculine/feminine and plural forms directly in Study cards, Notebook (`Sổ từ`), and Word Detail 2×2 grid ([`GenderFormsComponents.kt`](app/src/main/java/com/example/italianlearningapp/ui/components/GenderFormsComponents.kt), [`GenderFormsHelper.kt`](app/src/main/java/com/example/italianlearningapp/domain/GenderFormsHelper.kt)).

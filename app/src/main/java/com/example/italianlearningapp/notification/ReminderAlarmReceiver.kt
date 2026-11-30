@@ -14,7 +14,6 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         val action = intent.action ?: ACTION_DYNAMIC_SRS_ALARM
         val targetMillis = intent.getLongExtra(SrsNotificationCoordinator.EXTRA_TARGET_MILLIS, 0L)
-        val dueCount = intent.getIntExtra(SrsNotificationCoordinator.EXTRA_DUE_COUNT, 0)
         val wordTitle = intent.getStringExtra(SrsNotificationCoordinator.EXTRA_WORD_TITLE)
         val wordBody = intent.getStringExtra(SrsNotificationCoordinator.EXTRA_WORD_BODY)
         val wordId = intent.getLongExtra(SrsNotificationCoordinator.EXTRA_WORD_ID, -1L)
@@ -24,6 +23,24 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         val settings = prefs.getSettings()
         val nowMillis = System.currentTimeMillis()
 
+        // Dedicated 10-second test countdown path (SettingsScreen test button)
+        if (isTest) {
+            ReviewNotificationHelper.cancelLiveCountdownNotification(appContext)
+            if (!wordTitle.isNullOrBlank() && !wordBody.isNullOrBlank()) {
+                ReviewNotificationHelper.showPrepackagedDueAlert(
+                    context = appContext,
+                    title = wordTitle,
+                    body = wordBody,
+                    wordId = wordId,
+                    kengSoundEnabled = settings.kengSoundEnabled,
+                    silentUpdate = false,
+                    bypassForegroundSuppression = true,
+                    nowMillis = nowMillis
+                )
+            }
+            return
+        }
+
         // Guard against stale or superseded alarms before posting anything
         val isCountdownOnlyAlarm = action == ACTION_COUNTDOWN_REFRESH_ALARM
         val expectedTargetMillis = if (isCountdownOnlyAlarm) {
@@ -32,51 +49,67 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             prefs.getExpectedAlarmTargetMillis()
         }
         val hasTargetExtra = intent.hasExtra(SrsNotificationCoordinator.EXTRA_TARGET_MILLIS)
-        if (!isTest && hasTargetExtra && (expectedTargetMillis <= 0L || targetMillis != expectedTargetMillis)) {
+        if (hasTargetExtra && (expectedTargetMillis <= 0L || targetMillis != expectedTargetMillis)) {
             return
         }
 
-        // FAST PATH (zero Room DB calls — executes immediately on first lines of onReceive):
-        val inQuietHours = !isTest && settings.quietHoursEnabled &&
-            SrsNotificationCoordinator.isWithinQuietHours(
-                timestampMillis = nowMillis,
-                quietStart = settings.quietHoursStart,
-                quietEnd = settings.quietHoursEnd
-            )
-        val pastDebounce = isTest ||
-            (nowMillis - prefs.getLastNotifiedAt()) >= SrsNotificationCoordinator.ALERT_DEBOUNCE_MILLIS
+        // FAST PATH (zero Room DB calls — respects foreground study session, snooze, active alert,
+        // quiet hours, and 15-minute cooldown before playing "keng").
+        val decision = SrsNotificationCoordinator.evaluateFastPathAlarmDecision(
+            nowMillis = nowMillis,
+            isCountdownOnlyAlarm = isCountdownOnlyAlarm,
+            settings = settings,
+            lastAlertTimestamp = prefs.getLastAlertTimestamp(),
+            snoozeUntilMillis = prefs.getSnoozeUntilMillis(),
+            isDueAlertActive = ReviewNotificationHelper.isDueAlertNotificationActive(appContext),
+            isReviewingInForeground = StudySessionState.isReviewingInForeground
+        )
 
-        var fastPathAlertPosted = false
-        if (!isCountdownOnlyAlarm && (isTest || (settings.notificationsEnabled && !inQuietHours && pastDebounce))) {
-            if (!wordTitle.isNullOrBlank() && !wordBody.isNullOrBlank()) {
-                fastPathAlertPosted = ReviewNotificationHelper.showPrepackagedDueAlert(
-                    context = appContext,
-                    title = wordTitle,
-                    body = wordBody,
-                    wordId = wordId,
-                    kengSoundEnabled = settings.kengSoundEnabled
-                )
+        if (decision.shouldClearSnooze) {
+            prefs.clearSnoozeUntil()
+        }
+        if (decision.shouldCancelCountdown) {
+            ReviewNotificationHelper.cancelLiveCountdownNotification(appContext)
+        }
+
+        var fastPathAlertHandled = false
+        when (decision.alertAction) {
+            AlertNotificationAction.CANCEL -> {
+                ReviewNotificationHelper.cancelReviewNotification(appContext)
             }
+            AlertNotificationAction.POST_LOUD -> {
+                if (!wordTitle.isNullOrBlank() && !wordBody.isNullOrBlank()) {
+                    fastPathAlertHandled = ReviewNotificationHelper.showPrepackagedDueAlert(
+                        context = appContext,
+                        title = wordTitle,
+                        body = wordBody,
+                        wordId = wordId,
+                        kengSoundEnabled = settings.kengSoundEnabled,
+                        silentUpdate = false,
+                        bypassForegroundSuppression = false,
+                        nowMillis = nowMillis
+                    )
+                }
+            }
+            AlertNotificationAction.UPDATE_SILENT -> {
+                if (!wordTitle.isNullOrBlank() && !wordBody.isNullOrBlank()) {
+                    fastPathAlertHandled = ReviewNotificationHelper.showPrepackagedDueAlert(
+                        context = appContext,
+                        title = wordTitle,
+                        body = wordBody,
+                        wordId = wordId,
+                        kengSoundEnabled = false,
+                        silentUpdate = true,
+                        bypassForegroundSuppression = false,
+                        nowMillis = nowMillis
+                    )
+                }
+            }
+            AlertNotificationAction.NONE -> Unit
         }
 
-        if (isTest || settings.liveCountdownEnabled) {
-            ReviewNotificationHelper.showPinnedGoldenTimeNow(
-                context = appContext,
-                dueCount = dueCount.coerceAtLeast(1),
-                wordId = wordId,
-                wordTitle = wordTitle,
-                wordBody = wordBody
-            )
-        }
-
-        // BACKGROUND SYNC: only AFTER both notifications are already posted, reconcile exact Room
-        // counts and schedule the next upcoming alarm.
-        if (isTest) {
-            // Test alarm already posted Channel B "keng" + Channel A static Golden Time;
-            // keep it visible until user interacts with it.
-            return
-        }
-
+        // BACKGROUND SYNC: reconcile exact Room counts, cancel future chime alarms while dueCount > 0,
+        // and only schedule the next countdown/alarm when the current batch is finished.
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
@@ -87,7 +120,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 }
                 SrsNotificationCoordinator.syncNotificationsAndAlarm(
                     context = appContext,
-                    isAlarmTrigger = !fastPathAlertPosted,
+                    isAlarmTrigger = decision.shouldRunAlarmTriggerSync && !fastPathAlertHandled,
                     nowMillis = effectiveNow
                 )
             } finally {

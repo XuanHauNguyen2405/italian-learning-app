@@ -16,8 +16,51 @@ import kotlinx.coroutines.launch
 class ReviewActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_REVIEW_FROM_NOTIFICATION) return
+        val appContext = context.applicationContext
 
+        when (intent.action) {
+            ACTION_SNOOZE_REVIEW -> handleSnoozeAction(appContext, intent)
+            ACTION_REVIEW_FROM_NOTIFICATION -> handleReviewAction(appContext, intent)
+            else -> return
+        }
+    }
+
+    private fun handleSnoozeAction(appContext: Context, intent: Intent) {
+        val notificationId = intent.getIntExtra(
+            EXTRA_NOTIFICATION_ID,
+            ReviewNotificationHelper.REVIEW_NOTIFICATION_ID
+        )
+        val snoozeDurationMillis = intent.getLongExtra(
+            EXTRA_SNOOZE_DURATION_MILLIS,
+            SrsNotificationCoordinator.SNOOZE_DURATION_MILLIS
+        ).coerceAtLeast(60_000L)
+
+        // Immediately dismiss the due alert notification and persist snoozeUntil
+        ReviewNotificationHelper.cancelReviewNotification(appContext)
+        NotificationManagerCompat.from(appContext).cancel(notificationId)
+
+        val now = System.currentTimeMillis()
+        val snoozeUntil = SrsNotificationCoordinator.computeSnoozeUntilMillis(
+            nowMillis = now,
+            durationMillis = snoozeDurationMillis
+        )
+        ReminderPreferences(appContext).setSnoozeUntilMillis(snoozeUntil)
+
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                SrsNotificationCoordinator.syncNotificationsAndAlarm(
+                    context = appContext,
+                    isAlarmTrigger = false,
+                    nowMillis = now
+                )
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    private fun handleReviewAction(appContext: Context, intent: Intent) {
         val wordId = intent.getLongExtra(EXTRA_WORD_ID, -1L)
         val ratingName = intent.getStringExtra(EXTRA_RATING) ?: return
         val rating = runCatching { ReviewRating.valueOf(ratingName) }.getOrNull() ?: return
@@ -26,7 +69,6 @@ class ReviewActionReceiver : BroadcastReceiver() {
             ReviewNotificationHelper.REVIEW_NOTIFICATION_ID
         )
 
-        val appContext = context.applicationContext
         val pendingResult = goAsync()
 
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
@@ -45,6 +87,8 @@ class ReviewActionReceiver : BroadcastReceiver() {
                         StudyStreakPreferences(appContext).recordReviewCompleted(now)
                     }
                 }
+                ReminderPreferences(appContext).clearSnoozeUntil()
+                ReviewNotificationHelper.cancelReviewNotification(appContext)
                 NotificationManagerCompat.from(appContext).cancel(notificationId)
                 SrsNotificationCoordinator.syncNotificationsAndAlarm(
                     context = appContext,
@@ -59,8 +103,11 @@ class ReviewActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_REVIEW_FROM_NOTIFICATION =
             "com.example.italianlearningapp.ACTION_REVIEW_FROM_NOTIFICATION"
+        const val ACTION_SNOOZE_REVIEW =
+            "com.example.italianlearningapp.ACTION_SNOOZE_REVIEW"
         const val EXTRA_WORD_ID = "extra_word_id"
         const val EXTRA_RATING = "extra_rating"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
+        const val EXTRA_SNOOZE_DURATION_MILLIS = "extra_snooze_duration_millis"
     }
 }

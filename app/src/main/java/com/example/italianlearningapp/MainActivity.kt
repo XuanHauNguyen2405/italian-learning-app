@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +55,7 @@ import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.notification.ReminderPreferences
 import com.example.italianlearningapp.notification.ReviewNotificationHelper
 import com.example.italianlearningapp.notification.SrsNotificationCoordinator
+import com.example.italianlearningapp.notification.StudySessionState
 import com.example.italianlearningapp.ui.dashboard.DashboardScreen
 import com.example.italianlearningapp.ui.home.HomeScreen
 import com.example.italianlearningapp.ui.onboarding.PermissionOnboardingScreen
@@ -116,6 +118,9 @@ class MainActivity : ComponentActivity() {
             ),
             onWordsChanged = {
                 SrsNotificationCoordinator.syncAsync(applicationContext)
+            },
+            onReviewCompleted = {
+                reminderPreferences.clearSnoozeUntil()
             }
         )
         if (!reminderPreferences.hasCleanedDuplicateArticles()) {
@@ -231,16 +236,63 @@ private fun ItalianLearningAppRoot(
         }
     }
 
-    // Refresh streak and live notification countdown whenever returning to the app
+    // Track foreground lifecycle & study session state so review chimes are suppressed while
+    // actively studying, and re-sync quietly upon leaving the study screen or backgrounding.
     DisposableEffect(lifecycleOwner) {
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            StudySessionState.onAppResumed()
+        }
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                streakPreferences.refresh()
-                SrsNotificationCoordinator.syncAsync(context)
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    StudySessionState.onAppResumed()
+                    homeViewModel.refreshNow()
+                    streakPreferences.refresh()
+                    SrsNotificationCoordinator.syncAsync(context, isAlarmTrigger = false)
+                }
+
+                Lifecycle.Event.ON_PAUSE -> {
+                    val wasReviewing = StudySessionState.isReviewingInForeground
+                    StudySessionState.onAppPaused()
+                    if (wasReviewing) {
+                        SrsNotificationCoordinator.syncAsync(context, isAlarmTrigger = false)
+                    }
+                }
+
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            StudySessionState.onAppPaused()
+        }
+    }
+
+    // When dueCount transitions from 0 -> > 0 while on Home, reconcile notifications quietly
+    // (cancels any expired countdown without spamming chimes).
+    var previousDueCount by remember { mutableIntStateOf(homeUiState.dueCount) }
+    LaunchedEffect(homeUiState.dueCount) {
+        val transitionedToDue = previousDueCount == 0 && homeUiState.dueCount > 0
+        previousDueCount = homeUiState.dueCount
+        if (transitionedToDue) {
+            SrsNotificationCoordinator.syncAsync(context, isAlarmTrigger = false)
+        }
+    }
+
+    DisposableEffect(isStudying) {
+        if (isStudying) {
+            StudySessionState.onStudyScreenEntered()
+            ReviewNotificationHelper.cancelReviewNotification(context)
+        } else {
+            StudySessionState.onStudyScreenExited()
+        }
+        onDispose {
+            if (isStudying) {
+                StudySessionState.onStudyScreenExited()
+                SrsNotificationCoordinator.syncAsync(context, isAlarmTrigger = false)
+            }
+        }
     }
 
     if (showPermissionOnboarding) {

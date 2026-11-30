@@ -1,9 +1,11 @@
 package com.example.italianlearningapp.notification
 
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.util.Calendar
 import java.util.TimeZone
@@ -11,6 +13,16 @@ import java.util.TimeZone
 class ReminderSchedulerTest {
 
     private val tz = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+
+    @Before
+    fun setUp() {
+        StudySessionState.reset()
+    }
+
+    @After
+    fun tearDown() {
+        StudySessionState.reset()
+    }
 
     private fun timeAt(day: Int, hour: Int, minute: Int): Long {
         return Calendar.getInstance(tz).apply {
@@ -29,6 +41,396 @@ class ReminderSchedulerTest {
         assertTrue(defaults.liveCountdownEnabled)
         assertTrue(defaults.kengSoundEnabled)
     }
+
+    // -------------------------------------------------------------------------
+    // (a) dueCount > 0 suppresses countdown & avoids double chime
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `dueCount greater than 0 cancels countdown and never schedules future chime alarms`() {
+        val now = timeAt(26, 10, 0)
+        val futureWordAt = timeAt(26, 10, 3)
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true
+        )
+
+        val plan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = now,
+            totalWordCount = 10,
+            dueCount = 2,
+            earliestNextReviewAt = futureWordAt,
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = true,
+            timeZone = tz
+        )
+
+        assertEquals(AlertNotificationAction.POST_LOUD, plan.alertAction)
+        assertEquals(CountdownNotificationAction.Cancel, plan.countdownAction)
+        assertNull(plan.nextAlertAlarmTargetMillis)
+        assertNull(plan.nextCountdownAlarmTargetMillis)
+        assertFalse(plan.shouldResetAlertCooldown)
+    }
+
+    @Test
+    fun `dueCount greater than 0 updates existing active notification silently without re-chiming`() {
+        val now = timeAt(26, 10, 5)
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true
+        )
+
+        val plan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = now,
+            totalWordCount = 10,
+            dueCount = 3,
+            earliestNextReviewAt = timeAt(26, 10, 20),
+            settings = settings,
+            lastAlertTimestamp = timeAt(26, 10, 0),
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = true,
+            isReviewingInForeground = false,
+            isAlarmTrigger = true,
+            timeZone = tz
+        )
+
+        assertEquals(AlertNotificationAction.UPDATE_SILENT, plan.alertAction)
+        assertEquals(CountdownNotificationAction.Cancel, plan.countdownAction)
+        assertNull(plan.nextAlertAlarmTargetMillis)
+        assertNull(plan.nextCountdownAlarmTargetMillis)
+
+        // Fast-path receiver decision also forces silent update when alert is already active
+        val fastPath = SrsNotificationCoordinator.evaluateFastPathAlarmDecision(
+            nowMillis = now,
+            isCountdownOnlyAlarm = false,
+            settings = settings,
+            lastAlertTimestamp = timeAt(26, 9, 0),
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = true,
+            isReviewingInForeground = false,
+            timeZone = tz
+        )
+        assertEquals(AlertNotificationAction.UPDATE_SILENT, fastPath.alertAction)
+        assertTrue(fastPath.shouldCancelCountdown)
+    }
+
+    @Test
+    fun `dueCount greater than 0 enforces 15-minute cooldown before chiming again`() {
+        val alertTime = timeAt(26, 10, 0)
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true
+        )
+
+        // 5 minutes later (alert was dismissed, still within 15-minute cooldown) -> blocked
+        val withinCooldownPlan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = alertTime + 5L * 60_000L,
+            totalWordCount = 10,
+            dueCount = 2,
+            earliestNextReviewAt = alertTime + 20L * 60_000L,
+            settings = settings,
+            lastAlertTimestamp = alertTime,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = true,
+            timeZone = tz
+        )
+        assertEquals(AlertNotificationAction.NONE, withinCooldownPlan.alertAction)
+        assertEquals(CountdownNotificationAction.Cancel, withinCooldownPlan.countdownAction)
+        assertNull(withinCooldownPlan.nextAlertAlarmTargetMillis)
+
+        // Exactly 15 minutes later -> allowed to alert once again
+        val afterCooldownPlan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = alertTime + SrsNotificationCoordinator.ALERT_COOLDOWN_MILLIS,
+            totalWordCount = 10,
+            dueCount = 2,
+            earliestNextReviewAt = alertTime + 20L * 60_000L,
+            settings = settings,
+            lastAlertTimestamp = alertTime,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = true,
+            timeZone = tz
+        )
+        assertEquals(AlertNotificationAction.POST_LOUD, afterCooldownPlan.alertAction)
+    }
+
+    // -------------------------------------------------------------------------
+    // (b) Active foreground study session suppresses chime
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `StudySessionState isReviewingInForeground is true only when resumed and on study screen`() {
+        assertFalse(StudySessionState.isReviewingInForeground)
+
+        StudySessionState.onAppResumed()
+        assertFalse(StudySessionState.isReviewingInForeground)
+
+        StudySessionState.onStudyScreenEntered()
+        assertTrue(StudySessionState.isReviewingInForeground)
+
+        // Backgrounding the app clears foreground review flag
+        StudySessionState.onAppPaused()
+        assertFalse(StudySessionState.isReviewingInForeground)
+
+        // Returning to app while still on study screen restores it
+        StudySessionState.onAppResumed()
+        assertTrue(StudySessionState.isReviewingInForeground)
+
+        // Leaving study screen clears it
+        StudySessionState.onStudyScreenExited()
+        assertFalse(StudySessionState.isReviewingInForeground)
+    }
+
+    @Test
+    fun `active foreground study session suppresses alert notification and keng chime completely`() {
+        val now = timeAt(26, 10, 0)
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true
+        )
+
+        val plan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = now,
+            totalWordCount = 10,
+            dueCount = 2,
+            earliestNextReviewAt = timeAt(26, 10, 5),
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = true,
+            isAlarmTrigger = true,
+            timeZone = tz
+        )
+        assertEquals(AlertNotificationAction.CANCEL, plan.alertAction)
+        assertEquals(CountdownNotificationAction.Cancel, plan.countdownAction)
+        assertNull(plan.nextAlertAlarmTargetMillis)
+
+        // Fast-path receiver decision also suppresses chime and skips alarm-trigger sync
+        val fastPath = SrsNotificationCoordinator.evaluateFastPathAlarmDecision(
+            nowMillis = now,
+            isCountdownOnlyAlarm = false,
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = true,
+            timeZone = tz
+        )
+        assertEquals(AlertNotificationAction.CANCEL, fastPath.alertAction)
+        assertFalse(fastPath.shouldRunAlarmTriggerSync)
+
+        // Quiet re-sync right after leaving study screen (isAlarmTrigger = false) does not chime
+        val leavePlan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = now + 30_000L,
+            totalWordCount = 10,
+            dueCount = 1,
+            earliestNextReviewAt = timeAt(26, 10, 5),
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = false,
+            timeZone = tz
+        )
+        assertEquals(AlertNotificationAction.NONE, leavePlan.alertAction)
+        assertEquals(CountdownNotificationAction.Cancel, leavePlan.countdownAction)
+        assertNull(leavePlan.nextAlertAlarmTargetMillis)
+    }
+
+    // -------------------------------------------------------------------------
+    // (c) Finishing all due words restarts countdown cleanly & smart batching
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `finishing all due words cancels alert resets cooldown and restarts countdown cleanly`() {
+        val now = timeAt(26, 10, 0)
+        val nextWordAt = timeAt(26, 10, 3) // 3-minute short SRS interval
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true
+        )
+
+        val plan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = now,
+            totalWordCount = 10,
+            dueCount = 0,
+            earliestNextReviewAt = nextWordAt,
+            upcomingReviewTimestamps = listOf(nextWordAt),
+            upcomingBatchCount = 1,
+            settings = settings,
+            lastAlertTimestamp = timeAt(26, 9, 59),
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = true,
+            isReviewingInForeground = false,
+            isAlarmTrigger = false,
+            timeZone = tz
+        )
+
+        assertEquals(AlertNotificationAction.CANCEL, plan.alertAction)
+        assertEquals(
+            CountdownNotificationAction.ShowUpcomingCountdown(
+                targetMillis = nextWordAt,
+                batchCount = 1
+            ),
+            plan.countdownAction
+        )
+        assertEquals(nextWordAt, plan.nextAlertAlarmTargetMillis)
+        assertEquals(nextWordAt, plan.nextCountdownAlarmTargetMillis)
+        assertTrue(plan.shouldResetAlertCooldown)
+    }
+
+    @Test
+    fun `smart batching combines words within 5 minutes for intervals longer than 30 minutes`() {
+        val now = timeAt(26, 10, 0)
+        val firstWordAt = timeAt(26, 11, 0)   // 60 min away (> 30 min)
+        val secondWordAt = timeAt(26, 11, 4)  // 4 min after first (within 5-min batch window)
+        val farWordAt = timeAt(26, 11, 20)    // 20 min after first (outside 5-min window)
+
+        val batchedTarget = SrsNotificationCoordinator.computeSmartBatchedUpcomingTarget(
+            nowMillis = now,
+            earliestNextReviewAt = firstWordAt,
+            upcomingReviewTimestamps = listOf(firstWordAt, secondWordAt, farWordAt)
+        )
+        assertEquals(secondWordAt, batchedTarget)
+
+        // Short intervals (<= 30 minutes) are NOT delayed by smart batching
+        val shortFirst = timeAt(26, 10, 10)
+        val shortSecond = timeAt(26, 10, 13)
+        val unbatchedShortTarget = SrsNotificationCoordinator.computeSmartBatchedUpcomingTarget(
+            nowMillis = now,
+            earliestNextReviewAt = shortFirst,
+            upcomingReviewTimestamps = listOf(shortFirst, shortSecond)
+        )
+        assertEquals(shortFirst, unbatchedShortTarget)
+    }
+
+    // -------------------------------------------------------------------------
+    // (d) Snooze ("Nhắc sau 30p") defers alert by 30 minutes
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `snooze defers due alert by 30 minutes shows snooze countdown and schedules single alarm`() {
+        val now = timeAt(26, 10, 0)
+        val snoozeUntil = SrsNotificationCoordinator.computeSnoozeUntilMillis(now)
+        assertEquals(timeAt(26, 10, 30), snoozeUntil)
+
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true
+        )
+
+        // While now < snoozeUntil: alert stays canceled, countdown targets snoozeUntil,
+        // and only a single exact alarm at snoozeUntil is scheduled (ignoring earlier future words)
+        val snoozedPlan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = now + 5L * 60_000L,
+            totalWordCount = 10,
+            dueCount = 3,
+            earliestNextReviewAt = now + 10L * 60_000L,
+            settings = settings,
+            lastAlertTimestamp = now,
+            snoozeUntilMillis = snoozeUntil,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = true,
+            timeZone = tz
+        )
+        assertEquals(AlertNotificationAction.CANCEL, snoozedPlan.alertAction)
+        assertEquals(
+            CountdownNotificationAction.ShowSnoozeCountdown(
+                snoozeUntilMillis = snoozeUntil,
+                dueCount = 3
+            ),
+            snoozedPlan.countdownAction
+        )
+        assertEquals(snoozeUntil, snoozedPlan.nextAlertAlarmTargetMillis)
+        assertEquals(snoozeUntil, snoozedPlan.nextCountdownAlarmTargetMillis)
+        assertFalse(snoozedPlan.shouldClearSnooze)
+
+        // Fast-path receiver also respects active snooze
+        val earlyFastPath = SrsNotificationCoordinator.evaluateFastPathAlarmDecision(
+            nowMillis = now + 10L * 60_000L,
+            isCountdownOnlyAlarm = false,
+            settings = settings,
+            lastAlertTimestamp = now,
+            snoozeUntilMillis = snoozeUntil,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            timeZone = tz
+        )
+        assertEquals(AlertNotificationAction.NONE, earlyFastPath.alertAction)
+        assertFalse(earlyFastPath.shouldRunAlarmTriggerSync)
+
+        // At snoozeUntil (30 minutes later): snooze clears, countdown cancels, and chime fires ONCE
+        val expiredSnoozePlan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = snoozeUntil,
+            totalWordCount = 10,
+            dueCount = 3,
+            earliestNextReviewAt = timeAt(26, 11, 0),
+            settings = settings,
+            lastAlertTimestamp = now,
+            snoozeUntilMillis = snoozeUntil,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = true,
+            timeZone = tz
+        )
+        assertTrue(expiredSnoozePlan.shouldClearSnooze)
+        assertEquals(AlertNotificationAction.POST_LOUD, expiredSnoozePlan.alertAction)
+        assertEquals(CountdownNotificationAction.Cancel, expiredSnoozePlan.countdownAction)
+        assertNull(expiredSnoozePlan.nextAlertAlarmTargetMillis)
+    }
+
+    @Test
+    fun `completing all reviews automatically clears active snooze and resumes upcoming countdown`() {
+        val now = timeAt(26, 10, 10)
+        val snoozeUntil = timeAt(26, 10, 30)
+        val nextWordAt = timeAt(26, 11, 0)
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true
+        )
+
+        val plan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = now,
+            totalWordCount = 10,
+            dueCount = 0,
+            earliestNextReviewAt = nextWordAt,
+            upcomingReviewTimestamps = listOf(nextWordAt),
+            upcomingBatchCount = 1,
+            settings = settings,
+            lastAlertTimestamp = timeAt(26, 10, 0),
+            snoozeUntilMillis = snoozeUntil,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = false,
+            timeZone = tz
+        )
+
+        assertTrue(plan.shouldClearSnooze)
+        assertTrue(plan.shouldResetAlertCooldown)
+        assertEquals(AlertNotificationAction.CANCEL, plan.alertAction)
+        assertEquals(
+            CountdownNotificationAction.ShowUpcomingCountdown(
+                targetMillis = nextWordAt,
+                batchCount = 1
+            ),
+            plan.countdownAction
+        )
+        assertEquals(nextWordAt, plan.nextAlertAlarmTargetMillis)
+    }
+
+    // -------------------------------------------------------------------------
+    // Quiet Hours & Existing Coordinator Helpers
+    // -------------------------------------------------------------------------
 
     @Test
     fun `late-night alert fires right at 01_00 when quiet hours are disabled by default`() {
@@ -62,6 +464,7 @@ class ReminderSchedulerTest {
         )
 
         val countdownAlarmAt = SrsNotificationCoordinator.computeNextCountdownAlarmTimestamp(
+            nowMillis = now,
             dueCount = 0,
             earliestNextReviewAt = nextWordAt,
             settings = settings
@@ -75,9 +478,7 @@ class ReminderSchedulerTest {
             timeZone = tz
         )
 
-        // Silent countdown alarm fires right at 01:00 (no negative timer)
         assertEquals(nextWordAt, countdownAlarmAt)
-        // Loud keng alert alarm is deferred past Quiet Hours to 07:30
         assertEquals(timeAt(27, 7, 30), alertAlarmAt)
     }
 
@@ -114,38 +515,6 @@ class ReminderSchedulerTest {
 
         val deferred = SrsNotificationCoordinator.deferOutsideQuietHours(earlyMorning, start, end, tz)
         assertEquals(timeAt(27, 7, 30), deferred)
-    }
-
-    @Test
-    fun `computeNextAlertAlarmTimestamp applies 20-second debounce without blocking 3-minute reminders`() {
-        val now = timeAt(26, 10, 0)
-        val settings = ReminderSettings(
-            notificationsEnabled = true,
-            liveCountdownEnabled = false
-        )
-
-        // 5 seconds after an alert -> held briefly by the 20-second debounce
-        val immediateDuplicateAlarm = SrsNotificationCoordinator.computeNextAlertAlarmTimestamp(
-            nowMillis = now,
-            dueCount = 1,
-            earliestNextReviewAt = now + 5_000L,
-            lastNotifiedAt = now,
-            settings = settings,
-            timeZone = tz
-        )
-        assertEquals(now + SrsNotificationCoordinator.ALERT_DEBOUNCE_MILLIS, immediateDuplicateAlarm)
-
-        // 3-minute SRS interval -> fires right at 10:03 (never blocked by old 5m/15m cooldown)
-        val threeMinuteReviewAt = timeAt(26, 10, 3)
-        val threeMinuteAlarm = SrsNotificationCoordinator.computeNextAlertAlarmTimestamp(
-            nowMillis = now,
-            dueCount = 1,
-            earliestNextReviewAt = threeMinuteReviewAt,
-            lastNotifiedAt = now,
-            settings = settings,
-            timeZone = tz
-        )
-        assertEquals(threeMinuteReviewAt, threeMinuteAlarm)
     }
 
     @Test
@@ -189,8 +558,6 @@ class ReminderSchedulerTest {
             timeZone = tz
         )
 
-        // Wakes at 01:00 to flip silent Channel A from chronometer to Golden Time;
-        // Channel B stays suppressed by Quiet Hours and reschedules for 07:30.
         assertEquals(nextWordAt, alarmAt)
     }
 
@@ -315,7 +682,6 @@ class ReminderSchedulerTest {
             SrsNotificationCoordinator.computeCompensatedTriggerMillis(targetMillis = target, nowMillis = now)
         )
 
-        // When target is imminent (< 400ms away), clamp cleanly to now + 100ms
         assertEquals(
             now + SrsNotificationCoordinator.MIN_ALARM_DELAY_MS,
             SrsNotificationCoordinator.computeCompensatedTriggerMillis(targetMillis = now + 200L, nowMillis = now)

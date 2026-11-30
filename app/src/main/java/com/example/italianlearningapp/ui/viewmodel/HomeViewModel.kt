@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -26,6 +27,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -90,6 +94,13 @@ data class BatchEnrichmentState(
     val rateLimitWaitSeconds: Int = 0
 )
 
+data class DueScheduleSnapshot(
+    val dueWords: List<WordWithDetails>,
+    val dueCount: Int,
+    val nextReviewAt: Long?,
+    val nextBatchCount: Int
+)
+
 data class HomeUiState(
     val searchQuery: String = "",
     val selectedFilter: NotebookFilter = NotebookFilter.ALL,
@@ -97,6 +108,7 @@ data class HomeUiState(
     val isGeneratingWord: Boolean = false,
     val showMissingApiKeyDialog: Boolean = false,
     val words: List<WordWithDetails> = emptyList(),
+    val dueWords: List<WordWithDetails> = emptyList(),
     val wordsByNormalizedKey: Map<String, WordWithDetails> = emptyMap(),
     val totalCount: Int = 0,
     val dueCount: Int = 0,
@@ -105,6 +117,8 @@ data class HomeUiState(
     val completeCount: Int = 0,
     val levelCounts: Map<MemoryLevel, Int> = MemoryLevel.entries.associateWith { 0 },
     val earliestUpcomingReviewAt: Long? = null,
+    val nextBatchCount: Int = 0,
+    val currentTimeMillis: Long = System.currentTimeMillis(),
     val relatedSuggestionsPrompt: RelatedSuggestionsPrompt? = null,
     val relatedQueueProgress: RelatedQueueProgress? = null,
     val queuedRelatedNormalizedKeys: Set<String> = emptySet(),
@@ -115,7 +129,9 @@ data class HomeUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel(
     private val repository: WordRepository,
-    private val autoAddLemmaProvider: () -> Boolean = { true }
+    private val autoAddLemmaProvider: () -> Boolean = { true },
+    private val clockMillisProvider: () -> Long = { System.currentTimeMillis() },
+    private val tickerIntervalMs: Long = 1_000L
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
@@ -139,6 +155,27 @@ class HomeViewModel(
     private var batchTotalCount = 0
     private var batchProcessedCount = 0
     private var batchAddedCount = 0
+
+    private val _manualNowRefresh = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /**
+     * Emits the current wall-clock timestamp every [tickerIntervalMs] (1s) while collected,
+     * plus an immediate emission whenever [refreshNow] is called (e.g., on `ON_RESUME`).
+     * Automatically pauses when [uiState] has no active lifecycle subscribers.
+     */
+    val nowMillisFlow: Flow<Long> = merge(
+        flow {
+            while (true) {
+                emit(clockMillisProvider())
+                delay(tickerIntervalMs)
+            }
+        },
+        _manualNowRefresh.map { clockMillisProvider() }
+    )
+
+    fun refreshNow() {
+        _manualNowRefresh.tryEmit(Unit)
+    }
 
     private val searchedWordsFlow = _searchQuery.flatMapLatest { query ->
         repository.searchWords(query)
@@ -170,7 +207,8 @@ class HomeViewModel(
         searchedWordsFlow,
         allWordsFlow,
         relatedUiFlow,
-        enrichmentUiFlow
+        enrichmentUiFlow,
+        nowMillisFlow
     ) { values ->
         val searchQuery = values[0] as String
         val selectedFilter = values[1] as NotebookFilter
@@ -185,17 +223,13 @@ class HomeViewModel(
         val relatedTriple = values[7] as Triple<RelatedSuggestionsPrompt?, RelatedQueueProgress?, Set<String>>
         @Suppress("UNCHECKED_CAST")
         val enrichmentPair = values[8] as Pair<BatchEnrichmentState, Set<Long>>
+        val now = values[9] as Long
 
-        val now = System.currentTimeMillis()
         val levelCounts = MemoryLevel.countByLevel(allWords)
         val filteredWords = applyFilter(searchedWords, selectedFilter, now)
-        val dueCount = allWords.count { it.srsProgress.nextReviewAt <= now }
+        val dueSchedule = computeDueSchedule(allWords = allWords, nowMillis = now)
         val completeCount = allWords.count { it.word.isFullyEnriched() }
         val incompleteCount = allWords.size - completeCount
-        val earliestUpcoming = allWords
-            .map { it.srsProgress.nextReviewAt }
-            .filter { it > now }
-            .minOrNull()
         val normalizedMap = LinkedHashMap<String, WordWithDetails>(allWords.size)
         for (item in allWords) {
             val key = WordRepository.normalizeItalianWordKey(item.word.italianWord)
@@ -211,14 +245,17 @@ class HomeViewModel(
             isGeneratingWord = isGenerating,
             showMissingApiKeyDialog = showMissingApiKey,
             words = filteredWords,
+            dueWords = dueSchedule.dueWords,
             wordsByNormalizedKey = normalizedMap,
             totalCount = allWords.size,
-            dueCount = dueCount,
+            dueCount = dueSchedule.dueCount,
             masteredCount = levelCounts[MemoryLevel.LEVEL_5] ?: 0,
             incompleteCount = incompleteCount,
             completeCount = completeCount,
             levelCounts = levelCounts,
-            earliestUpcomingReviewAt = earliestUpcoming,
+            earliestUpcomingReviewAt = dueSchedule.nextReviewAt,
+            nextBatchCount = dueSchedule.nextBatchCount,
+            currentTimeMillis = now,
             relatedSuggestionsPrompt = relatedTriple.first,
             relatedQueueProgress = relatedTriple.second,
             queuedRelatedNormalizedKeys = relatedTriple.third,
@@ -228,7 +265,7 @@ class HomeViewModel(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = HomeUiState()
+        initialValue = HomeUiState(currentTimeMillis = clockMillisProvider())
     )
 
     fun onSearchQueryChange(query: String) {
@@ -771,6 +808,7 @@ class HomeViewModel(
     }
 
     companion object {
+        internal const val NEXT_BATCH_WINDOW_MS = 60_000L
         internal const val RELATED_QUEUE_DELAY_MS = 2_500L
         internal const val MIN_REMAINING_TOKENS_THRESHOLD = 2_500
         private const val DEFAULT_COOLDOWN_SECONDS = 15
@@ -778,6 +816,37 @@ class HomeViewModel(
         private const val MAX_COOLDOWN_SECONDS = 35
         private const val MAX_RATE_LIMIT_AGE_SECONDS = 60
         private val VIETNAMESE_SECONDS_REGEX = Regex("(\\d+)\\s*giây")
+
+        /**
+         * Reactively computes due words, due count, earliest upcoming review timestamp,
+         * and the count of words due within [NEXT_BATCH_WINDOW_MS] (60s) of that next review.
+         */
+        internal fun computeDueSchedule(
+            allWords: List<WordWithDetails>,
+            nowMillis: Long
+        ): DueScheduleSnapshot {
+            val dueWords = allWords.filter { it.srsProgress.nextReviewAt <= nowMillis }
+            val nextReviewAt = allWords
+                .asSequence()
+                .map { it.srsProgress.nextReviewAt }
+                .filter { it > nowMillis }
+                .minOrNull()
+            val nextBatchCount = if (nextReviewAt != null) {
+                val windowEnd = nextReviewAt + NEXT_BATCH_WINDOW_MS
+                allWords.count { word ->
+                    val reviewAt = word.srsProgress.nextReviewAt
+                    reviewAt in nextReviewAt..windowEnd
+                }
+            } else {
+                0
+            }
+            return DueScheduleSnapshot(
+                dueWords = dueWords,
+                dueCount = dueWords.size,
+                nextReviewAt = nextReviewAt,
+                nextBatchCount = nextBatchCount
+            )
+        }
 
         internal fun formatBatchEnrichmentSummary(
             succeeded: Int,

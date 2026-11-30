@@ -35,9 +35,10 @@ object ReviewNotificationHelper {
     private const val LEGACY_REVIEW_CHANNEL_V1 = "italian_srs_review"
     private const val LEGACY_REVIEW_CHANNEL_V2 = "italian_srs_review_keng_v2"
     const val CHANNEL_ID = "italian_srs_review_keng_v3"
+    const val SILENT_REVIEW_UPDATE_CHANNEL_ID = "italian_srs_review_silent_update_v1"
     const val REVIEW_NOTIFICATION_ID = 1001
 
-    // Channel A: Persistent Pinned Live Countdown / Due State (Low importance, silent, ongoing)
+    // Channel A: Persistent Pinned Live Countdown / Snooze State (Low importance, silent, ongoing)
     const val LIVE_COUNTDOWN_CHANNEL_ID = "italian_srs_live_countdown"
     const val LIVE_COUNTDOWN_NOTIFICATION_ID = 1002
 
@@ -45,6 +46,7 @@ object ReviewNotificationHelper {
 
     private const val ACTION_REQUEST_CODE_GOOD = 101
     private const val ACTION_REQUEST_CODE_AGAIN = 102
+    private const val ACTION_REQUEST_CODE_SNOOZE = 108
     private const val PINNED_ACTION_REQUEST_CODE_GOOD = 105
     private const val PINNED_ACTION_REQUEST_CODE_AGAIN = 106
     private const val CONTENT_REQUEST_CODE_ALERT = 100
@@ -54,6 +56,9 @@ object ReviewNotificationHelper {
 
     private const val DAY_MILLIS = 24L * 60L * 60L * 1000L
     private const val MIN_CHRONOMETER_REMAINING_MS = 1_000L
+
+    @Volatile
+    private var lastPostedAlertSignature: Pair<String, String>? = null
 
     fun getKengSoundUri(context: Context): Uri {
         return Uri.parse("android.resource://${context.packageName}/${R.raw.review_keng}")
@@ -96,9 +101,34 @@ object ReviewNotificationHelper {
                 setSound(soundUri, audioAttributes)
             }
 
+            // Silent update channel for updating an already-active due alert count without re-chiming
+            val silentReviewUpdateChannel = NotificationChannel(
+                SILENT_REVIEW_UPDATE_CHANNEL_ID,
+                "Cập nhật số từ đến hạn (Im lặng)",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Cập nhật số lượng từ cần ôn trên thông báo đang hiển thị mà không phát lại chuông"
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(true)
+            }
+
             manager.createNotificationChannel(liveCountdownChannel)
             manager.createNotificationChannel(reviewAlertChannel)
+            manager.createNotificationChannel(silentReviewUpdateChannel)
         }
+    }
+
+    /**
+     * Checks whether the due review alert notification (ID [REVIEW_NOTIFICATION_ID]) is currently
+     * visible in the system notification shade.
+     */
+    fun isDueAlertNotificationActive(context: Context): Boolean {
+        val manager = context.applicationContext.getSystemService(NotificationManager::class.java)
+            ?: return false
+        return runCatching {
+            manager.activeNotifications.any { it.id == REVIEW_NOTIFICATION_ID }
+        }.getOrDefault(false)
     }
 
     // Backwards-compatible alias
@@ -141,6 +171,12 @@ object ReviewNotificationHelper {
             return false
         }
 
+        // Strict Case A: never display a countdown notification while unfinished due words exist.
+        if (dueCount > 0) {
+            cancelLiveCountdownNotification(appContext)
+            return false
+        }
+
         val dismissPendingIntent = createDismissPendingIntent(appContext)
 
         val builder = NotificationCompat.Builder(appContext, LIVE_COUNTDOWN_CHANNEL_ID)
@@ -157,51 +193,13 @@ object ReviewNotificationHelper {
         val remainingMillis = earliestNextReviewAt?.let { it - nowMillis }
 
         when {
-            // Case 1: Static Due / Golden Time state — stays pinned until all due words are reviewed
-            dueCount > 0 || (remainingMillis != null && remainingMillis <= MIN_CHRONOMETER_REMAINING_MS) -> {
-                val effectiveDueCount = if (dueCount > 0) dueCount else upcomingBatchCount.coerceAtLeast(1)
-                val studyPendingIntent = createOpenAppPendingIntent(
-                    context = appContext,
-                    requestCode = CONTENT_REQUEST_CODE_LIVE_STUDY,
-                    openStudyDirectly = true
-                )
-                val contentText = if (priorityDueWord != null) {
-                    val displayWord = formatItalianDisplayWord(priorityDueWord.word)
-                    "Có $effectiveDueCount từ tiếng Ý cần ôn ngay • $displayWord (${priorityDueWord.word.meaningVi})"
-                } else {
-                    "Có $effectiveDueCount từ tiếng Ý cần ôn ngay"
-                }
-
-                builder
-                    .setContentTitle("🔥 Đã đến Thời điểm vàng!")
-                    .setContentText(contentText)
-                    .setShowWhen(false)
-                    .setUsesChronometer(false)
-                    .setContentIntent(studyPendingIntent)
-
-                if (priorityDueWord != null) {
-                    val wordId = priorityDueWord.word.id
-                    val rememberedIntent = createReviewActionPendingIntent(
-                        context = appContext,
-                        requestCode = PINNED_ACTION_REQUEST_CODE_GOOD,
-                        wordId = wordId,
-                        rating = ReviewRating.GOOD,
-                        notificationIdToCancel = REVIEW_NOTIFICATION_ID
-                    )
-                    val againIntent = createReviewActionPendingIntent(
-                        context = appContext,
-                        requestCode = PINNED_ACTION_REQUEST_CODE_AGAIN,
-                        wordId = wordId,
-                        rating = ReviewRating.AGAIN,
-                        notificationIdToCancel = REVIEW_NOTIFICATION_ID
-                    )
-                    builder
-                        .addAction(0, "Đã nhớ", rememberedIntent)
-                        .addAction(0, "Ôn lại", againIntent)
-                }
+            // Imminent transition (<= 1s left): cancel countdown cleanly rather than showing negative time
+            remainingMillis != null && remainingMillis <= MIN_CHRONOMETER_REMAINING_MS -> {
+                cancelLiveCountdownNotification(appContext)
+                return false
             }
 
-            // Case 4: No words in DB (or no upcoming schedule)
+            // Empty DB (or no upcoming schedule)
             totalWordCount <= 0 || earliestNextReviewAt == null || remainingMillis == null -> {
                 val homePendingIntent = createOpenAppPendingIntent(
                     context = appContext,
@@ -391,12 +389,65 @@ object ReviewNotificationHelper {
         return true
     }
 
+    /**
+     * Channel A — Silent snooze countdown shown while `now < snoozeUntil` after the user taps
+     * "Nhắc sau 30p" on a due notification.
+     */
+    @SuppressLint("MissingPermission")
+    fun showSnoozeCountdownNotification(
+        context: Context,
+        snoozeUntilMillis: Long,
+        dueCount: Int
+    ): Boolean {
+        val appContext = context.applicationContext
+        createNotificationChannels(appContext)
+        if (!hasPostNotificationPermission(appContext)) {
+            return false
+        }
+
+        val dismissPendingIntent = createDismissPendingIntent(appContext)
+        val studyPendingIntent = createOpenAppPendingIntent(
+            context = appContext,
+            requestCode = CONTENT_REQUEST_CODE_LIVE_STUDY,
+            openStudyDirectly = true
+        )
+        val formattedHourMinute = formatTimeHHmm(snoozeUntilMillis)
+        val safeDueCount = dueCount.coerceAtLeast(1)
+
+        val notification = NotificationCompat.Builder(appContext, LIVE_COUNTDOWN_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_italiano)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setAutoCancel(false)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDeleteIntent(dismissPendingIntent)
+            .setContentTitle("⏳ Đã tạm hoãn ôn tập")
+            .setContentText("Nhắc lại lúc $formattedHourMinute • $safeDueCount từ đang chờ")
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(true)
+            .setWhen(snoozeUntilMillis)
+            .setContentIntent(studyPendingIntent)
+            .build()
+            .apply {
+                flags = flags or Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR
+            }
+
+        NotificationManagerCompat.from(appContext)
+            .notify(LIVE_COUNTDOWN_NOTIFICATION_ID, notification)
+        return true
+    }
+
     fun cancelLiveCountdownNotification(context: Context) {
         NotificationManagerCompat.from(context.applicationContext)
             .cancel(LIVE_COUNTDOWN_NOTIFICATION_ID)
     }
 
     fun cancelReviewNotification(context: Context) {
+        lastPostedAlertSignature = null
         NotificationManagerCompat.from(context.applicationContext)
             .cancel(REVIEW_NOTIFICATION_ID)
     }
@@ -411,11 +462,10 @@ object ReviewNotificationHelper {
         val isStrugglingWord = !isDemo && SrsScheduler.isStruggling(progress)
         val safeDueCount = dueCount.coerceAtLeast(1)
 
-        val title = when {
-            isDemo -> "🔥 Thời điểm vàng (Thử nghiệm) — $displayWord"
-            isStrugglingWord ->
-                "⚠️ Hay quên (Quên ${progress.forgetCount} • Nhớ ${progress.rememberCount}) — $displayWord"
-            else -> "🔥 Thời điểm vàng ($safeDueCount từ) — $displayWord"
+        val title = if (isDemo) {
+            "🔥 Có $safeDueCount từ đến Thời điểm vàng! (Thử nghiệm)"
+        } else {
+            "🔥 Có $safeDueCount từ đến Thời điểm vàng!"
         }
 
         val examples = runCatching {
@@ -424,9 +474,14 @@ object ReviewNotificationHelper {
         }.getOrDefault(emptyList())
 
         val bodyText = buildString {
+            if (isStrugglingWord) {
+                append("⚠️ ")
+            }
+            append(displayWord)
+            append(" — ")
             append(details.word.meaningVi)
-            if (isStrugglingWord && safeDueCount > 1) {
-                append(" ($safeDueCount từ đang đến hạn)")
+            if (isStrugglingWord) {
+                append(" (Quên ${progress.forgetCount} • Nhớ ${progress.rememberCount})")
             }
             val firstExample = examples.firstOrNull()?.italian
             if (!firstExample.isNullOrBlank()) {
@@ -434,7 +489,7 @@ object ReviewNotificationHelper {
                 append(firstExample)
                 append("\"")
             } else {
-                append("\nChọn \"Đã nhớ\" hoặc \"Ôn lại\" ngay bên dưới.")
+                append("\nChọn \"Đã nhớ\", \"Ôn lại\" hoặc \"Nhắc sau 30p\".")
             }
         }
         return title to bodyText
@@ -442,7 +497,8 @@ object ReviewNotificationHelper {
 
     /**
      * Fast-path Channel B alert (zero Room DB calls): posts immediately on the first lines of
-     * ReminderAlarmReceiver.onReceive() using pre-packaged Intent extras.
+     * ReminderAlarmReceiver.onReceive() using pre-packaged Intent extras, or updates an existing
+     * alert silently when [silentUpdate] is `true`.
      */
     @SuppressLint("MissingPermission")
     fun showPrepackagedDueAlert(
@@ -450,13 +506,28 @@ object ReviewNotificationHelper {
         title: String,
         body: String,
         wordId: Long,
-        kengSoundEnabled: Boolean
+        kengSoundEnabled: Boolean,
+        silentUpdate: Boolean = false,
+        bypassForegroundSuppression: Boolean = false,
+        nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
+        if (!bypassForegroundSuppression && StudySessionState.isReviewingInForeground) {
+            return false
+        }
+
         val appContext = context.applicationContext
         createNotificationChannels(appContext)
 
         if (!hasPostNotificationPermission(appContext)) {
             return false
+        }
+
+        val signature = title to body
+        if (silentUpdate &&
+            lastPostedAlertSignature == signature &&
+            isDueAlertNotificationActive(appContext)
+        ) {
+            return true
         }
 
         val contentPendingIntent = createOpenAppPendingIntent(
@@ -478,9 +549,14 @@ object ReviewNotificationHelper {
             rating = ReviewRating.AGAIN,
             notificationIdToCancel = REVIEW_NOTIFICATION_ID
         )
+        val snoozePendingIntent = createSnoozeActionPendingIntent(
+            context = appContext,
+            notificationIdToCancel = REVIEW_NOTIFICATION_ID
+        )
 
+        val channelId = if (silentUpdate) SILENT_REVIEW_UPDATE_CHANNEL_ID else CHANNEL_ID
         val summaryLine = body.lineSequence().firstOrNull()?.trim().orEmpty()
-        val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(appContext, channelId)
             .setSmallIcon(R.drawable.ic_stat_italiano)
             .setContentTitle(title)
             .setContentText(summaryLine)
@@ -489,14 +565,22 @@ object ReviewNotificationHelper {
                     .setBigContentTitle(title)
                     .bigText(body)
             )
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setOnlyAlertOnce(true)
+            .setPriority(
+                if (silentUpdate) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH
+            )
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
             .addAction(0, "Đã nhớ", rememberedPendingIntent)
             .addAction(0, "Ôn lại", againPendingIntent)
+            .addAction(0, "Nhắc sau 30p", snoozePendingIntent)
 
-        if (kengSoundEnabled) {
+        if (silentUpdate) {
+            builder
+                .setSilent(true)
+                .setDefaults(0)
+        } else if (kengSoundEnabled) {
             // Explicitly avoid DEFAULT_SOUND / DEFAULT_ALL so the custom channel "keng" sound plays
             builder
                 .setSilent(false)
@@ -507,20 +591,29 @@ object ReviewNotificationHelper {
         }
 
         NotificationManagerCompat.from(appContext).notify(REVIEW_NOTIFICATION_ID, builder.build())
-        ReminderPreferences(appContext).markNotifiedNow(System.currentTimeMillis())
+        lastPostedAlertSignature = signature
+        if (!silentUpdate) {
+            ReminderPreferences(appContext).setLastAlertTimestamp(nowMillis)
+        }
         return true
     }
 
     /**
      * Channel B — High-priority actionable Golden Time alert on italian_srs_review_keng_v3
-     * with custom "keng" chime and "Đã nhớ" / "Ôn lại" quick actions.
+     * with custom "keng" chime and "Đã nhớ" / "Ôn lại" / "Nhắc sau 30p" quick actions.
      */
     @SuppressLint("MissingPermission")
     suspend fun showDueWordNotification(
         context: Context,
         forceDemoIfEmpty: Boolean = false,
+        silentUpdate: Boolean = false,
+        bypassForegroundSuppression: Boolean = forceDemoIfEmpty,
         nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
+        if (!bypassForegroundSuppression && StudySessionState.isReviewingInForeground) {
+            return false
+        }
+
         val appContext = context.applicationContext
         createNotificationChannels(appContext)
 
@@ -552,7 +645,10 @@ object ReviewNotificationHelper {
             title = title,
             body = bodyText,
             wordId = wordIdForAction,
-            kengSoundEnabled = kengSoundEnabled
+            kengSoundEnabled = kengSoundEnabled,
+            silentUpdate = silentUpdate,
+            bypassForegroundSuppression = bypassForegroundSuppression,
+            nowMillis = nowMillis
         )
     }
 
@@ -603,6 +699,26 @@ object ReviewNotificationHelper {
         return PendingIntent.getBroadcast(
             context,
             requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun createSnoozeActionPendingIntent(
+        context: Context,
+        notificationIdToCancel: Int
+    ): PendingIntent {
+        val intent = Intent(context, ReviewActionReceiver::class.java).apply {
+            action = ReviewActionReceiver.ACTION_SNOOZE_REVIEW
+            putExtra(ReviewActionReceiver.EXTRA_NOTIFICATION_ID, notificationIdToCancel)
+            putExtra(
+                ReviewActionReceiver.EXTRA_SNOOZE_DURATION_MILLIS,
+                SrsNotificationCoordinator.SNOOZE_DURATION_MILLIS
+            )
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            ACTION_REQUEST_CODE_SNOOZE,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

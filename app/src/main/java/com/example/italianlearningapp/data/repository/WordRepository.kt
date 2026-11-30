@@ -30,7 +30,8 @@ class WordRepository(
     private val wordDao: WordDao,
     private val geminiService: GeminiService = GeminiService(),
     private val json: Json = GeminiService.defaultJson(),
-    private val onWordsChanged: (() -> Unit)? = null
+    private val onWordsChanged: (() -> Unit)? = null,
+    private val onReviewCompleted: (() -> Unit)? = null
 ) {
 
     fun getDueWords(now: Long = System.currentTimeMillis()): Flow<List<WordWithDetails>> =
@@ -258,6 +259,7 @@ class WordRepository(
     ): SrsProgressEntity {
         val updated = SrsScheduler.schedule(progress = progress, rating = rating, now = now)
         wordDao.updateSrsProgress(updated)
+        onReviewCompleted?.invoke()
         onWordsChanged?.invoke()
         return updated
     }

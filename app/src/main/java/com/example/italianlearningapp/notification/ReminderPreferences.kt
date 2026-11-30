@@ -82,10 +82,30 @@ class ReminderPreferences(context: Context) {
         _settings.value = readSettings()
     }
 
-    fun getLastNotifiedAt(): Long = prefs.getLong(KEY_LAST_NOTIFIED_AT, 0L)
+    fun getLastAlertTimestamp(): Long = prefs.getLong(KEY_LAST_NOTIFIED_AT, 0L)
+
+    fun setLastAlertTimestamp(timestampMillis: Long) {
+        prefs.edit { putLong(KEY_LAST_NOTIFIED_AT, timestampMillis) }
+    }
+
+    fun clearLastAlertTimestamp() {
+        setLastAlertTimestamp(0L)
+    }
+
+    fun getLastNotifiedAt(): Long = getLastAlertTimestamp()
 
     fun markNotifiedNow(now: Long = System.currentTimeMillis()) {
-        prefs.edit { putLong(KEY_LAST_NOTIFIED_AT, now) }
+        setLastAlertTimestamp(now)
+    }
+
+    fun getSnoozeUntilMillis(): Long = prefs.getLong(KEY_SNOOZE_UNTIL_MILLIS, 0L)
+
+    fun setSnoozeUntilMillis(timestampMillis: Long) {
+        prefs.edit { putLong(KEY_SNOOZE_UNTIL_MILLIS, timestampMillis) }
+    }
+
+    fun clearSnoozeUntil() {
+        setSnoozeUntilMillis(0L)
     }
 
     fun getExpectedAlarmTargetMillis(): Long =
@@ -159,6 +179,7 @@ class ReminderPreferences(context: Context) {
         private const val KEY_QUIET_END_HOUR = "quiet_end_hour"
         private const val KEY_QUIET_END_MINUTE = "quiet_end_minute"
         private const val KEY_LAST_NOTIFIED_AT = "last_notified_at"
+        private const val KEY_SNOOZE_UNTIL_MILLIS = "snooze_until_millis"
         private const val KEY_EXPECTED_ALARM_TARGET_MILLIS = "expected_alarm_target_millis"
         private const val KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS = "expected_countdown_target_millis"
         private const val KEY_HAS_COMPLETED_PERMISSION_ONBOARDING =

@@ -1,8 +1,13 @@
 package com.example.italianlearningapp.ui.dashboard
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -33,18 +38,14 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.italianlearningapp.domain.MemoryLevel
+import com.example.italianlearningapp.notification.ReviewNotificationHelper
 import com.example.italianlearningapp.ui.components.ChunkyButton
 import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
@@ -66,7 +68,7 @@ import com.example.italianlearningapp.ui.theme.ItalyWhite
 import com.example.italianlearningapp.ui.theme.OnActionGreen
 import com.example.italianlearningapp.ui.theme.OnSunnyYellow
 import com.example.italianlearningapp.ui.viewmodel.HomeUiState
-import kotlinx.coroutines.delay
+import java.util.Locale
 import kotlin.math.max
 
 @Composable
@@ -79,17 +81,6 @@ fun DashboardScreen(
     onSeedSampleWords: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-
-    LaunchedEffect(uiState.dueCount, uiState.earliestUpcomingReviewAt) {
-        if (uiState.dueCount == 0 && uiState.earliestUpcomingReviewAt != null) {
-            while (true) {
-                nowMillis = System.currentTimeMillis()
-                delay(30_000L)
-            }
-        }
-    }
-
     DashboardScreenContent(
         totalCount = uiState.totalCount,
         dueCount = uiState.dueCount,
@@ -97,7 +88,8 @@ fun DashboardScreen(
         streakDays = streakDays,
         levelCounts = uiState.levelCounts,
         earliestUpcomingReviewAt = uiState.earliestUpcomingReviewAt,
-        nowMillis = nowMillis,
+        nextBatchCount = uiState.nextBatchCount,
+        nowMillis = uiState.currentTimeMillis,
         onStartStudy = onStartStudy,
         onSelectMemoryLevel = onSelectMemoryLevel,
         onGoToNotebook = onGoToNotebook,
@@ -114,6 +106,7 @@ fun DashboardScreenContent(
     streakDays: Int,
     levelCounts: Map<MemoryLevel, Int>,
     earliestUpcomingReviewAt: Long?,
+    nextBatchCount: Int,
     nowMillis: Long,
     onStartStudy: () -> Unit,
     onSelectMemoryLevel: (MemoryLevel) -> Unit,
@@ -151,6 +144,7 @@ fun DashboardScreenContent(
             totalCount = totalCount,
             dueCount = dueCount,
             earliestUpcomingReviewAt = earliestUpcomingReviewAt,
+            nextBatchCount = nextBatchCount,
             nowMillis = nowMillis,
             onStartStudy = onStartStudy,
             onGoToNotebook = onGoToNotebook,
@@ -447,276 +441,318 @@ private fun MemoryLevelsBarChartCard(
     }
 }
 
+private enum class GoldenTimeCardState {
+    DUE_READY,
+    COMPLETED_COUNTDOWN,
+    EMPTY_DECK
+}
+
 @Composable
 private fun GoldenTimeCalloutCard(
     totalCount: Int,
     dueCount: Int,
     earliestUpcomingReviewAt: Long?,
+    nextBatchCount: Int,
     nowMillis: Long,
     onStartStudy: () -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit
 ) {
     val colors = AppTheme.colors
+    val cardState = when {
+        dueCount > 0 -> GoldenTimeCardState.DUE_READY
+        totalCount > 0 && earliestUpcomingReviewAt != null -> GoldenTimeCardState.COMPLETED_COUNTDOWN
+        else -> GoldenTimeCardState.EMPTY_DECK
+    }
 
-    if (dueCount > 0) {
-        // Golden Time Ready!
-        Surface(
-            color = colors.goldenBannerBg,
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.5.dp, colors.goldenBannerBorder),
-            shadowElevation = 4.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+    AnimatedContent(
+        targetState = cardState,
+        transitionSpec = {
+            (fadeIn(animationSpec = tween(320)) + scaleIn(initialScale = 0.96f, animationSpec = tween(320)))
+                .togetherWith(fadeOut(animationSpec = tween(220)))
+        },
+        label = "golden_time_card_transition"
+    ) { state ->
+        when (state) {
+            GoldenTimeCardState.DUE_READY -> {
+                // Golden Time Ready!
                 Surface(
-                    color = colors.sunnyYellow,
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = OnSunnyYellow,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = "THỜI ĐIỂM VÀNG",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = OnSunnyYellow
-                        )
-                    }
-                }
-
-                Text(
-                    text = "Đã đến Thời điểm vàng!",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = colors.textPrimary
-                )
-
-                Text(
-                    text = "Bạn có $dueCount từ đang chuẩn bị quên. Ôn ngay bây giờ giúp ghi nhớ dài lâu gấp nhiều lần!",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary
-                )
-
-                Spacer(modifier = Modifier.height(2.dp))
-
-                ChunkyButton(
-                    onClick = onStartStudy,
-                    containerColor = colors.primaryGreen,
-                    depthColor = colors.primaryGreenDepth,
-                    contentColor = OnActionGreen,
-                    minHeight = 56.dp,
-                    cornerRadius = 18.dp,
+                    color = colors.goldenBannerBg,
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.5.dp, colors.goldenBannerBorder),
+                    shadowElevation = 4.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Ôn tập ngay ($dueCount từ)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
-        }
-    } else if (totalCount > 0) {
-        // Cheerful Completed State with live countdown
-        val countdownLabel = remember(earliestUpcomingReviewAt, nowMillis) {
-            formatCountdownVietnamese(earliestUpcomingReviewAt, nowMillis)
-        }
-
-        Surface(
-            color = colors.mintBannerBg,
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.5.dp, colors.mintBannerBorder),
-            shadowElevation = 3.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(58.dp)
-                        .clip(CircleShape)
-                        .background(colors.primaryGreen.copy(alpha = 0.18f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = colors.primaryGreen,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-
-                Text(
-                    text = "Bạn đã hoàn thành đợt ôn!",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = colors.textPrimary,
-                    textAlign = TextAlign.Center
-                )
-
-                Surface(
-                    color = colors.cardSurface,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, colors.cardBorder)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            tint = colors.skyBlue,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Surface(
+                            color = colors.sunnyYellow,
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = OnSunnyYellow,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "THỜI ĐIỂM VÀNG",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = OnSunnyYellow
+                                )
+                            }
+                        }
+
                         Text(
-                            text = countdownLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
+                            text = "Đã đến Thời điểm vàng!",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.ExtraBold,
                             color = colors.textPrimary
                         )
+
+                        Text(
+                            text = "Bạn có $dueCount từ đang chuẩn bị quên. Ôn ngay bây giờ giúp ghi nhớ dài lâu gấp nhiều lần!",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary
+                        )
+
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        ChunkyButton(
+                            onClick = onStartStudy,
+                            containerColor = colors.primaryGreen,
+                            depthColor = colors.primaryGreenDepth,
+                            contentColor = OnActionGreen,
+                            minHeight = 56.dp,
+                            cornerRadius = 18.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Ôn tập ngay! ($dueCount từ)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
+            }
 
-                Spacer(modifier = Modifier.height(4.dp))
+            GoldenTimeCardState.COMPLETED_COUNTDOWN -> {
+                val targetReviewAt = earliestUpcomingReviewAt ?: nowMillis
+                val remainingMillis = (targetReviewAt - nowMillis).coerceAtLeast(0L)
+                val formattedCountdown = formatLiveCountdownDuration(remainingMillis)
+                val formattedTimeHHmm = ReviewNotificationHelper.formatTimeHHmm(targetReviewAt)
 
-                ChunkyButton(
-                    onClick = onGoToNotebook,
-                    containerColor = colors.sunnyYellow,
-                    depthColor = colors.sunnyYellowDepth,
-                    contentColor = OnSunnyYellow,
-                    minHeight = 50.dp,
-                    cornerRadius = 16.dp,
+                Surface(
+                    color = colors.mintBannerBg,
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.5.dp, colors.mintBannerBorder),
+                    shadowElevation = 3.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Thêm từ mới vào Sổ từ",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(CircleShape)
+                                .background(colors.primaryGreen.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = colors.primaryGreen,
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+
+                        Text(
+                            text = "Bạn đã hoàn thành đợt ôn!",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Surface(
+                            color = colors.cardSurface,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, colors.cardBorder)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = null,
+                                        tint = colors.skyBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Đợt ôn sau: $formattedCountdown",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                                if (nextBatchCount > 0) {
+                                    Text(
+                                        text = "$nextBatchCount từ lúc $formattedTimeHHmm",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        ChunkyButton(
+                            onClick = onGoToNotebook,
+                            containerColor = colors.sunnyYellow,
+                            depthColor = colors.sunnyYellowDepth,
+                            contentColor = OnSunnyYellow,
+                            minHeight = 50.dp,
+                            cornerRadius = 16.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Thêm từ mới vào Sổ từ",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
-        }
-    } else {
-        // Empty vocabulary welcome card
-        Surface(
-            color = colors.cardSurface,
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.5.dp, colors.cardBorder),
-            shadowElevation = 3.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Bắt đầu hành trình tiếng Ý!",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = colors.textPrimary,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = "Sổ từ đang trống. Thêm từ mới bằng AI trong Sổ từ hoặc nạp nhanh 3 từ mẫu B1–B2 để trải nghiệm ngay.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary,
-                    textAlign = TextAlign.Center
-                )
 
-                ChunkyButton(
-                    onClick = onGoToNotebook,
-                    containerColor = colors.sunnyYellow,
-                    depthColor = colors.sunnyYellowDepth,
-                    contentColor = OnSunnyYellow,
-                    minHeight = 52.dp,
+            GoldenTimeCardState.EMPTY_DECK -> {
+                // Empty vocabulary welcome card
+                Surface(
+                    color = colors.cardSurface,
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.5.dp, colors.cardBorder),
+                    shadowElevation = 3.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Mở Sổ từ để thêm từ mới",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Bắt đầu hành trình tiếng Ý!",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Hãy thêm từ mới để bắt đầu! Bạn có thể tạo từ bằng AI trong Sổ từ hoặc nạp nhanh 3 từ mẫu B1–B2.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
 
-                OutlinedButton(
-                    onClick = onSeedSampleWords,
-                    border = BorderStroke(1.5.dp, colors.skyBlue.copy(alpha = 0.6f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.skyBlue),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        text = "Thêm 3 từ mẫu B1–B2",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
+                        ChunkyButton(
+                            onClick = onGoToNotebook,
+                            containerColor = colors.sunnyYellow,
+                            depthColor = colors.sunnyYellowDepth,
+                            contentColor = OnSunnyYellow,
+                            minHeight = 52.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Mở Sổ từ để thêm từ mới",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onSeedSampleWords,
+                            border = BorderStroke(1.5.dp, colors.skyBlue.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.skyBlue),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "Thêm 3 từ mẫu B1–B2",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-internal fun formatCountdownVietnamese(
-    nextReviewAt: Long?,
-    nowMillis: Long
-): String {
-    if (nextReviewAt == null) return "Chưa có lịch ôn tập tiếp theo"
-    val diffMs = nextReviewAt - nowMillis
-    if (diffMs <= 60_000L) return "Đợt ôn tiếp theo sắp bắt đầu!"
-
-    val totalMinutes = diffMs / 60_000L
-    val days = totalMinutes / (24L * 60L)
-    val hours = (totalMinutes % (24L * 60L)) / 60L
-    val minutes = totalMinutes % 60L
+/**
+ * Formats a remaining duration in milliseconds for the live ticking countdown pill:
+ * - `>= 24h`: `"${days} ngày %02d:%02d:%02d"`
+ * - `>= 1h`:  `"%02d:%02d:%02d"` (e.g., `"01:12:45"`)
+ * - `< 1h`:   `"%02d:%02d"` (e.g., `"04:59"`)
+ */
+internal fun formatLiveCountdownDuration(remainingMillis: Long): String {
+    val safeMillis = remainingMillis.coerceAtLeast(0L)
+    val totalSeconds = if (safeMillis == 0L) 0L else (safeMillis + 999L) / 1_000L
+    val days = totalSeconds / (24L * 3_600L)
+    val hours = (totalSeconds % (24L * 3_600L)) / 3_600L
+    val minutes = (totalSeconds % 3_600L) / 60L
+    val seconds = totalSeconds % 60L
 
     return when {
-        days > 0L && hours > 0L -> "Đợt ôn tiếp theo sau ${days} ngày ${hours}g"
-        days > 0L -> "Đợt ôn tiếp theo sau ${days} ngày"
-        hours > 0L && minutes > 0L -> "Đợt ôn tiếp theo sau ${hours}g ${minutes}p"
-        hours > 0L -> "Đợt ôn tiếp theo sau ${hours} giờ"
-        else -> "Đợt ôn tiếp theo sau ${minutes}p"
+        days > 0L -> String.format(Locale.US, "%d ngày %02d:%02d:%02d", days, hours, minutes, seconds)
+        hours > 0L -> String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
+        else -> String.format(Locale.US, "%02d:%02d", minutes, seconds)
     }
 }
 
@@ -737,6 +773,7 @@ private fun DashboardGoldenTimePreview() {
                 MemoryLevel.LEVEL_5 to 9
             ),
             earliestUpcomingReviewAt = null,
+            nextBatchCount = 0,
             nowMillis = 0L,
             onStartStudy = {},
             onSelectMemoryLevel = {},
@@ -763,6 +800,7 @@ private fun DashboardCompletedPreview() {
                 MemoryLevel.LEVEL_5 to 11
             ),
             earliestUpcomingReviewAt = 1000L + (2L * 60L + 15L) * 60_000L,
+            nextBatchCount = 3,
             nowMillis = 1000L,
             onStartStudy = {},
             onSelectMemoryLevel = {},
