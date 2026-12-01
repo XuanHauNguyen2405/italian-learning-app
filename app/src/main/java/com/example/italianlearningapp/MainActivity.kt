@@ -123,18 +123,20 @@ class MainActivity : ComponentActivity() {
                 reminderPreferences.clearSnoozeUntil()
             }
         )
-        if (!reminderPreferences.hasCleanedDuplicateArticles()) {
+        if (reminderPreferences.needsArticleCleanup()) {
             lifecycleScope.launch(Dispatchers.IO) {
                 runCatching {
                     repository.cleanupDuplicateArticles()
-                    reminderPreferences.setHasCleanedDuplicateArticles(true)
+                    reminderPreferences.markArticleCleanupCompleted()
                 }
             }
         }
         val viewModelFactory = AppViewModelFactory(
             repository = repository,
             streakPreferences = streakPreferences,
-            autoAddLemmaProvider = { aiConfigPreferences.isAutoAddLemmaEnabled() }
+            autoAddLemmaProvider = { aiConfigPreferences.isAutoAddLemmaEnabled() },
+            studyModeProvider = { reminderPreferences.getStudyMode() },
+            onStudyModeChanged = { mode -> reminderPreferences.setStudyMode(mode) }
         )
 
         setContent {
@@ -225,12 +227,14 @@ private fun ItalianLearningAppRoot(
 
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
     var isStudying by rememberSaveable { mutableStateOf(false) }
+    var isPracticeOnlySession by rememberSaveable { mutableStateOf(false) }
     var returnToStudyFromSettings by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(shouldOpenStudy) {
         if (shouldOpenStudy) {
             showPermissionOnboarding = false
             returnToStudyFromSettings = false
+            isPracticeOnlySession = false
             isStudying = true
             onConsumeOpenStudyRequest()
         }
@@ -314,6 +318,7 @@ private fun ItalianLearningAppRoot(
             isStudying -> {
                 ttsManager.stop()
                 isStudying = false
+                isPracticeOnlySession = false
                 streakPreferences.refresh()
             }
 
@@ -331,6 +336,7 @@ private fun ItalianLearningAppRoot(
     if (isStudying) {
         StudyScreen(
             viewModel = studyViewModel,
+            isPracticeOnly = isPracticeOnlySession,
             existingWordsByNormalizedKey = homeUiState.wordsByNormalizedKey,
             queuedRelatedNormalizedKeys = homeUiState.queuedRelatedNormalizedKeys,
             onEnqueueRelatedWord = { suggestion ->
@@ -348,6 +354,7 @@ private fun ItalianLearningAppRoot(
             onNavigateBack = {
                 ttsManager.stop()
                 isStudying = false
+                isPracticeOnlySession = false
                 streakPreferences.refresh()
             },
             onOpenAiSettings = {
@@ -397,6 +404,12 @@ private fun ItalianLearningAppRoot(
                             streakDays = streakState.currentStreak,
                             onStartStudy = {
                                 returnToStudyFromSettings = false
+                                isPracticeOnlySession = false
+                                isStudying = true
+                            },
+                            onStartQuickPractice = {
+                                returnToStudyFromSettings = false
+                                isPracticeOnlySession = true
                                 isStudying = true
                             },
                             onSelectMemoryLevel = { level ->

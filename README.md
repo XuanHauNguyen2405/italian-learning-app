@@ -1,8 +1,16 @@
-# Italiano SRS (v1.1.2)
+# Italiano SRS (v1.2.0)
 
 An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **Room** (non-destructive migrations up to v7), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
 
-## What's New in v1.1.2
+## What's New in v1.2.0
+- **Active Recall Exercises (`Hỗn hợp` / `Chỉ lật thẻ` / `Chỉ gõ từ`):** 100% offline interactive practice powered by your existing Room vocabulary ([`ExerciseEngine.kt`](app/src/main/java/com/example/italianlearningapp/domain/practice/ExerciseEngine.kt), [`ExerciseComponents.kt`](app/src/main/java/com/example/italianlearningapp/ui/study/ExerciseComponents.kt), [`StudyScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/study/StudyScreen.kt)):
+  - **Adaptive Mode Switcher:** Switch anytime between `Hỗn hợp` (level-aware mix), `Chỉ lật thẻ`, and `Chỉ gõ từ` in `Ôn tập` or `Cài đặt` without resetting your queue.
+  - **Cloze Typing, Article & Gender Reflex, Multiple Choice:** Fill-in-the-blank from example sentences (with automatic `DirectTyping` fallback), `il/lo/la/l'` article reflex, masculine/feminine/plural reflex, and same-POS multiple choice.
+  - **Forgiving Accent Grading & Mini Italian Accent Bar:** Accepts missing accents with a gentle correction warning (`perche` → `perché`) and adds a 1-tap `à è é ì ò ù '` keyboard bar above the input field.
+- **"🎯 Luyện nhanh 5 câu" Quick Practice Mode:** Practice 5 cards straight from the Home dashboard ([`DashboardScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/dashboard/DashboardScreen.kt)) after finishing your due reviews—zero impact on SRS intervals or streaks.
+- **Deterministic Italian Article Phonology Fix & Auto-Cleanup:** Enforces elidable vowel (`l'impasto`, `l'amica`), `lo`-cluster (`lo studente`, `uno zaino`), and `gli` (`gli impasti`, `gli studenti`) rules in [`ItalianWordFormatter.kt`](app/src/main/java/com/example/italianlearningapp/util/ItalianWordFormatter.kt), tightens AI prompt rules ([`GeminiService.kt`](app/src/main/java/com/example/italianlearningapp/data/remote/GeminiService.kt)), and automatically repairs existing Room entries in-place on upgrade.
+
+## Highlights from v1.1.2
 - **Smart Review Notification Guard & 30-Minute Snooze:** Suppresses chimes while actively reviewing in foreground ([`StudySessionState.kt`](app/src/main/java/com/example/italianlearningapp/notification/StudySessionState.kt)), enforces strict "Finish Current Batch First" scheduling with silent count updates & 15-minute cooldown ([`SrsNotificationCoordinator.kt`](app/src/main/java/com/example/italianlearningapp/notification/SrsNotificationCoordinator.kt)), and adds a **"Nhắc sau 30p"** snooze action ([`ReviewActionReceiver.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReviewActionReceiver.kt)).
 - **Live Home Countdown & Auto Review Transition:** Displays a 1-second ticking tabular countdown (`tnum`) on the `"Bạn đã hoàn thành đợt ôn!"` card and automatically transitions into `"Ôn tập ngay!"` at `00:00` via reactive `nowMillisFlow` ([`HomeViewModel.kt`](app/src/main/java/com/example/italianlearningapp/ui/viewmodel/HomeViewModel.kt), [`DashboardScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/dashboard/DashboardScreen.kt)).
 

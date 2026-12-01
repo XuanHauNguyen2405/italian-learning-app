@@ -1,13 +1,19 @@
 package com.example.italianlearningapp.data.repository
 
+import com.example.italianlearningapp.data.local.SrsProgressEntity
+import com.example.italianlearningapp.data.local.WordDao
+import com.example.italianlearningapp.data.local.WordEntity
+import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.AiRateLimitStatus
 import com.example.italianlearningapp.data.remote.GeminiService
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.ui.viewmodel.HomeViewModel
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.Proxy
 
 class RelatedWordsLogicTest {
 
@@ -163,4 +169,97 @@ class RelatedWordsLogicTest {
             )
         )
     }
+
+    @Test
+    fun `sanitizeRelatedWords fixes phonologically wrong articles on related nouns`() {
+        val raw = listOf(
+            RelatedWordSuggestion("il impasto", "sostantivo", "family", "bột nhào"),
+            RelatedWordSuggestion("il studente", "sostantivo", "family", "sinh viên")
+        )
+
+        val result = WordRepository.sanitizeRelatedWords(
+            rawRelated = raw,
+            sourceWord = "impastare",
+            explicitLemma = null
+        )
+
+        assertEquals(2, result.size)
+        assertEquals("l'impasto", result[0].word)
+        assertEquals("lo studente", result[1].word)
+    }
+
+    @Test
+    fun `cleanupDuplicateArticles repairs phonologically wrong articles in-place without losing SRS progress`() =
+        runTest {
+            val srsImpasto = SrsProgressEntity(
+                wordId = 1L,
+                repetitions = 4,
+                easeFactor = 2.6f,
+                intervalDays = 14,
+                nextReviewAt = 999_999L,
+                rememberCount = 5,
+                forgetCount = 1
+            )
+            val srsCibo = SrsProgressEntity(
+                wordId = 2L,
+                repetitions = 2,
+                easeFactor = 2.5f,
+                intervalDays = 6,
+                nextReviewAt = 888_888L
+            )
+            val existingWords = listOf(
+                WordWithDetails(
+                    word = WordEntity(
+                        id = 1L,
+                        italianWord = "impasto",
+                        article = "il",
+                        partOfSpeech = "sostantivo",
+                        meaningVi = "bột nhào"
+                    ),
+                    verbConjugation = null,
+                    srsProgress = srsImpasto
+                ),
+                WordWithDetails(
+                    word = WordEntity(
+                        id = 2L,
+                        italianWord = "cibo",
+                        article = "il",
+                        partOfSpeech = "sostantivo",
+                        meaningVi = "đồ ăn"
+                    ),
+                    verbConjugation = null,
+                    srsProgress = srsCibo
+                )
+            )
+
+            val updatedWords = mutableListOf<WordEntity>()
+            var srsTouched = false
+            val fakeDao = Proxy.newProxyInstance(
+                WordDao::class.java.classLoader,
+                arrayOf(WordDao::class.java)
+            ) { _, method, args ->
+                when (method.name) {
+                    "getAllWordsOnce" -> existingWords
+                    "updateWord" -> {
+                        updatedWords += args[0] as WordEntity
+                        Unit
+                    }
+                    "updateSrsProgress", "insertSrsProgress", "deleteWordById" -> {
+                        srsTouched = true
+                        Unit
+                    }
+                    else -> null
+                }
+            } as WordDao
+
+            val repository = WordRepository(wordDao = fakeDao)
+            val fixedCount = repository.cleanupDuplicateArticles()
+
+            assertEquals(1, fixedCount)
+            assertEquals(1, updatedWords.size)
+            assertEquals(1L, updatedWords[0].id)
+            assertEquals("impasto", updatedWords[0].italianWord)
+            assertEquals("l'", updatedWords[0].article)
+            assertFalse("Cleanup must never modify or delete SRS progress rows", srsTouched)
+        }
 }

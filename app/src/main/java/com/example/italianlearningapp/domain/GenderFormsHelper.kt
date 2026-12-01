@@ -208,37 +208,17 @@ private fun inferMatchingArticle(
     bareWord: String,
     gender: GrammaticalGender
 ): String {
-    val lower = bareWord.lowercase(Locale.ROOT)
-    val startsWithVowel = lower.firstOrNull()?.let { it in "aeiouàèéìòùh" } == true
     val isIndefinite = originalArticle in setOf("un", "uno", "una", "un'")
-
-    if (isIndefinite) {
-        return when (gender) {
-            GrammaticalGender.FEMININE -> if (startsWithVowel) "un'" else "una"
-            GrammaticalGender.MASCULINE -> if (takesLoArticle(lower)) "uno" else "un"
+    val baseArticle = if (isIndefinite) {
+        when (gender) {
+            GrammaticalGender.FEMININE -> "una"
+            GrammaticalGender.MASCULINE -> "un"
+        }
+    } else {
+        when (gender) {
+            GrammaticalGender.FEMININE -> "la"
+            GrammaticalGender.MASCULINE -> "il"
         }
     }
-
-    return when (gender) {
-        GrammaticalGender.FEMININE -> if (startsWithVowel) "l'" else "la"
-        GrammaticalGender.MASCULINE -> when {
-            startsWithVowel -> "l'"
-            takesLoArticle(lower) -> "lo"
-            else -> "il"
-        }
-    }
-}
-
-private fun takesLoArticle(lowerWord: String): Boolean {
-    if (lowerWord.startsWith("z") || lowerWord.startsWith("x") || lowerWord.startsWith("y")) {
-        return true
-    }
-    if (lowerWord.startsWith("ps") || lowerWord.startsWith("pn") || lowerWord.startsWith("gn")) {
-        return true
-    }
-    // s + consonant (studente, scrittore, sportivo)
-    if (lowerWord.length >= 2 && lowerWord[0] == 's' && lowerWord[1] !in "aeiouàèéìòù") {
-        return true
-    }
-    return false
+    return ItalianWordFormatter.correctItalianArticle(baseArticle, bareWord) ?: baseArticle
 }

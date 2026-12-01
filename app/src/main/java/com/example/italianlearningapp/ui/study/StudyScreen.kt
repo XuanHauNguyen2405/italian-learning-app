@@ -104,6 +104,8 @@ import com.example.italianlearningapp.domain.SwipeIntervalPreview
 import com.example.italianlearningapp.domain.conjugationVerbTitle
 import com.example.italianlearningapp.domain.defaultSelectedGender
 import com.example.italianlearningapp.domain.formatGenderDisplayWord
+import com.example.italianlearningapp.domain.practice.StudyExercise
+import com.example.italianlearningapp.domain.practice.StudyMode
 import com.example.italianlearningapp.domain.resolveGenderForms
 import com.example.italianlearningapp.domain.toMemoryLevel
 import com.example.italianlearningapp.ui.components.ChunkyButton
@@ -134,6 +136,7 @@ import kotlin.math.abs
 @Composable
 fun StudyScreen(
     viewModel: StudyViewModel,
+    isPracticeOnly: Boolean = false,
     onNavigateBack: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onSpeakWord: (String, String?) -> Unit,
@@ -146,8 +149,8 @@ fun StudyScreen(
     onSaveEditedWord: ((WordEntity, VerbConjugationEntity?) -> Unit)? = null,
     onDeleteWord: ((Long) -> Unit)? = null
 ) {
-    LaunchedEffect(Unit) {
-        viewModel.startSession()
+    LaunchedEffect(isPracticeOnly) {
+        viewModel.startSession(isPracticeOnly = isPracticeOnly)
     }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -161,6 +164,7 @@ fun StudyScreen(
         onOpenExistingRelatedWord = { existing -> inspectedRelatedWord = existing },
         onEnqueueRelatedWord = onEnqueueRelatedWord,
         onNavigateBack = onNavigateBack,
+        onSelectStudyMode = viewModel::selectStudyMode,
         onFlipCard = viewModel::flipCard,
         onRateCard = viewModel::rateCurrentCard,
         onUndoSwipe = viewModel::undoLastSwipe,
@@ -257,6 +261,7 @@ fun StudyScreenContent(
     onSpeakSentence: (String) -> Unit,
     onOpenConjugation: () -> Unit,
     onOpenAiDialog: () -> Unit,
+    onSelectStudyMode: (StudyMode) -> Unit = {},
     existingWordsByNormalizedKey: Map<String, WordWithDetails> = emptyMap(),
     queuedRelatedNormalizedKeys: Set<String> = emptySet(),
     onOpenExistingRelatedWord: (WordWithDetails) -> Unit = {},
@@ -285,6 +290,27 @@ fun StudyScreenContent(
                 onNavigateBack = onNavigateBack
             )
 
+            if (uiState.isPracticeOnly) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PracticeOnlyBanner()
+                }
+            }
+
+            if (!uiState.isLoading && uiState.currentCard != null) {
+                StudyModeSegmentedBar(
+                    selectedMode = uiState.studyMode,
+                    onSelectMode = onSelectStudyMode,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+
             when {
                 uiState.isLoading -> {
                     Box(
@@ -301,11 +327,39 @@ fun StudyScreenContent(
                     StudyCelebrationState(
                         completedCount = uiState.completedCount,
                         currentStreak = uiState.currentStreak,
+                        isPracticeOnly = uiState.isPracticeOnly,
+                        practiceCorrectCount = uiState.practiceCorrectCount,
                         onBackDashboard = onNavigateBack,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                             .padding(24.dp)
+                    )
+                }
+
+                uiState.currentExercise !is StudyExercise.Flashcard -> {
+                    val cardItem = uiState.currentCard!!
+                    val card = cardItem.wordWithDetails
+                    val exerciseKey = listOf(
+                        card.word.id,
+                        cardItem.isRequeuedInSession,
+                        uiState.completedCount,
+                        uiState.studyMode,
+                        uiState.currentExercise::class.simpleName
+                    )
+                    ActiveRecallExerciseView(
+                        item = card,
+                        exercise = uiState.currentExercise,
+                        exerciseKey = exerciseKey,
+                        isPracticeOnly = uiState.isPracticeOnly,
+                        swipePreview = uiState.swipePreview,
+                        onRateCard = onRateCard,
+                        onSpeakWord = onSpeakWord,
+                        onSpeakSentence = onSpeakSentence,
+                        onOpenWordDetail = { onOpenExistingRelatedWord(card) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
                     )
                 }
 
@@ -1505,6 +1559,8 @@ private fun SwipeActionBottomBar(
 private fun StudyCelebrationState(
     completedCount: Int,
     currentStreak: Int,
+    isPracticeOnly: Boolean = false,
+    practiceCorrectCount: Int = 0,
     onBackDashboard: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1556,10 +1612,10 @@ private fun StudyCelebrationState(
         Spacer(modifier = Modifier.height(22.dp))
 
         Text(
-            text = if (completedCount > 0) {
-                "Tuyệt vời! Bạn đã hoàn thành Thời điểm vàng!"
-            } else {
-                "Không có từ nào đến hạn ôn tập!"
+            text = when {
+                isPracticeOnly -> "Hoàn thành luyện nhanh!"
+                completedCount > 0 -> "Tuyệt vời! Bạn đã hoàn thành Thời điểm vàng!"
+                else -> "Không có từ nào đến hạn ôn tập!"
             },
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.ExtraBold,
@@ -1570,10 +1626,13 @@ private fun StudyCelebrationState(
         Spacer(modifier = Modifier.height(10.dp))
 
         Text(
-            text = if (completedCount > 0) {
-                "Bạn vừa ôn xong $completedCount từ tiếng Ý. Hệ thống SRS sẽ nhắc bạn đúng lúc trước khi quên!"
-            } else {
-                "Tất cả từ vựng đều đang được ghi nhớ rất tốt. Hẹn gặp lại bạn ở đợt ôn kế tiếp!"
+            text = when {
+                isPracticeOnly ->
+                    "Bạn vừa luyện tập $completedCount từ ($practiceCorrectCount/$completedCount đúng). Lịch ôn tập SRS của bạn vẫn giữ nguyên!"
+                completedCount > 0 ->
+                    "Bạn vừa ôn xong $completedCount từ tiếng Ý. Hệ thống SRS sẽ nhắc bạn đúng lúc trước khi quên!"
+                else ->
+                    "Tất cả từ vựng đều đang được ghi nhớ rất tốt. Hẹn gặp lại bạn ở đợt ôn kế tiếp!"
             },
             style = MaterialTheme.typography.bodyLarge,
             color = colors.textSecondary,
@@ -1597,13 +1656,13 @@ private fun StudyCelebrationState(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "$completedCount từ",
+                            text = if (isPracticeOnly) "$practiceCorrectCount/$completedCount" else "$completedCount từ",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
                             color = colors.primaryGreen
                         )
                         Text(
-                            text = "Đã ôn xong",
+                            text = if (isPracticeOnly) "Câu đúng" else "Đã ôn xong",
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.textSecondary
                         )

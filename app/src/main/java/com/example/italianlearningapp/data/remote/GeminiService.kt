@@ -692,6 +692,7 @@ class GeminiService(
                 "\"futuro_anteriore\":P,\"condizionale_presente\":P,\"congiuntivo_presente\":P,\"congiuntivo_imperfetto\":P}}" +
                 " where P={\"io\":s,\"tu\":s,\"lui_lei\":s,\"noi\":s,\"voi\":s,\"loro\":s}}\n" +
                 "Rules: Put the article ONLY in 'article' (e.g., 'il', 'la', 'l\\'') and put ONLY the bare word WITHOUT the article in 'italian_word' (e.g., 'cibo', NOT 'il cibo'). " +
+                "For nouns, ALWAYS apply exact Italian article phonology: use 'l\\'' before vowels (e.g., 'l\\'' for 'impasto', 'amico', 'idea'), 'lo' for masculine nouns before s+consonant/z/gn/ps/pn/x/y (e.g., 'lo' for 'studente', 'zaino'), 'il' for other masculine singular nouns, and 'la' for other feminine singular nouns. " +
                 "Natural Vietnamese (no literal calques); cover ALL common senses; set `lemma` to base form if inflected else null; " +
                 "populate `conjugation` for the infinitive if input or lemma is a verb (incl. reflexive), else null; " +
                 "populate `gender_forms` ONLY for `aggettivo` (and participles used as adjectives or nouns with true masculine/feminine pairs like amico/amica, studente/studentessa); " +

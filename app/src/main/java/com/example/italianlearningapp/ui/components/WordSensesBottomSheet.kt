@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.SoftPurple
+import com.example.italianlearningapp.util.ItalianWordFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,6 +53,9 @@ fun WordSensesBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colors = AppTheme.colors
+    val formattedDisplayWord = remember(displayWord) {
+        ItalianWordFormatter.formatWithArticle(article = null, word = displayWord)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -87,12 +91,14 @@ fun WordSensesBottomSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = displayWord,
+                            text = formattedDisplayWord,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = colors.primaryGreen
                         )
-                        if (!lemma.isNullOrBlank() && !lemma.equals(displayWord, ignoreCase = true)) {
+                        if (!lemma.isNullOrBlank() &&
+                            !lemma.equals(formattedDisplayWord, ignoreCase = true)
+                        ) {
                             Surface(
                                 color = SoftPurple.copy(alpha = 0.14f),
                                 shape = RoundedCornerShape(999.dp)

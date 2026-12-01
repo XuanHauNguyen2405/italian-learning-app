@@ -222,17 +222,38 @@ fun WordDetailEditSheetContent(
             .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        val formattedHeaderWord = remember(article, italianWord) {
+            if (italianWord.isBlank()) {
+                ""
+            } else {
+                ItalianWordFormatter.formatWithArticle(
+                    article = article.ifBlank { null },
+                    word = italianWord
+                )
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = if (initialWord == null) "Thêm từ thủ công" else "Chi tiết & Chỉnh sửa",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = colors.textPrimary
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (initialWord == null) "Thêm từ thủ công" else "Chi tiết & Chỉnh sửa",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                if (formattedHeaderWord.isNotBlank()) {
+                    Text(
+                        text = formattedHeaderWord,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.primaryGreen
+                    )
+                }
+            }
             Row {
                 if (italianWord.isNotBlank()) {
                     IconButton(onClick = { onSpeak(italianWord, article.ifBlank { null }) }) {

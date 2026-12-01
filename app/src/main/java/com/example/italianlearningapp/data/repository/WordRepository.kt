@@ -179,8 +179,10 @@ class WordRepository(
     }
 
     /**
-     * One-time safe cleanup pass that strips duplicated/embedded articles from existing saved words
-     * (e.g. `"il il cibo"` -> article `"il"`, word `"cibo"`) while keeping all SRS progress intact.
+     * One-time safe non-destructive cleanup pass that strips duplicated/embedded articles
+     * (e.g. `"il il cibo"` -> article `"il"`, word `"cibo"`) and repairs phonologically wrong
+     * articles (e.g. `article = "il", italianWord = "impasto"` -> `article = "l'"`) in-place
+     * while keeping all SRS progress intact.
      */
     suspend fun cleanupDuplicateArticles(): Int {
         val allWords = wordDao.getAllWordsOnce()
@@ -414,8 +416,9 @@ class WordRepository(
                 val normalizedRelation = item.relationType.trim().lowercase(Locale.ROOT).let { rel ->
                     if (rel in VALID_RELATION_TYPES) rel else "family"
                 }
+                val formattedWord = ItalianWordFormatter.formatWithArticle(null, wordTrimmed)
                 cleaned += item.copy(
-                    word = wordTrimmed,
+                    word = formattedWord.ifEmpty { wordTrimmed },
                     partOfSpeech = item.partOfSpeech.trim().lowercase(Locale.ROOT).ifEmpty { "sostantivo" },
                     relationType = normalizedRelation,
                     shortMeaningVi = item.shortMeaningVi.trim()

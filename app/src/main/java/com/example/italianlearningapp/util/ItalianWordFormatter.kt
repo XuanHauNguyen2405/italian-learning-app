@@ -23,12 +23,104 @@ object ItalianWordFormatter {
         option = RegexOption.IGNORE_CASE
     )
 
+    private val NON_I_VOWELS = setOf(
+        'a', 'e', 'o', 'u',
+        'à', 'è', 'é', 'ò', 'ù',
+        'á', 'ó', 'ú'
+    )
+
+    private val I_VOWELS = setOf('i', 'ì', 'í')
+
+    private val ALL_VOWELS = NON_I_VOWELS + I_VOWELS
+
+    private val SILENT_H_LOANWORDS = setOf(
+        "hotel", "hotels",
+        "hobby", "hobbies",
+        "hamburger", "hamburgers",
+        "hostel", "hostels",
+        "hall", "halls",
+        "horror", "horrors"
+    )
+
+    /**
+     * Enforces deterministic Italian definite/indefinite article phonology rules on [article]
+     * given the bare [cleanWord].
+     *
+     * Examples:
+     * - `correctItalianArticle("il", "impasto")` -> `"l'"`
+     * - `correctItalianArticle("la", "amica")` -> `"l'"`
+     * - `correctItalianArticle("il", "studente")` -> `"lo"`
+     * - `correctItalianArticle("lo", "cibo")` -> `"il"`
+     * - `correctItalianArticle("la", "iena")` -> `"la"`
+     * - `correctItalianArticle("i", "impasti")` -> `"gli"`
+     * - `correctItalianArticle("una", "amica")` -> `"un'"`
+     * - `correctItalianArticle("un", "studente")` -> `"uno"`
+     */
+    fun correctItalianArticle(article: String?, cleanWord: String): String? {
+        val normalizedArticle = cleanArticle(article) ?: return null
+        val normalizedWord = cleanWord
+            .replace('’', '\'')
+            .trim()
+            .replace(WHITESPACE_REGEX, " ")
+        if (normalizedWord.isEmpty()) return normalizedArticle
+
+        val lowerWord = normalizedWord.lowercase(Locale.ITALIAN)
+        val elidableVowel = startsWithElidableVowel(lowerWord)
+        val loCluster = startsWithLoCluster(lowerWord)
+
+        return when (normalizedArticle) {
+            "il", "lo", "la" -> when {
+                elidableVowel -> "l'"
+                normalizedArticle == "il" && loCluster -> "lo"
+                normalizedArticle == "lo" && !loCluster -> "il"
+                else -> normalizedArticle
+            }
+
+            "i" -> if (elidableVowel || loCluster) "gli" else "i"
+            "una" -> if (elidableVowel) "un'" else "una"
+            "un" -> if (loCluster) "uno" else "un"
+            else -> normalizedArticle
+        }
+    }
+
+    private fun startsWithElidableVowel(lowerWord: String): Boolean {
+        val first = lowerWord.firstOrNull() ?: return false
+        if (first in NON_I_VOWELS) return true
+        if (first in I_VOWELS) {
+            // Elide 'i' + consonant (e.g. impasto, idea), NOT 'i' + vowel (e.g. iena, iodio)
+            return lowerWord.length == 1 || (lowerWord[1].isLetter() && lowerWord[1] !in ALL_VOWELS)
+        }
+        if (first == 'h') {
+            val firstToken = lowerWord.takeWhile { it.isLetter() }
+            return firstToken in SILENT_H_LOANWORDS
+        }
+        return false
+    }
+
+    private fun startsWithLoCluster(lowerWord: String): Boolean {
+        val first = lowerWord.firstOrNull() ?: return false
+        if (first == 'z' || first == 'x' || first == 'y') return true
+        if (lowerWord.startsWith("gn") || lowerWord.startsWith("ps") || lowerWord.startsWith("pn")) {
+            return true
+        }
+        // s + consonant (sp, st, sc, sb, sd, sf, sg, sl, sm, sn, sq, sr, sv, etc.)
+        if (first == 's' && lowerWord.length >= 2 && lowerWord[1].isLetter() && lowerWord[1] !in ALL_VOWELS) {
+            return true
+        }
+        // i + vowel (iodio, iato, iena, etc.)
+        if (first in I_VOWELS && lowerWord.length >= 2 && lowerWord[1] in ALL_VOWELS) {
+            return true
+        }
+        return false
+    }
+
     /**
      * Trims and repeatedly strips any leading Italian article(s) from [rawWord]
-     * (handling doubled/malformed values such as `"il il cibo"`, `"la la casa"`, `"l' abitudine"`).
+     * (handling doubled/malformed values such as `"il il cibo"`, `"la la casa"`, `"l' abitudine"`),
+     * then validates and corrects the resulting article according to Italian phonology rules.
      *
      * Returns `Pair(cleanArticle, cleanWord)`:
-     * - `cleanArticle` is a single lowercase Italian article (e.g. `"il"`, `"la"`, `"l'"`) or `null`.
+     * - `cleanArticle` is a single lowercase phonologically valid Italian article (e.g. `"il"`, `"lo"`, `"la"`, `"l'"`) or `null`.
      * - `cleanWord` is the bare Italian word without leading article(s).
      */
     fun normalizeWordAndArticle(
@@ -56,26 +148,32 @@ object ItalianWordFormatter {
         }
 
         val cleanedRawArticle = cleanArticle(rawArticle)
-        val finalArticle = cleanedRawArticle ?: extractedArticle
+        val finalArticle = correctItalianArticle(
+            article = cleanedRawArticle ?: extractedArticle,
+            cleanWord = remaining
+        )
         return finalArticle to remaining
     }
 
     /**
-     * Defensively formats an Italian word with its optional article so duplicate articles
-     * can never render in UI or be spoken twice by TTS.
+     * Defensively formats an Italian word with its optional article so duplicate or
+     * phonologically inconsistent articles can never render in UI or be spoken by TTS.
      *
      * Examples:
      * - `formatWithArticle("il", "cibo")` -> `"il cibo"`
+     * - `formatWithArticle("il", "impasto")` -> `"l'impasto"`
      * - `formatWithArticle("il", "il cibo")` -> `"il cibo"`
-     * - `formatWithArticle("il", "il il cibo")` -> `"il cibo"`
+     * - `formatWithArticle("il", "il impasto")` -> `"l'impasto"`
+     * - `formatWithArticle("il", "studente")` -> `"lo studente"`
      * - `formatWithArticle("l'", "abitudine")` -> `"l'abitudine"`
      * - `formatWithArticle("l'", "l' abitudine")` -> `"l'abitudine"`
      */
     fun formatWithArticle(article: String?, word: String): String {
-        val (cleanArticle, cleanWord) = normalizeWordAndArticle(
+        val (normalizedArticle, cleanWord) = normalizeWordAndArticle(
             rawWord = word,
             rawArticle = article
         )
+        val cleanArticle = correctItalianArticle(normalizedArticle, cleanWord)
         if (cleanWord.isEmpty()) return cleanArticle.orEmpty()
         if (cleanArticle.isNullOrBlank()) return cleanWord
         return if (cleanArticle.endsWith("'")) {

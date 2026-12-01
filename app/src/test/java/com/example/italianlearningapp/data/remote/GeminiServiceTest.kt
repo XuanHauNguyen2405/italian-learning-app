@@ -678,4 +678,35 @@ class GeminiServiceTest {
         assertEquals("frequentati", parsedAdj.genderForms?.masculinePlural)
         assertEquals("frequentate", parsedAdj.genderForms?.femininePlural)
     }
+
+    @Test
+    fun `parseFlashcardJson corrects phonologically wrong articles from AI response`() {
+        val impastoRaw = """
+            {
+              "italian_word": "impasto",
+              "article": "il",
+              "part_of_speech": "sostantivo",
+              "cefr_level": "B1",
+              "meaning_vi": "bột nhào, hỗn hợp"
+            }
+        """.trimIndent()
+
+        val parsedImpasto = service.parseFlashcardJson(impastoRaw)
+        assertEquals("impasto", parsedImpasto.italianWord)
+        assertEquals("l'", parsedImpasto.article)
+
+        val studenteRaw = """
+            {
+              "italian_word": "il studente",
+              "article": "il",
+              "part_of_speech": "sostantivo",
+              "cefr_level": "A1",
+              "meaning_vi": "học sinh, sinh viên"
+            }
+        """.trimIndent()
+
+        val parsedStudente = service.parseFlashcardJson(studenteRaw)
+        assertEquals("studente", parsedStudente.italianWord)
+        assertEquals("lo", parsedStudente.article)
+    }
 }

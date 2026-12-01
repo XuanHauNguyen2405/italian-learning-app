@@ -76,6 +76,7 @@ fun DashboardScreen(
     uiState: HomeUiState,
     streakDays: Int,
     onStartStudy: () -> Unit,
+    onStartQuickPractice: () -> Unit = {},
     onSelectMemoryLevel: (MemoryLevel) -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit,
@@ -91,6 +92,7 @@ fun DashboardScreen(
         nextBatchCount = uiState.nextBatchCount,
         nowMillis = uiState.currentTimeMillis,
         onStartStudy = onStartStudy,
+        onStartQuickPractice = onStartQuickPractice,
         onSelectMemoryLevel = onSelectMemoryLevel,
         onGoToNotebook = onGoToNotebook,
         onSeedSampleWords = onSeedSampleWords,
@@ -112,6 +114,7 @@ fun DashboardScreenContent(
     onSelectMemoryLevel: (MemoryLevel) -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit,
+    onStartQuickPractice: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = AppTheme.colors
@@ -147,6 +150,7 @@ fun DashboardScreenContent(
             nextBatchCount = nextBatchCount,
             nowMillis = nowMillis,
             onStartStudy = onStartStudy,
+            onStartQuickPractice = onStartQuickPractice,
             onGoToNotebook = onGoToNotebook,
             onSeedSampleWords = onSeedSampleWords
         )
@@ -455,6 +459,7 @@ private fun GoldenTimeCalloutCard(
     nextBatchCount: Int,
     nowMillis: Long,
     onStartStudy: () -> Unit,
+    onStartQuickPractice: () -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit
 ) {
@@ -638,6 +643,27 @@ private fun GoldenTimeCalloutCard(
                         }
 
                         Spacer(modifier = Modifier.height(4.dp))
+
+                        if (totalCount >= 3) {
+                            OutlinedButton(
+                                onClick = onStartQuickPractice,
+                                border = BorderStroke(1.8.dp, colors.skyBlue.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colors.cardSurface.copy(alpha = 0.9f),
+                                    contentColor = colors.skyBlue
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                            ) {
+                                Text(
+                                    text = "🎯 Luyện nhanh 5 câu",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
 
                         ChunkyButton(
                             onClick = onGoToNotebook,

@@ -9,6 +9,9 @@ import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.SwipeIntervalPreview
+import com.example.italianlearningapp.domain.practice.ExerciseEngine
+import com.example.italianlearningapp.domain.practice.StudyExercise
+import com.example.italianlearningapp.domain.practice.StudyMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,9 +25,13 @@ data class StudyCardItem(
 
 data class StudyUiState(
     val isLoading: Boolean = true,
+    val isPracticeOnly: Boolean = false,
+    val studyMode: StudyMode = StudyMode.MIXED,
+    val currentExercise: StudyExercise = StudyExercise.Flashcard,
     val dueQueue: List<StudyCardItem> = emptyList(),
     val initialTotalCount: Int = 0,
     val completedCount: Int = 0,
+    val practiceCorrectCount: Int = 0,
     val currentStreak: Int = 0,
     val isFlipped: Boolean = false,
     val swipePreview: SwipeIntervalPreview = SwipeIntervalPreview(
@@ -60,7 +67,9 @@ private data class StudyUndoSnapshot(
 
 class StudyViewModel(
     private val repository: WordRepository,
-    private val streakPreferences: StudyStreakPreferences? = null
+    private val streakPreferences: StudyStreakPreferences? = null,
+    private val studyModeProvider: () -> StudyMode = { StudyMode.MIXED },
+    private val onStudyModeChanged: (StudyMode) -> Unit = {}
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(StudyUiState())
@@ -68,39 +77,89 @@ class StudyViewModel(
 
     private val undoStack = ArrayDeque<StudyUndoSnapshot>()
     private var requeuedWordIds = emptySet<Long>()
+    private var allWordsCache: List<WordWithDetails> = emptyList()
 
-    fun startSession() {
+    fun startSession(isPracticeOnly: Boolean = false) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            _uiState.update { it.copy(isLoading = true, isPracticeOnly = isPracticeOnly) }
             val now = System.currentTimeMillis()
-            streakPreferences?.refresh(now)
+            if (!isPracticeOnly) {
+                streakPreferences?.refresh(now)
+            }
 
-            // Prioritize struggling words first within due session as well
-            val dueWords = repository.getDueWordsOnce(now)
-                .sortedWith(
-                    compareByDescending<WordWithDetails> {
-                        it.srsProgress.forgetCount - it.srsProgress.rememberCount
-                    }.thenBy { it.srsProgress.nextReviewAt }
-                )
+            allWordsCache = repository.getAllWordsOnce()
+            val savedMode = studyModeProvider()
+            val effectiveMode = if (isPracticeOnly && savedMode == StudyMode.FLASHCARD_ONLY) {
+                StudyMode.MIXED
+            } else {
+                savedMode
+            }
+
+            val sessionWords = if (isPracticeOnly) {
+                ExerciseEngine.selectQuickPracticeWords(allWordsCache, limit = 5)
+            } else {
+                // Prioritize struggling words first within due session as well
+                repository.getDueWordsOnce(now)
+                    .sortedWith(
+                        compareByDescending<WordWithDetails> {
+                            it.srsProgress.forgetCount - it.srsProgress.rememberCount
+                        }.thenBy { it.srsProgress.nextReviewAt }
+                    )
+            }
 
             undoStack.clear()
             requeuedWordIds = emptySet()
 
-            val queueItems = dueWords.map { StudyCardItem(wordWithDetails = it) }
-            val firstPreview = queueItems.firstOrNull()?.let {
-                SrsScheduler.previewSwipeIntervals(it.wordWithDetails.srsProgress, now)
+            val queueItems = sessionWords.map { StudyCardItem(wordWithDetails = it) }
+            val firstWord = queueItems.firstOrNull()?.wordWithDetails
+            val firstPreview = firstWord?.let {
+                SrsScheduler.previewSwipeIntervals(it.srsProgress, now)
             } ?: StudyUiState().swipePreview
+            val firstExercise = firstWord?.let {
+                ExerciseEngine.generateExercise(
+                    target = it,
+                    allWords = allWordsCache,
+                    mode = effectiveMode,
+                    isPracticeOnly = isPracticeOnly
+                )
+            } ?: StudyExercise.Flashcard
 
             _uiState.value = StudyUiState(
                 isLoading = false,
+                isPracticeOnly = isPracticeOnly,
+                studyMode = effectiveMode,
+                currentExercise = firstExercise,
                 dueQueue = queueItems,
                 initialTotalCount = queueItems.size,
                 completedCount = 0,
+                practiceCorrectCount = 0,
                 currentStreak = streakPreferences?.streakState?.value?.currentStreak ?: 0,
                 isFlipped = false,
                 swipePreview = firstPreview,
                 canUndo = false,
                 hasSwipedFirstCard = false
+            )
+        }
+    }
+
+    fun selectStudyMode(mode: StudyMode) {
+        onStudyModeChanged(mode)
+        _uiState.update { state ->
+            val currentWord = state.currentWord
+            val nextExercise = if (currentWord != null) {
+                ExerciseEngine.generateExercise(
+                    target = currentWord,
+                    allWords = allWordsCache,
+                    mode = mode,
+                    isPracticeOnly = state.isPracticeOnly
+                )
+            } else {
+                StudyExercise.Flashcard
+            }
+            state.copy(
+                studyMode = mode,
+                currentExercise = nextExercise,
+                isFlipped = false
             )
         }
     }
@@ -118,6 +177,42 @@ class StudyViewModel(
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val wordDetails = currentItem.wordWithDetails
+
+            if (currentState.isPracticeOnly) {
+                // Practice-Only mode: NEVER modifies Room SRS progress, nextReviewAt, or streak.
+                val nextQueue = currentState.dueQueue.drop(1)
+                val nextExercise = nextQueue.firstOrNull()?.wordWithDetails?.let { nextWord ->
+                    ExerciseEngine.generateExercise(
+                        target = nextWord,
+                        allWords = allWordsCache,
+                        mode = currentState.studyMode,
+                        isPracticeOnly = true
+                    )
+                } ?: StudyExercise.Flashcard
+
+                _uiState.update { state ->
+                    state.copy(
+                        dueQueue = nextQueue,
+                        currentExercise = nextExercise,
+                        completedCount = state.completedCount + 1,
+                        practiceCorrectCount = if (rating == ReviewRating.GOOD) {
+                            state.practiceCorrectCount + 1
+                        } else {
+                            state.practiceCorrectCount
+                        },
+                        isFlipped = false,
+                        canUndo = false,
+                        hasSwipedFirstCard = true,
+                        showConjugationSheet = false,
+                        showAiDialog = false,
+                        aiQuestion = "",
+                        aiAnswer = null,
+                        aiError = null,
+                        isAskingAi = false
+                    )
+                }
+                return@launch
+            }
 
             undoStack.addLast(
                 StudyUndoSnapshot(
@@ -157,13 +252,23 @@ class StudyViewModel(
                 currentState.completedCount + 1
             }
 
-            val nextPreview = nextQueue.firstOrNull()?.let {
-                SrsScheduler.previewSwipeIntervals(it.wordWithDetails.srsProgress, now)
+            val nextWord = nextQueue.firstOrNull()?.wordWithDetails
+            val nextPreview = nextWord?.let {
+                SrsScheduler.previewSwipeIntervals(it.srsProgress, now)
             } ?: StudyUiState().swipePreview
+            val nextExercise = nextWord?.let {
+                ExerciseEngine.generateExercise(
+                    target = it,
+                    allWords = allWordsCache,
+                    mode = currentState.studyMode,
+                    isPracticeOnly = false
+                )
+            } ?: StudyExercise.Flashcard
 
             _uiState.update { state ->
                 state.copy(
                     dueQueue = nextQueue,
+                    currentExercise = nextExercise,
                     completedCount = nextCompletedCount,
                     currentStreak = updatedStreak,
                     isFlipped = false,
@@ -182,19 +287,31 @@ class StudyViewModel(
     }
 
     fun undoLastSwipe() {
+        val currentState = _uiState.value
+        if (currentState.isPracticeOnly) return
         val snapshot = undoStack.removeLastOrNull() ?: return
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             repository.restoreSrsProgress(snapshot.previousProgress)
             requeuedWordIds = snapshot.previousRequeuedWordIds
 
-            val restoredPreview = snapshot.previousQueue.firstOrNull()?.let {
-                SrsScheduler.previewSwipeIntervals(it.wordWithDetails.srsProgress, now)
+            val restoredWord = snapshot.previousQueue.firstOrNull()?.wordWithDetails
+            val restoredPreview = restoredWord?.let {
+                SrsScheduler.previewSwipeIntervals(it.srsProgress, now)
             } ?: StudyUiState().swipePreview
+            val restoredExercise = restoredWord?.let {
+                ExerciseEngine.generateExercise(
+                    target = it,
+                    allWords = allWordsCache,
+                    mode = currentState.studyMode,
+                    isPracticeOnly = false
+                )
+            } ?: StudyExercise.Flashcard
 
             _uiState.update { state ->
                 state.copy(
                     dueQueue = snapshot.previousQueue,
+                    currentExercise = restoredExercise,
                     completedCount = snapshot.previousCompletedCount,
                     isFlipped = false,
                     swipePreview = restoredPreview,

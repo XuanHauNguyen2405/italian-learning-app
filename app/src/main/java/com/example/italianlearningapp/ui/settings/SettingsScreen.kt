@@ -114,12 +114,14 @@ import com.example.italianlearningapp.R
 import com.example.italianlearningapp.data.remote.AiConfigPreferences
 import com.example.italianlearningapp.data.remote.AiConfigSettings
 import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.domain.practice.StudyMode
 import com.example.italianlearningapp.notification.ReminderPreferences
 import com.example.italianlearningapp.notification.ReminderSettings
 import com.example.italianlearningapp.notification.ReminderTime
 import com.example.italianlearningapp.notification.ReviewNotificationHelper
 import com.example.italianlearningapp.notification.SrsNotificationCoordinator
 import com.example.italianlearningapp.ui.components.ChunkyButton
+import com.example.italianlearningapp.ui.study.StudyModeSegmentedBar
 import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
 import com.example.italianlearningapp.ui.theme.OnActionGreen
@@ -237,6 +239,9 @@ fun SettingsScreen(
         isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
         snackbarHostState = snackbarHostState,
         showBackButton = showBackButton,
+        onSelectStudyMode = { mode ->
+            reminderPreferences.setStudyMode(mode)
+        },
         onToggleNotifications = { enabled ->
             reminderPreferences.setNotificationsEnabled(enabled)
             SrsNotificationCoordinator.syncAsync(context)
@@ -479,6 +484,7 @@ fun SettingsScreenContent(
     isIgnoringBatteryOptimizations: Boolean,
     snackbarHostState: SnackbarHostState,
     showBackButton: Boolean,
+    onSelectStudyMode: (StudyMode) -> Unit = {},
     onToggleNotifications: (Boolean) -> Unit,
     onToggleLiveCountdown: (Boolean) -> Unit,
     onToggleKengSound: (Boolean) -> Unit,
@@ -614,6 +620,38 @@ fun SettingsScreenContent(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                }
+
+                // 1b. Active Recall Study Mode Selector Card
+                SettingsSectionCard {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = colors.primaryGreen
+                        )
+                        Text(
+                            text = "Chế độ ôn tập (Active Recall)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                    }
+
+                    StudyModeSegmentedBar(
+                        selectedMode = reminderSettings.studyMode,
+                        onSelectMode = onSelectStudyMode,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text(
+                        text = reminderSettings.studyMode.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
                 }
 
                 // 2. AI Configuration Card (Groq / OpenAI-Compatible BYOK)

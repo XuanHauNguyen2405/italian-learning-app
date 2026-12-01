@@ -2,6 +2,7 @@ package com.example.italianlearningapp.notification
 
 import android.content.Context
 import androidx.core.content.edit
+import com.example.italianlearningapp.domain.practice.StudyMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +23,8 @@ data class ReminderSettings(
     val kengSoundEnabled: Boolean = true,
     val quietHoursEnabled: Boolean = false,
     val quietHoursStart: ReminderTime = DEFAULT_QUIET_START,
-    val quietHoursEnd: ReminderTime = DEFAULT_QUIET_END
+    val quietHoursEnd: ReminderTime = DEFAULT_QUIET_END,
+    val studyMode: StudyMode = StudyMode.MIXED
 ) {
     companion object {
         val DEFAULT_QUIET_START = ReminderTime(hour = 23, minute = 0)
@@ -82,6 +84,14 @@ class ReminderPreferences(context: Context) {
         _settings.value = readSettings()
     }
 
+    fun getStudyMode(): StudyMode =
+        StudyMode.fromKey(prefs.getString(KEY_STUDY_MODE, StudyMode.MIXED.key))
+
+    fun setStudyMode(mode: StudyMode) {
+        prefs.edit { putString(KEY_STUDY_MODE, mode.key) }
+        _settings.value = readSettings()
+    }
+
     fun getLastAlertTimestamp(): Long = prefs.getLong(KEY_LAST_NOTIFIED_AT, 0L)
 
     fun setLastAlertTimestamp(timestampMillis: Long) {
@@ -136,6 +146,21 @@ class ReminderPreferences(context: Context) {
         prefs.edit { putBoolean(KEY_HAS_CLEANED_DUPLICATE_ARTICLES, cleaned) }
     }
 
+    fun getArticleCleanupVersion(): Int = prefs.getInt(
+        KEY_ARTICLE_CLEANUP_VERSION,
+        if (hasCleanedDuplicateArticles()) 1 else 0
+    )
+
+    fun needsArticleCleanup(): Boolean =
+        getArticleCleanupVersion() < CURRENT_ARTICLE_CLEANUP_VERSION
+
+    fun markArticleCleanupCompleted(version: Int = CURRENT_ARTICLE_CLEANUP_VERSION) {
+        prefs.edit {
+            putInt(KEY_ARTICLE_CLEANUP_VERSION, version)
+            putBoolean(KEY_HAS_CLEANED_DUPLICATE_ARTICLES, true)
+        }
+    }
+
     private fun readSettings(): ReminderSettings {
         val enabled = prefs.getBoolean(KEY_ENABLED, true)
         val liveCountdown = prefs.getBoolean(KEY_LIVE_COUNTDOWN_ENABLED, true)
@@ -158,13 +183,16 @@ class ReminderPreferences(context: Context) {
             ReminderSettings.DEFAULT_QUIET_END.minute
         ).coerceIn(0, 59)
 
+        val studyMode = StudyMode.fromKey(prefs.getString(KEY_STUDY_MODE, StudyMode.MIXED.key))
+
         return ReminderSettings(
             notificationsEnabled = enabled,
             liveCountdownEnabled = liveCountdown,
             kengSoundEnabled = kengSound,
             quietHoursEnabled = quietHoursEnabled,
             quietHoursStart = ReminderTime(hour = startHour, minute = startMinute),
-            quietHoursEnd = ReminderTime(hour = endHour, minute = endMinute)
+            quietHoursEnd = ReminderTime(hour = endHour, minute = endMinute),
+            studyMode = studyMode
         )
     }
 
@@ -184,7 +212,11 @@ class ReminderPreferences(context: Context) {
         private const val KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS = "expected_countdown_target_millis"
         private const val KEY_HAS_COMPLETED_PERMISSION_ONBOARDING =
             "has_completed_permission_onboarding"
+        private const val KEY_STUDY_MODE = "study_mode"
         private const val KEY_HAS_CLEANED_DUPLICATE_ARTICLES =
             "has_cleaned_duplicate_articles"
+        private const val KEY_ARTICLE_CLEANUP_VERSION =
+            "article_cleanup_version"
+        const val CURRENT_ARTICLE_CLEANUP_VERSION = 2
     }
 }
