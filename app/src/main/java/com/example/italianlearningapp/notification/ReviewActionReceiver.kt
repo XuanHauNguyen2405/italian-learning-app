@@ -5,7 +5,11 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationManagerCompat
 import com.example.italianlearningapp.data.local.AppDatabase
+import com.example.italianlearningapp.data.local.ExerciseTypeKey
+import com.example.italianlearningapp.data.local.ReviewLogEntity
 import com.example.italianlearningapp.data.local.StudyStreakPreferences
+import com.example.italianlearningapp.domain.DailyReviewQueueSelector
+import com.example.italianlearningapp.domain.FsrsState
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -75,19 +79,66 @@ class ReviewActionReceiver : BroadcastReceiver() {
             try {
                 val prefs = ReminderPreferences(appContext)
                 if (wordId > 0L) {
-                    val wordDao = AppDatabase.getInstance(appContext).wordDao()
+                    val db = AppDatabase.getInstance(appContext)
+                    val wordDao = db.wordDao()
                     val currentProgress = wordDao.getSrsProgress(wordId)
                     if (currentProgress != null) {
                         val now = System.currentTimeMillis()
-                        val updated = SrsScheduler.schedule(
+                        val settings = prefs.refreshDailyQuota(now)
+                        val previousState = SrsScheduler.effectiveStateOf(currentProgress)
+                        val elapsedDays = if (currentProgress.lastReviewedAt != null) {
+                            ((now - currentProgress.lastReviewedAt).coerceAtLeast(0L)).toDouble() /
+                                SrsScheduler.ONE_DAY_MS.toDouble()
+                        } else {
+                            0.0
+                        }
+                        val scheduled = SrsScheduler.schedule(
                             progress = currentProgress,
                             rating = rating,
                             now = now,
-                            desiredRetention = prefs.getDesiredRetention()
+                            desiredRetention = settings.desiredRetention
                         )
+                        val updated = if (
+                            scheduled.fsrsState == FsrsState.REVIEW &&
+                            scheduled.intervalDays >= 1
+                        ) {
+                            scheduled.copy(
+                                nextReviewAt = SrsScheduler.alignRememberedCohortTimestamp(
+                                    nowMillis = now,
+                                    intervalDays = scheduled.intervalDays,
+                                    quietHoursEnabled = settings.quietHoursEnabled,
+                                    quietHoursEndHour = settings.quietHoursEnd.hour,
+                                    quietHoursEndMinute = settings.quietHoursEnd.minute
+                                )
+                            )
+                        } else {
+                            scheduled
+                        }
+                        val scheduledDays = if (updated.intervalDays > 0) {
+                            updated.intervalDays.toDouble()
+                        } else {
+                            ((updated.nextReviewAt - now).coerceAtLeast(0L)).toDouble() /
+                                SrsScheduler.ONE_DAY_MS.toDouble()
+                        }
                         wordDao.updateSrsProgress(updated)
+                        db.reviewLogDao().insert(
+                            ReviewLogEntity(
+                                wordId = wordId,
+                                reviewedAt = now,
+                                rating = rating.grade,
+                                previousState = previousState,
+                                newState = updated.fsrsState,
+                                elapsedDays = elapsedDays,
+                                scheduledDays = scheduledDays,
+                                stabilityAfter = updated.fsrsStability,
+                                difficultyAfter = updated.fsrsDifficulty,
+                                exerciseType = ExerciseTypeKey.FLASHCARD
+                            )
+                        )
                         StudyStreakPreferences(appContext).recordReviewCompleted(now)
-                        prefs.recordReviewedWordToday(wordId, now)
+                        if (!DailyReviewQueueSelector.isRescueWord(currentProgress)) {
+                            prefs.recordReviewedWordToday(wordId, now)
+                        }
                     }
                 }
                 prefs.clearSnoozeUntil()

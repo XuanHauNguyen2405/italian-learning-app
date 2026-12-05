@@ -16,7 +16,8 @@ sealed interface CountdownNotificationAction {
     data object ShowEmptyState : CountdownNotificationAction
     data class ShowUpcomingCountdown(
         val targetMillis: Long,
-        val batchCount: Int
+        val batchCount: Int,
+        val isRescueBatch: Boolean = false
     ) : CountdownNotificationAction
     data class ShowSnoozeCountdown(
         val snoozeUntilMillis: Long,
@@ -25,8 +26,8 @@ sealed interface CountdownNotificationAction {
 }
 
 /**
- * Single-responsibility renderer that dispatches Channel A (live/snooze countdown) and
- * Channel B (Golden Time due alert / silent update) notifications via [ReviewNotificationHelper]
+ * Single-responsibility renderer that dispatches Channel A (live/snooze/rescue countdown) and
+ * Channel B (Golden Time / Rescue Batch due alert) notifications via [ReviewNotificationHelper]
  * and constructs pre-packaged [AlarmNotificationPayload] instances for zero-latency alarms.
  */
 object ReviewNotificationRenderer {
@@ -49,7 +50,12 @@ object ReviewNotificationRenderer {
         totalWordCount: Int,
         nowMillis: Long
     ) {
-        applyAlertAction(context, plan.alertAction, nowMillis)
+        applyAlertAction(
+            context = context,
+            action = plan.alertAction,
+            nowMillis = nowMillis,
+            isRescueBatch = plan.isRescueBatch
+        )
         applyCountdownAction(context, plan.countdownAction, totalWordCount, nowMillis)
     }
 
@@ -73,7 +79,27 @@ object ReviewNotificationRenderer {
             wordTitle = title,
             wordBody = body,
             wordId = -1L,
-            isTest = true
+            isTest = true,
+            isRescueBatch = false
+        )
+    }
+
+    fun buildRescuePayloadForTarget(
+        targetMillis: Long,
+        rescueWords: List<WordWithDetails>,
+        priorityWordSelector: (List<WordWithDetails>) -> WordWithDetails?
+    ): AlarmNotificationPayload {
+        val projectedCount = rescueWords.size.coerceAtLeast(1)
+        val topWord = priorityWordSelector(rescueWords)
+        val (title, body) = ReviewNotificationHelper.buildRescueAlertTitleAndBody(projectedCount)
+        return AlarmNotificationPayload(
+            targetMillis = targetMillis,
+            dueCount = projectedCount,
+            wordTitle = title,
+            wordBody = body,
+            wordId = topWord?.word?.id ?: -1L,
+            isTest = false,
+            isRescueBatch = true
         )
     }
 
@@ -112,14 +138,16 @@ object ReviewNotificationRenderer {
             wordTitle = title,
             wordBody = body,
             wordId = topWord?.word?.id ?: -1L,
-            isTest = false
+            isTest = false,
+            isRescueBatch = false
         )
     }
 
     private suspend fun applyAlertAction(
         context: Context,
         action: AlertNotificationAction,
-        nowMillis: Long
+        nowMillis: Long,
+        isRescueBatch: Boolean
     ) {
         when (action) {
             AlertNotificationAction.CANCEL -> {
@@ -130,7 +158,8 @@ object ReviewNotificationRenderer {
                     context = context,
                     forceDemoIfEmpty = false,
                     silentUpdate = false,
-                    nowMillis = nowMillis
+                    nowMillis = nowMillis,
+                    isRescueBatch = isRescueBatch
                 )
             }
             AlertNotificationAction.UPDATE_SILENT -> {
@@ -138,7 +167,8 @@ object ReviewNotificationRenderer {
                     context = context,
                     forceDemoIfEmpty = false,
                     silentUpdate = true,
-                    nowMillis = nowMillis
+                    nowMillis = nowMillis,
+                    isRescueBatch = isRescueBatch
                 )
             }
             AlertNotificationAction.NONE -> Unit
@@ -174,7 +204,8 @@ object ReviewNotificationRenderer {
                     priorityDueWord = null,
                     earliestNextReviewAt = action.targetMillis,
                     upcomingBatchCount = action.batchCount,
-                    nowMillis = nowMillis
+                    nowMillis = nowMillis,
+                    isRescueBatch = action.isRescueBatch
                 )
             }
             is CountdownNotificationAction.ShowSnoozeCountdown -> {

@@ -910,4 +910,171 @@ class ReminderSchedulerTest {
             plan.countdownAction
         )
     }
+
+    // -------------------------------------------------------------------------
+    // Rescue Batch Notifications (Exempt from Daily Limit, Obeys Quiet Hours)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `unified rescue batch schedules countdown and fires alert even when remainingDailyQuota is zero`() {
+        val now = timeAt(day = 26, hour = 20, minute = 0)
+        val rescueTargetAt = timeAt(day = 26, hour = 20, minute = 15)
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true,
+            quietHoursEnabled = false,
+            dailyReviewLimit = 20
+        )
+
+        // Phase 1: Waiting on 15-minute cooldown while daily quota is 0 (with 15 regular deferred words)
+        val waitingPlan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = now,
+            totalWordCount = 50,
+            dueCount = 15,
+            earliestNextReviewAt = null,
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = false,
+            remainingDailyQuota = 0,
+            dueRescueCount = 0,
+            upcomingRescueCount = 5,
+            earliestRescueAt = rescueTargetAt,
+            timeZone = tz
+        )
+        assertTrue(waitingPlan.isRescueBatch)
+        assertEquals(AlertNotificationAction.CANCEL, waitingPlan.alertAction)
+        assertEquals(
+            CountdownNotificationAction.ShowUpcomingCountdown(
+                targetMillis = rescueTargetAt,
+                batchCount = 5,
+                isRescueBatch = true
+            ),
+            waitingPlan.countdownAction
+        )
+        assertEquals(rescueTargetAt, waitingPlan.nextAlertAlarmTargetMillis)
+        assertEquals(rescueTargetAt, waitingPlan.nextCountdownAlarmTargetMillis)
+
+        // Phase 2: 15 minutes later, Rescue Batch alarm fires at remainingDailyQuota == 0
+        val duePlan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = rescueTargetAt,
+            totalWordCount = 50,
+            dueCount = 15,
+            earliestNextReviewAt = null,
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = true,
+            remainingDailyQuota = 0,
+            dueRescueCount = 5,
+            upcomingRescueCount = 0,
+            earliestRescueAt = null,
+            timeZone = tz
+        )
+        assertTrue(duePlan.isRescueBatch)
+        assertEquals(AlertNotificationAction.POST_LOUD, duePlan.alertAction)
+        assertEquals(CountdownNotificationAction.Cancel, duePlan.countdownAction)
+        assertNull(duePlan.nextAlertAlarmTargetMillis)
+
+        // Fast-path receiver decision also allows isRescueBatch = true when remainingDailyQuota == 0
+        val rescueFastPath = SrsNotificationCoordinator.evaluateFastPathAlarmDecision(
+            nowMillis = rescueTargetAt,
+            isCountdownOnlyAlarm = false,
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            remainingDailyQuota = 0,
+            isRescueBatch = true,
+            timeZone = tz
+        )
+        assertEquals(AlertNotificationAction.POST_LOUD, rescueFastPath.alertAction)
+        assertTrue(rescueFastPath.shouldRunAlarmTriggerSync)
+
+        // Phase 3: All 5 rescue words graduate -> daily limit exhaustion suppresses chimes until midnight
+        val postGraduatePlan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = rescueTargetAt + 5L * 60_000L,
+            totalWordCount = 50,
+            dueCount = 15,
+            earliestNextReviewAt = null,
+            settings = settings,
+            lastAlertTimestamp = rescueTargetAt,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = true,
+            remainingDailyQuota = 0,
+            dueRescueCount = 0,
+            upcomingRescueCount = 0,
+            earliestRescueAt = null,
+            timeZone = tz
+        )
+        assertFalse(postGraduatePlan.isRescueBatch)
+        assertEquals(AlertNotificationAction.CANCEL, postGraduatePlan.alertAction)
+        assertEquals(timeAt(day = 27, hour = 0, minute = 0), postGraduatePlan.nextAlertAlarmTargetMillis)
+    }
+
+    @Test
+    fun `rescue batch strictly obeys Quiet Hours by deferring audible alarm to quietHoursEnd`() {
+        val lateNight = timeAt(day = 26, hour = 23, minute = 10)
+        val rescueTargetAt = timeAt(day = 26, hour = 23, minute = 25)
+        val expectedQuietEnd = timeAt(day = 27, hour = 7, minute = 30)
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true,
+            quietHoursEnabled = true,
+            quietHoursStart = ReminderTime(23, 0),
+            quietHoursEnd = ReminderTime(7, 30),
+            dailyReviewLimit = 20
+        )
+
+        // Waiting rescue batch during Quiet Hours: silent countdown targets 23:25, loud alert deferred to 07:30
+        val waitingQuietPlan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = lateNight,
+            totalWordCount = 30,
+            dueCount = 5,
+            earliestNextReviewAt = null,
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = false,
+            remainingDailyQuota = 0,
+            dueRescueCount = 0,
+            upcomingRescueCount = 4,
+            earliestRescueAt = rescueTargetAt,
+            timeZone = tz
+        )
+        assertTrue(waitingQuietPlan.isRescueBatch)
+        assertEquals(expectedQuietEnd, waitingQuietPlan.nextAlertAlarmTargetMillis)
+        assertEquals(rescueTargetAt, waitingQuietPlan.nextCountdownAlarmTargetMillis)
+
+        // Rescue words becoming due inside Quiet Hours: NO loud chime, single wakeup scheduled at 07:30
+        val dueQuietPlan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = rescueTargetAt,
+            totalWordCount = 30,
+            dueCount = 5,
+            earliestNextReviewAt = null,
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = true,
+            remainingDailyQuota = 0,
+            dueRescueCount = 4,
+            upcomingRescueCount = 0,
+            earliestRescueAt = null,
+            timeZone = tz
+        )
+        assertTrue(dueQuietPlan.isRescueBatch)
+        assertEquals(AlertNotificationAction.NONE, dueQuietPlan.alertAction)
+        assertEquals(expectedQuietEnd, dueQuietPlan.nextAlertAlarmTargetMillis)
+    }
 }

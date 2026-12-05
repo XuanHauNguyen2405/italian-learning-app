@@ -1,7 +1,9 @@
 package com.example.italianlearningapp.domain
 
 import com.example.italianlearningapp.data.local.SrsProgressEntity
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -53,10 +55,14 @@ object SrsScheduler {
     const val THREE_MINUTES_MS = 3L * 60L * 1000L
     const val FIVE_MINUTES_MS = 5L * 60L * 1000L
     const val TEN_MINUTES_MS = 10L * 60L * 1000L
+    const val RESCUE_BATCH_DELAY_MILLIS = 15L * 60L * 1000L
     const val ONE_HOUR_MS = 60L * 60L * 1000L
     const val FOUR_HOURS_MS = 4L * ONE_HOUR_MS
     const val TWELVE_HOURS_MS = 12L * ONE_HOUR_MS
     const val ONE_DAY_MS = 24L * ONE_HOUR_MS
+
+    const val DEFAULT_COHORT_HOUR = 8
+    const val DEFAULT_COHORT_MINUTE = 0
 
     /**
      * Standard 21 default FSRS-6 model weights:
@@ -231,6 +237,10 @@ object SrsScheduler {
         return progress.lapses >= 4 || (progress.forgetCount >= 4 && progress.fsrsDifficulty >= 8.0)
     }
 
+    fun effectiveStateOf(progress: SrsProgressEntity): Int {
+        return resolveEffectiveState(progress).state
+    }
+
     fun isStruggling(progress: SrsProgressEntity): Boolean {
         return isLeech(progress) ||
             (progress.forgetCount >= 2 && progress.forgetCount > progress.rememberCount)
@@ -251,6 +261,49 @@ object SrsScheduler {
             desiredRetention = retention
         )
         return outcomes.getValue(rating)
+    }
+
+    /**
+     * Aligns a graduated/remembered `REVIEW` card (`intervalDays >= 1`) to a unified daily cohort
+     * anchor on `now + intervalDays` local calendar days:
+     * - Uses Quiet Hours end time (`quietHoursEndHour:quietHoursEndMinute`) when Quiet Hours are
+     *   enabled, or `08:00` local time otherwise.
+     * - Guarantees at least [FOUR_HOURS_MS] from [nowMillis] so late-night reviews never land
+     *   minutes away or in the past.
+     * - Ensures words remembered in the main session and words recovered from the 15-minute Rescue
+     *   Batch on the same day with the same `intervalDays` share one unified cohort timestamp.
+     */
+    fun alignRememberedCohortTimestamp(
+        nowMillis: Long,
+        intervalDays: Int,
+        quietHoursEnabled: Boolean = false,
+        quietHoursEndHour: Int = DEFAULT_COHORT_HOUR,
+        quietHoursEndMinute: Int = DEFAULT_COHORT_MINUTE,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Long {
+        if (intervalDays <= 0) return nowMillis
+        val anchorHour = if (quietHoursEnabled) {
+            quietHoursEndHour.coerceIn(0, 23)
+        } else {
+            DEFAULT_COHORT_HOUR
+        }
+        val anchorMinute = if (quietHoursEnabled) {
+            quietHoursEndMinute.coerceIn(0, 59)
+        } else {
+            DEFAULT_COHORT_MINUTE
+        }
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+            add(Calendar.DAY_OF_YEAR, intervalDays)
+            set(Calendar.HOUR_OF_DAY, anchorHour)
+            set(Calendar.MINUTE, anchorMinute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        while (cal.timeInMillis < nowMillis + FOUR_HOURS_MS) {
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return cal.timeInMillis
     }
 
     /**

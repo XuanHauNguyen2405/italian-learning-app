@@ -159,4 +159,72 @@ class DailyReviewQueueSelectorTest {
         assertEquals(3, selection.totalDueCount)
         assertEquals(0, selection.deferredBacklogCount)
     }
+
+    @Test
+    fun `selectReviewLanes keeps rescue words exempt when remainingQuota is zero and excludes them from deferredBacklogCount`() {
+        val rescueDue = dueWord(
+            id = 1L,
+            intervalDays = 0,
+            repetitions = 0,
+            nextReviewAt = fixedNow - 60_000L,
+            lastReviewedAt = fixedNow - 16L * 60_000L,
+            fsrsStability = 0.212,
+            fsrsDifficulty = 6.4,
+            fsrsState = FsrsState.LEARNING
+        )
+        val rescueWaiting = dueWord(
+            id = 2L,
+            intervalDays = 0,
+            repetitions = 0,
+            nextReviewAt = fixedNow + 10L * 60_000L,
+            lastReviewedAt = fixedNow - 5L * 60_000L,
+            fsrsStability = 2.5,
+            fsrsDifficulty = 7.2,
+            fsrsState = FsrsState.RELEARNING
+        )
+        val regularDue1 = dueWord(
+            id = 3L,
+            intervalDays = 5,
+            repetitions = 2,
+            nextReviewAt = fixedNow - 1_000L,
+            lastReviewedAt = fixedNow - 5L * SrsScheduler.ONE_DAY_MS,
+            fsrsStability = 5.0,
+            fsrsDifficulty = 5.0,
+            fsrsState = FsrsState.REVIEW
+        )
+        val regularDue2 = dueWord(
+            id = 4L,
+            intervalDays = 0,
+            repetitions = 0,
+            nextReviewAt = fixedNow - 2_000L,
+            fsrsState = FsrsState.NEW
+        )
+        val regularFuture = dueWord(
+            id = 5L,
+            intervalDays = 10,
+            repetitions = 4,
+            nextReviewAt = fixedNow + 3L * SrsScheduler.ONE_DAY_MS,
+            fsrsStability = 10.0,
+            fsrsDifficulty = 4.5,
+            fsrsState = FsrsState.REVIEW
+        )
+
+        val lanes = DailyReviewQueueSelector.selectReviewLanes(
+            allWords = listOf(rescueDue, rescueWaiting, regularDue1, regularDue2, regularFuture),
+            remainingQuota = 0,
+            nowMillis = fixedNow
+        )
+
+        // Rescue lane stays completely accessible despite remainingQuota == 0
+        assertEquals(listOf(1L, 2L), lanes.rescueWords.map { it.word.id })
+        assertEquals(listOf(1L), lanes.dueRescueWords.map { it.word.id })
+        assertEquals(listOf(2L), lanes.upcomingRescueWords.map { it.word.id })
+        assertEquals(fixedNow - 60_000L, lanes.earliestRescueDueAt)
+        assertEquals(fixedNow + 10L * 60_000L, lanes.earliestUpcomingRescueAt)
+
+        // Regular lane is capped at 0 and deferredBacklogCount reflects ONLY the 2 regular due words
+        assertTrue(lanes.regularDueWords.isEmpty())
+        assertEquals(2, lanes.totalRegularDueCount)
+        assertEquals(2, lanes.deferredBacklogCount)
+    }
 }

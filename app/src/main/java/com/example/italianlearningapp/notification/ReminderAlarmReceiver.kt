@@ -18,6 +18,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         val wordBody = intent.getStringExtra(SrsNotificationCoordinator.EXTRA_WORD_BODY)
         val wordId = intent.getLongExtra(SrsNotificationCoordinator.EXTRA_WORD_ID, -1L)
         val isTest = intent.getBooleanExtra(SrsNotificationCoordinator.EXTRA_IS_TEST, false)
+        val isRescueBatch = intent.getBooleanExtra(SrsNotificationCoordinator.EXTRA_IS_RESCUE_BATCH, false)
 
         val prefs = ReminderPreferences(appContext)
         val nowMillis = System.currentTimeMillis()
@@ -55,7 +56,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         }
 
         // FAST PATH (zero Room DB calls — respects foreground study session, snooze, active alert,
-        // quiet hours, and 15-minute cooldown before playing "keng").
+        // quiet hours, and 15-minute cooldown before playing "keng"; Rescue Batch bypasses daily cap).
         val decision = SrsNotificationCoordinator.evaluateFastPathAlarmDecision(
             nowMillis = nowMillis,
             isCountdownOnlyAlarm = isCountdownOnlyAlarm,
@@ -64,7 +65,8 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             snoozeUntilMillis = prefs.getSnoozeUntilMillis(),
             isDueAlertActive = ReviewNotificationHelper.isDueAlertNotificationActive(appContext),
             isReviewingInForeground = StudySessionState.isReviewingInForeground,
-            remainingDailyQuota = remainingDailyQuota
+            remainingDailyQuota = remainingDailyQuota,
+            isRescueBatch = isRescueBatch
         )
 
         if (decision.shouldClearSnooze) {
@@ -89,7 +91,8 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                         kengSoundEnabled = settings.kengSoundEnabled,
                         silentUpdate = false,
                         bypassForegroundSuppression = false,
-                        nowMillis = nowMillis
+                        nowMillis = nowMillis,
+                        openRescueOnly = isRescueBatch
                     )
                 }
             }
@@ -103,7 +106,8 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                         kengSoundEnabled = false,
                         silentUpdate = true,
                         bypassForegroundSuppression = false,
-                        nowMillis = nowMillis
+                        nowMillis = nowMillis,
+                        openRescueOnly = isRescueBatch
                     )
                 }
             }

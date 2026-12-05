@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.italianlearningapp.domain.FsrsState
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -23,8 +24,8 @@ import org.robolectric.annotation.Config
 
 /**
  * Headless Robolectric SQLite integration tests executing the real sequential Room migration chain
- * (v1 -> ... -> v8) against populated SQLite databases and verifying Room's v8 schema integrity,
- * full data preservation, FSRS-6 backfill accuracy, and valid subsequent FSRS-6 reviews.
+ * (v1 -> ... -> v9) against populated SQLite databases and verifying Room's v9 schema integrity,
+ * full data preservation, FSRS-6 backfill accuracy, and review_logs persistence + CASCADE delete.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -40,10 +41,10 @@ class AppDatabaseRealMigrationTest {
     }
 
     @Test
-    fun migrateV1ToV8PreservesSeededDataAndBackfillsFsrs() =
+    fun migrateV1ToV9PreservesSeededDataBackfillsFsrsAndCreatesReviewLogs() =
         runBlocking {
             val context = ApplicationProvider.getApplicationContext<Context>()
-            val dbName = "m18.db"
+            val dbName = "m19.db"
             createdDbNames += dbName
 
             val createdAt1 = 1_700_000_000_000L
@@ -195,6 +196,26 @@ class AppDatabaseRealMigrationTest {
                 assertEquals(FsrsState.REVIEW, nextAbitudine.fsrsState)
                 assertTrue(nextAbitudine.fsrsStability > 6.0)
                 assertTrue(nextAbitudine.intervalDays > 6)
+
+                // Verify v9 review_logs table works cleanly after full v1->v9 migration
+                val insertedLogId = migratedDb.reviewLogDao().insert(
+                    ReviewLogEntity(
+                        wordId = 1L,
+                        reviewedAt = nextReviewAt1,
+                        rating = ReviewRating.GOOD.grade,
+                        previousState = FsrsState.REVIEW,
+                        newState = nextParlare.fsrsState,
+                        elapsedDays = 14.0,
+                        scheduledDays = nextParlare.intervalDays.toDouble(),
+                        stabilityAfter = nextParlare.fsrsStability,
+                        difficultyAfter = nextParlare.fsrsDifficulty,
+                        exerciseType = ExerciseTypeKey.FLASHCARD
+                    )
+                )
+                assertTrue(insertedLogId > 0L)
+                val logs = migratedDb.reviewLogDao().observeAllLogs().first()
+                assertEquals(1, logs.size)
+                assertEquals(1L, logs.first().wordId)
             } finally {
                 migratedDb.close()
             }
@@ -350,6 +371,105 @@ class AppDatabaseRealMigrationTest {
                 assertEquals(FsrsState.REVIEW, nextSfumatura.fsrsState)
                 assertEquals(SrsScheduler.initialStability(ReviewRating.GOOD), nextSfumatura.fsrsStability, 1e-6)
                 assertTrue(nextSfumatura.intervalDays >= 1)
+            } finally {
+                migratedDb.close()
+            }
+        }
+
+    @Test
+    fun migrateV8ToV9CreatesReviewLogsWithCascadeDelete() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dbName = "m89.db"
+            createdDbNames += dbName
+
+            val now = 1_700_000_000_000L
+            openRawSqliteDatabase(context, dbName, version = 8) { db ->
+                createV1Schema(db)
+                AppDatabase.MIGRATION_1_2.migrate(db)
+                AppDatabase.MIGRATION_2_3.migrate(db)
+                AppDatabase.MIGRATION_3_4.migrate(db)
+                AppDatabase.MIGRATION_4_5.migrate(db)
+                AppDatabase.MIGRATION_5_6.migrate(db)
+                AppDatabase.MIGRATION_6_7.migrate(db)
+                AppDatabase.MIGRATION_7_8.migrate(db)
+
+                db.execSQL(
+                    """
+                    INSERT INTO words (id, italianWord, article, partOfSpeech, cefrLevel, meaningVi, nuanceNote, examplesJson, lemma, sensesJson, relatedWordsJson, prepositionGuideJson, enrichmentVersion, genderFormsJson, createdAt)
+                    VALUES (30, 'fiducia', 'la', 'sostantivo', 'B1', 'niềm tin', '', '[]', NULL, '[]', '[]', '', 0, '', ?)
+                    """.trimIndent(),
+                    arrayOf<Any>(now)
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO srs_progress (wordId, repetitions, easeFactor, intervalDays, nextReviewAt, lastReviewedAt, rememberCount, forgetCount, fsrsStability, fsrsDifficulty, fsrsState, lapses)
+                    VALUES (30, 3, 2.5, 8, ?, ?, 3, 0, 8.0, 5.0, 2, 0)
+                    """.trimIndent(),
+                    arrayOf<Any>(now, now - 8L * SrsScheduler.ONE_DAY_MS)
+                )
+            }
+
+            val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+                .addMigrations(*AppDatabase.ALL_MIGRATIONS)
+                .allowMainThreadQueries()
+                .build()
+
+            try {
+                // Existing v8 data survived untouched
+                val savedWord = migratedDb.wordDao().getAllWordsOnce().single()
+                assertEquals(30L, savedWord.word.id)
+                assertEquals("fiducia", savedWord.word.italianWord)
+                assertEquals(8.0, savedWord.srsProgress.fsrsStability, 1e-6)
+                assertEquals(FsrsState.REVIEW, savedWord.srsProgress.fsrsState)
+
+                // Insert two logs, verify observeLogsSince & deleteById
+                val oldLogId = migratedDb.reviewLogDao().insert(
+                    ReviewLogEntity(
+                        wordId = 30L,
+                        reviewedAt = now - 10L * SrsScheduler.ONE_DAY_MS,
+                        rating = ReviewRating.GOOD.grade,
+                        previousState = FsrsState.REVIEW,
+                        newState = FsrsState.REVIEW,
+                        elapsedDays = 4.0,
+                        scheduledDays = 8.0,
+                        stabilityAfter = 8.0,
+                        difficultyAfter = 5.0,
+                        exerciseType = ExerciseTypeKey.CLOZE_TYPING
+                    )
+                )
+                val recentLogId = migratedDb.reviewLogDao().insert(
+                    ReviewLogEntity(
+                        wordId = 30L,
+                        reviewedAt = now,
+                        rating = ReviewRating.EASY.grade,
+                        previousState = FsrsState.REVIEW,
+                        newState = FsrsState.REVIEW,
+                        elapsedDays = 8.0,
+                        scheduledDays = 20.0,
+                        stabilityAfter = 20.0,
+                        difficultyAfter = 4.5,
+                        exerciseType = ExerciseTypeKey.FLASHCARD
+                    )
+                )
+
+                assertEquals(2, migratedDb.reviewLogDao().observeAllLogs().first().size)
+                assertEquals(
+                    listOf(recentLogId),
+                    migratedDb.reviewLogDao().observeLogsSince(now - SrsScheduler.ONE_DAY_MS).first().map { it.id }
+                )
+
+                // Explicit deleteById removes only the specified row (Atomic Undo path)
+                migratedDb.reviewLogDao().deleteById(oldLogId)
+                assertEquals(
+                    listOf(recentLogId),
+                    migratedDb.reviewLogDao().observeAllLogs().first().map { it.id }
+                )
+
+                // Deleting the parent word triggers ForeignKey.CASCADE on review_logs
+                migratedDb.wordDao().deleteWordById(30L)
+                assertTrue(migratedDb.wordDao().getAllWordsOnce().isEmpty())
+                assertTrue(migratedDb.reviewLogDao().observeAllLogs().first().isEmpty())
             } finally {
                 migratedDb.close()
             }

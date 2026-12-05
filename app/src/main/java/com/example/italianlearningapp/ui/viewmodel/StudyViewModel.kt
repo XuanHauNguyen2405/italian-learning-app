@@ -2,6 +2,7 @@ package com.example.italianlearningapp.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.italianlearningapp.data.local.ExerciseTypeKey
 import com.example.italianlearningapp.data.local.SrsProgressEntity
 import com.example.italianlearningapp.data.local.StudyStreakPreferences
 import com.example.italianlearningapp.data.local.StudyStreakSnapshot
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.TimeZone
 
 data class StudyCardItem(
     val wordWithDetails: WordWithDetails,
@@ -30,6 +32,7 @@ data class StudyCardItem(
 data class StudyUiState(
     val isLoading: Boolean = true,
     val isPracticeOnly: Boolean = false,
+    val isRescueOnly: Boolean = false,
     val studyMode: StudyMode = StudyMode.MIXED,
     val currentExercise: StudyExercise = StudyExercise.Flashcard,
     val dueQueue: List<StudyCardItem> = emptyList(),
@@ -69,11 +72,13 @@ data class StudyUiState(
 
 private data class StudyUndoSnapshot(
     val previousProgress: SrsProgressEntity,
+    val insertedReviewLogId: Long?,
     val previousStreakSnapshot: StudyStreakSnapshot?,
     val previousQuotaSnapshot: DailyQuotaSnapshot?,
     val previousStreakCount: Int,
     val previousQueue: List<StudyCardItem>,
     val previousRequeuedWordIds: Set<Long>,
+    val previousSessionForgottenWordIds: Set<Long>,
     val previousCompletedCount: Int,
     val previousHasSwipedFirstCard: Boolean
 )
@@ -84,7 +89,8 @@ class StudyViewModel(
     private val reminderPreferences: ReminderPreferences? = null,
     private val studyModeProvider: () -> StudyMode = { StudyMode.MIXED },
     private val onStudyModeChanged: (StudyMode) -> Unit = {},
-    private val clockMillisProvider: () -> Long = { System.currentTimeMillis() }
+    private val clockMillisProvider: () -> Long = { System.currentTimeMillis() },
+    private val timeZone: TimeZone = TimeZone.getDefault()
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(StudyUiState())
@@ -92,12 +98,33 @@ class StudyViewModel(
 
     private val undoStack = ArrayDeque<StudyUndoSnapshot>()
     private var requeuedWordIds = emptySet<Long>()
+    private var sessionForgottenWordIds = emptySet<Long>()
     private var allWordsCache: List<WordWithDetails> = emptyList()
 
-    fun startSession(isPracticeOnly: Boolean = false) {
+    fun startSession(
+        isPracticeOnly: Boolean = false,
+        rescueOnly: Boolean = false
+    ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, isPracticeOnly = isPracticeOnly) }
             val now = clockMillisProvider()
+            // Flush any pending rescue alignment from a prior unfinished non-practice session
+            if (!_uiState.value.isPracticeOnly && sessionForgottenWordIds.isNotEmpty()) {
+                val pending = sessionForgottenWordIds
+                sessionForgottenWordIds = emptySet()
+                repository.alignRescueBatch(
+                    wordIds = pending,
+                    targetNextReviewAt = now + SrsScheduler.RESCUE_BATCH_DELAY_MILLIS
+                )
+            }
+
+            val requestedRescueOnly = !isPracticeOnly && rescueOnly
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    isPracticeOnly = isPracticeOnly,
+                    isRescueOnly = requestedRescueOnly
+                )
+            }
             if (!isPracticeOnly) {
                 streakPreferences?.refresh(now)
                 reminderPreferences?.refreshDailyQuota(now)
@@ -112,19 +139,37 @@ class StudyViewModel(
             }
 
             val desiredRetention = currentDesiredRetention()
-            val sessionWords = if (isPracticeOnly) {
-                ExerciseEngine.selectQuickPracticeWords(allWordsCache, limit = 5)
-            } else {
-                val remainingQuota = reminderPreferences?.remainingDailyQuota(now) ?: Int.MAX_VALUE
-                DailyReviewQueueSelector.selectForToday(
-                    dueWords = repository.getDueWordsOnce(now),
-                    remainingQuota = remainingQuota,
-                    nowMillis = now
-                ).todayDueWords
+            var effectiveRescueOnly = requestedRescueOnly
+            val sessionWords = when {
+                isPracticeOnly -> ExerciseEngine.selectQuickPracticeWords(allWordsCache, limit = 5)
+                requestedRescueOnly -> {
+                    DailyReviewQueueSelector.selectReviewLanes(
+                        allWords = allWordsCache,
+                        remainingQuota = Int.MAX_VALUE,
+                        nowMillis = now
+                    ).rescueWords
+                }
+                else -> {
+                    val remainingQuota = reminderPreferences?.remainingDailyQuota(now) ?: Int.MAX_VALUE
+                    val lanes = DailyReviewQueueSelector.selectReviewLanes(
+                        allWords = allWordsCache,
+                        remainingQuota = remainingQuota,
+                        nowMillis = now
+                    )
+                    if (lanes.regularDueWords.isNotEmpty()) {
+                        lanes.regularDueWords
+                    } else if (lanes.dueRescueWords.isNotEmpty()) {
+                        effectiveRescueOnly = true
+                        lanes.dueRescueWords
+                    } else {
+                        emptyList()
+                    }
+                }
             }
 
             undoStack.clear()
             requeuedWordIds = emptySet()
+            sessionForgottenWordIds = emptySet()
 
             val queueItems = sessionWords.map { StudyCardItem(wordWithDetails = it) }
             val firstWord = queueItems.firstOrNull()?.wordWithDetails
@@ -146,6 +191,7 @@ class StudyViewModel(
             _uiState.value = StudyUiState(
                 isLoading = false,
                 isPracticeOnly = isPracticeOnly,
+                isRescueOnly = effectiveRescueOnly,
                 studyMode = effectiveMode,
                 currentExercise = firstExercise,
                 dueQueue = queueItems,
@@ -158,6 +204,27 @@ class StudyViewModel(
                 ratingPreviews = firstRatingPreviews,
                 canUndo = false,
                 hasSwipedFirstCard = false
+            )
+        }
+    }
+
+    /**
+     * Aligns any `LEARNING` / `RELEARNING` words forgotten during the active normal SRS session
+     * to a single unified near-term Rescue Batch timestamp (`now + 15 minutes`). Safe to invoke
+     * repeatedly on session completion, back navigation, or `ON_PAUSE`.
+     */
+    fun finalizeSessionIfNeeded() {
+        val currentState = _uiState.value
+        if (currentState.isPracticeOnly) return
+        val pendingIds = sessionForgottenWordIds
+        if (pendingIds.isEmpty()) return
+
+        sessionForgottenWordIds = emptySet()
+        val alignTargetMillis = clockMillisProvider() + SrsScheduler.RESCUE_BATCH_DELAY_MILLIS
+        viewModelScope.launch {
+            repository.alignRescueBatch(
+                wordIds = pendingIds,
+                targetNextReviewAt = alignTargetMillis
             )
         }
     }
@@ -234,33 +301,65 @@ class StudyViewModel(
                 return@launch
             }
 
-            // Capture SRS progress, streak, and daily quota snapshots before mutating state
+            // Capture pre-review snapshots before mutating Room, streak, or daily quota
             val preReviewStreakSnapshot = streakPreferences?.captureSnapshot()
             val preReviewQuotaSnapshot = reminderPreferences?.captureDailyQuotaSnapshot(now)
+            val preReviewRequeuedIds = requeuedWordIds
+            val preReviewForgottenIds = sessionForgottenWordIds
+
+            val settings = reminderPreferences?.getSettings(now)
+            val desiredRetention = settings?.desiredRetention
+                ?: SrsScheduler.DEFAULT_DESIRED_RETENTION
+            val exerciseTypeKey = ExerciseTypeKey.fromExercise(currentState.currentExercise)
+            val recorded = repository.recordReviewWithLog(
+                progress = wordDetails.srsProgress,
+                rating = rating,
+                now = now,
+                desiredRetention = desiredRetention,
+                alignRememberedToDayCohort = true,
+                quietHoursEnabled = settings?.quietHoursEnabled ?: false,
+                quietHoursEndHour = settings?.quietHoursEnd?.hour ?: SrsScheduler.DEFAULT_COHORT_HOUR,
+                quietHoursEndMinute = settings?.quietHoursEnd?.minute ?: SrsScheduler.DEFAULT_COHORT_MINUTE,
+                timeZone = timeZone,
+                exerciseType = exerciseTypeKey
+            )
+            val updatedProgress = recorded.updatedProgress
+
             undoStack.addLast(
                 StudyUndoSnapshot(
                     previousProgress = wordDetails.srsProgress,
+                    insertedReviewLogId = recorded.reviewLogId,
                     previousStreakSnapshot = preReviewStreakSnapshot,
                     previousQuotaSnapshot = preReviewQuotaSnapshot,
                     previousStreakCount = currentState.currentStreak,
                     previousQueue = currentState.dueQueue,
-                    previousRequeuedWordIds = requeuedWordIds,
+                    previousRequeuedWordIds = preReviewRequeuedIds,
+                    previousSessionForgottenWordIds = preReviewForgottenIds,
                     previousCompletedCount = currentState.completedCount,
                     previousHasSwipedFirstCard = currentState.hasSwipedFirstCard
                 )
             )
 
-            val desiredRetention = currentDesiredRetention()
-            val updatedProgress = repository.recordReview(
-                progress = wordDetails.srsProgress,
-                rating = rating,
-                now = now,
-                desiredRetention = desiredRetention
-            )
-            reminderPreferences?.recordReviewedWordToday(
-                wordId = wordDetails.word.id,
-                nowMillis = now
-            )
+            // Rescue Cohort reviews are strictly exempt from daily review quota slots
+            val isRescueReview = currentState.isRescueOnly ||
+                DailyReviewQueueSelector.isRescueWord(wordDetails.srsProgress)
+            if (!isRescueReview) {
+                reminderPreferences?.recordReviewedWordToday(
+                    wordId = wordDetails.word.id,
+                    nowMillis = now
+                )
+            }
+
+            // Track words still in LEARNING/RELEARNING after rating AGAIN for unified session-end batching
+            sessionForgottenWordIds = if (
+                rating == ReviewRating.AGAIN ||
+                DailyReviewQueueSelector.isRescueWord(updatedProgress)
+            ) {
+                sessionForgottenWordIds + wordDetails.word.id
+            } else {
+                sessionForgottenWordIds - wordDetails.word.id
+            }
+
             val updatedStreak = streakPreferences?.recordReviewCompleted(now)?.currentStreak
                 ?: currentState.currentStreak
 
@@ -282,6 +381,16 @@ class StudyViewModel(
                 currentState.completedCount
             } else {
                 currentState.completedCount + 1
+            }
+
+            // When the session finishes naturally, unify all remaining forgotten words into one 15-min Rescue Batch
+            if (nextQueue.isEmpty() && sessionForgottenWordIds.isNotEmpty()) {
+                val pendingRescueIds = sessionForgottenWordIds
+                sessionForgottenWordIds = emptySet()
+                repository.alignRescueBatch(
+                    wordIds = pendingRescueIds,
+                    targetNextReviewAt = now + SrsScheduler.RESCUE_BATCH_DELAY_MILLIS
+                )
             }
 
             val nextWord = nextQueue.firstOrNull()?.wordWithDetails
@@ -329,7 +438,10 @@ class StudyViewModel(
         viewModelScope.launch {
             val now = clockMillisProvider()
             val desiredRetention = currentDesiredRetention()
-            repository.restoreSrsProgress(snapshot.previousProgress)
+            repository.restoreSrsProgress(
+                progress = snapshot.previousProgress,
+                reviewLogIdToDelete = snapshot.insertedReviewLogId
+            )
             val restoredStreakState = snapshot.previousStreakSnapshot?.let { streakSnap ->
                 streakPreferences?.restoreSnapshot(streakSnap, now)
             }
@@ -337,6 +449,7 @@ class StudyViewModel(
                 reminderPreferences?.restoreDailyQuotaSnapshot(quotaSnap, now)
             }
             requeuedWordIds = snapshot.previousRequeuedWordIds
+            sessionForgottenWordIds = snapshot.previousSessionForgottenWordIds
 
             val restoredWord = snapshot.previousQueue.firstOrNull()?.wordWithDetails
             val restoredPreview = restoredWord?.let {

@@ -6,6 +6,7 @@ import com.example.italianlearningapp.data.local.WordDao
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.repository.WordRepository
+import com.example.italianlearningapp.domain.FsrsState
 import com.example.italianlearningapp.domain.MemoryLevel
 import com.example.italianlearningapp.notification.ReminderPreferences
 import com.example.italianlearningapp.notification.ReminderPreferencesDailyQuotaTest.InMemoryReminderStorage
@@ -327,6 +328,87 @@ class HomeViewModelTest {
             assertEquals(13, nextDayState.deferredBacklogCount)
 
             tickerJob.cancel()
+            uiJob.cancel()
+        }
+
+    @Test
+    fun `rescue cohort stays visible at zero daily quota, excludes rescue from backlog, and flips dueRescueCount at 00_00 without re-aggregating on 1s ticks`() =
+        runTest(testDispatcher) {
+            val tz = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+            val baseNow = Calendar.getInstance(tz).apply {
+                set(2026, Calendar.DECEMBER, 5, 20, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            var now = baseNow
+            val rescueDueAt = baseNow + 3_000L
+
+            val reminderPrefs = ReminderPreferences(
+                storage = InMemoryReminderStorage(),
+                timeZone = tz,
+                clockMillisProvider = { now }
+            )
+            reminderPrefs.setDailyReviewLimit(2)
+            reminderPrefs.recordReviewedWordToday(501L, now)
+            reminderPrefs.recordReviewedWordToday(502L, now)
+
+            val rescueWords = (1L..3L).map { id ->
+                wordItem(id = id, italian = "dimenticato_$id", nextReviewAt = rescueDueAt).let { item ->
+                    item.copy(
+                        srsProgress = item.srsProgress.copy(
+                            fsrsState = FsrsState.RELEARNING,
+                            fsrsStability = 1.8,
+                            fsrsDifficulty = 7.0
+                        )
+                    )
+                }
+            }
+            val regularDeferred = (10L..14L).map { id ->
+                wordItem(id = id, italian = "regolare_$id", nextReviewAt = baseNow - 60_000L)
+            }
+
+            val viewModel = HomeViewModel(
+                repository = WordRepository(wordDao = FakeWordDao(rescueWords + regularDeferred)),
+                reminderPreferences = reminderPrefs,
+                clockMillisProvider = { now },
+                timeZone = tz,
+                tickerIntervalMs = 1_000L
+            )
+
+            val uiJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                viewModel.uiState.collect {}
+            }
+            val rescueTickerJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                viewModel.rescueCountdownState.collect {}
+            }
+            runCurrent()
+
+            val initial = viewModel.uiState.value
+            assertTrue(initial.isDailyGoalReached)
+            assertEquals(3, initial.rescueWords.size)
+            assertEquals(0, initial.dueRescueCount)
+            assertEquals(3, initial.upcomingRescueCount)
+            assertEquals(rescueDueAt, initial.earliestRescueDueAt)
+            // Only the 5 regular words belong to tomorrow's deferred backlog (never the 3 rescue words)
+            assertEquals(5, initial.deferredBacklogCount)
+            assertEquals("00:03", viewModel.rescueCountdownState.value.formattedCountdown)
+            val baselineRuns = viewModel.aggregationRunCount
+
+            // 1s ticks update rescueCountdownState without re-aggregating uiState
+            now = baseNow + 1_000L
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals("00:02", viewModel.rescueCountdownState.value.formattedCountdown)
+            assertEquals(baselineRuns, viewModel.aggregationRunCount)
+
+            // Crossing rescueDueAt flips dueRescueCount from 0 -> 3 automatically
+            now = rescueDueAt
+            advanceTimeBy(2_000L)
+            runCurrent()
+            assertEquals(3, viewModel.uiState.value.dueRescueCount)
+            assertEquals(0, viewModel.uiState.value.upcomingRescueCount)
+            assertEquals(5, viewModel.uiState.value.deferredBacklogCount)
+
+            rescueTickerJob.cancel()
             uiJob.cancel()
         }
 

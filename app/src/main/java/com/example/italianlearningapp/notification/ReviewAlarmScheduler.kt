@@ -18,7 +18,8 @@ data class AlarmNotificationPayload(
     val wordTitle: String,
     val wordBody: String,
     val wordId: Long,
-    val isTest: Boolean = false
+    val isTest: Boolean = false,
+    val isRescueBatch: Boolean = false
 )
 
 /**
@@ -287,6 +288,7 @@ object ReviewAlarmScheduler {
             putExtra(SrsNotificationCoordinator.EXTRA_WORD_BODY, payload.wordBody)
             putExtra(SrsNotificationCoordinator.EXTRA_WORD_ID, payload.wordId)
             putExtra(SrsNotificationCoordinator.EXTRA_IS_TEST, payload.isTest)
+            putExtra(SrsNotificationCoordinator.EXTRA_IS_RESCUE_BATCH, payload.isRescueBatch)
         }
         return PendingIntent.getBroadcast(
             context,

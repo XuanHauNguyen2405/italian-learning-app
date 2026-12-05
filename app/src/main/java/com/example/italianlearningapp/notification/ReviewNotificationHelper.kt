@@ -44,6 +44,7 @@ object ReviewNotificationHelper {
     const val LIVE_COUNTDOWN_NOTIFICATION_ID = 1002
 
     const val EXTRA_OPEN_STUDY = "extra_open_study"
+    const val EXTRA_OPEN_RESCUE_ONLY = "extra_open_rescue_only"
 
     private const val ACTION_REQUEST_CODE_GOOD = 101
     private const val ACTION_REQUEST_CODE_AGAIN = 102
@@ -163,7 +164,8 @@ object ReviewNotificationHelper {
         priorityDueWord: WordWithDetails? = null,
         earliestNextReviewAt: Long?,
         upcomingBatchCount: Int,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        isRescueBatch: Boolean = false
     ): Boolean {
         val appContext = context.applicationContext
         createNotificationChannels(appContext)
@@ -213,6 +215,27 @@ object ReviewNotificationHelper {
                     .setShowWhen(false)
                     .setUsesChronometer(false)
                     .setContentIntent(homePendingIntent)
+            }
+
+            // Rescue Batch waiting on 15-minute cooldown — targeted rescue countdown copy
+            isRescueBatch -> {
+                val rescuePendingIntent = createOpenAppPendingIntent(
+                    context = appContext,
+                    requestCode = CONTENT_REQUEST_CODE_LIVE_STUDY,
+                    openStudyDirectly = true,
+                    openRescueOnly = true
+                )
+                val safeBatchCount = upcomingBatchCount.coerceAtLeast(1)
+                val remainingMinutes = ((remainingMillis + 59_999L) / 60_000L).coerceAtLeast(1L)
+
+                builder
+                    .setContentTitle("⏳ Nhắc lại $safeBatchCount từ vừa quên")
+                    .setContentText("Còn ${remainingMinutes}p • Nhắc lại $safeBatchCount từ vừa quên")
+                    .setShowWhen(true)
+                    .setUsesChronometer(true)
+                    .setChronometerCountDown(true)
+                    .setWhen(earliestNextReviewAt)
+                    .setContentIntent(rescuePendingIntent)
             }
 
             // Case 2: Upcoming review within 24 hours — zero-battery native chronometer countdown
@@ -496,6 +519,13 @@ object ReviewNotificationHelper {
         return title to bodyText
     }
 
+    internal fun buildRescueAlertTitleAndBody(rescueCount: Int): Pair<String, String> {
+        val safeCount = rescueCount.coerceAtLeast(1)
+        val title = "Ôn lại $safeCount từ vừa quên"
+        val body = "Chốt lại ngay để đưa vào nhóm đã nhớ!"
+        return title to body
+    }
+
     /**
      * Fast-path Channel B alert (zero Room DB calls): posts immediately on the first lines of
      * ReminderAlarmReceiver.onReceive() using pre-packaged Intent extras, or updates an existing
@@ -510,7 +540,8 @@ object ReviewNotificationHelper {
         kengSoundEnabled: Boolean,
         silentUpdate: Boolean = false,
         bypassForegroundSuppression: Boolean = false,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        openRescueOnly: Boolean = false
     ): Boolean {
         if (!bypassForegroundSuppression && StudySessionState.isReviewingInForeground) {
             return false
@@ -534,7 +565,8 @@ object ReviewNotificationHelper {
         val contentPendingIntent = createOpenAppPendingIntent(
             context = appContext,
             requestCode = CONTENT_REQUEST_CODE_ALERT,
-            openStudyDirectly = true
+            openStudyDirectly = true,
+            openRescueOnly = openRescueOnly
         )
         val rememberedPendingIntent = createReviewActionPendingIntent(
             context = appContext,
@@ -609,7 +641,8 @@ object ReviewNotificationHelper {
         forceDemoIfEmpty: Boolean = false,
         silentUpdate: Boolean = false,
         bypassForegroundSuppression: Boolean = forceDemoIfEmpty,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        isRescueBatch: Boolean = false
     ): Boolean {
         if (!bypassForegroundSuppression && StudySessionState.isReviewingInForeground) {
             return false
@@ -626,21 +659,44 @@ object ReviewNotificationHelper {
         val settings = prefs.refreshDailyQuota(nowMillis)
         val kengSoundEnabled = settings.kengSoundEnabled
         val remainingQuota = settings.remainingDailyQuota()
+
+        val wordDao = AppDatabase.getInstance(appContext).wordDao()
+        val allWords = wordDao.getAllWordsOnce()
+        val lanes = DailyReviewQueueSelector.selectReviewLanes(
+            allWords = allWords,
+            remainingQuota = remainingQuota,
+            nowMillis = nowMillis
+        )
+
+        if (isRescueBatch || (!forceDemoIfEmpty && lanes.dueRescueWords.isNotEmpty() && !settings.isDailyLimitUnlimited && remainingQuota <= 0)) {
+            val dueRescue = lanes.dueRescueWords
+            if (dueRescue.isEmpty() && !forceDemoIfEmpty) {
+                return false
+            }
+            val topRescue = SrsNotificationCoordinator.selectPriorityDueWord(dueRescue)
+            val (title, bodyText) = buildRescueAlertTitleAndBody(dueRescue.size.coerceAtLeast(1))
+            return showPrepackagedDueAlert(
+                context = appContext,
+                title = title,
+                body = bodyText,
+                wordId = topRescue?.word?.id ?: -1L,
+                kengSoundEnabled = kengSoundEnabled,
+                silentUpdate = silentUpdate,
+                bypassForegroundSuppression = bypassForegroundSuppression,
+                nowMillis = nowMillis,
+                openRescueOnly = true
+            )
+        }
+
         if (!forceDemoIfEmpty && !settings.isDailyLimitUnlimited && remainingQuota <= 0) {
             cancelReviewNotification(appContext)
             return false
         }
 
-        val wordDao = AppDatabase.getInstance(appContext).wordDao()
-        val allDueWords = wordDao.getDueWordsOnce(nowMillis)
         val dueWords = if (forceDemoIfEmpty && remainingQuota <= 0) {
-            allDueWords
+            wordDao.getDueWordsOnce(nowMillis)
         } else {
-            DailyReviewQueueSelector.selectForToday(
-                dueWords = allDueWords,
-                remainingQuota = remainingQuota,
-                nowMillis = nowMillis
-            ).todayDueWords
+            lanes.regularDueWords
         }
 
         val targetDetails = SrsNotificationCoordinator.selectPriorityDueWord(dueWords)
@@ -665,7 +721,8 @@ object ReviewNotificationHelper {
             kengSoundEnabled = kengSoundEnabled,
             silentUpdate = silentUpdate,
             bypassForegroundSuppression = bypassForegroundSuppression,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            openRescueOnly = false
         )
     }
 
@@ -684,13 +741,15 @@ object ReviewNotificationHelper {
     private fun createOpenAppPendingIntent(
         context: Context,
         requestCode: Int,
-        openStudyDirectly: Boolean
+        openStudyDirectly: Boolean,
+        openRescueOnly: Boolean = false
     ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_STUDY, openStudyDirectly)
+            putExtra(EXTRA_OPEN_RESCUE_ONLY, openRescueOnly)
         }
         return PendingIntent.getActivity(
             context,

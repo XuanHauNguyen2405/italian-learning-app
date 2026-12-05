@@ -33,8 +33,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LocalFireDepartment
@@ -49,6 +51,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +67,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.italianlearningapp.domain.MemoryLevel
+import com.example.italianlearningapp.domain.RetentionAnalyticsSummary
+import com.example.italianlearningapp.domain.RetentionInsightStatus
 import com.example.italianlearningapp.notification.ReviewNotificationHelper
 import com.example.italianlearningapp.ui.components.ChunkyButton
 import com.example.italianlearningapp.ui.theme.AppTheme
@@ -73,10 +80,12 @@ import com.example.italianlearningapp.ui.theme.OnActionGreen
 import com.example.italianlearningapp.ui.theme.OnSunnyYellow
 import com.example.italianlearningapp.ui.viewmodel.CountdownTickerUiState
 import com.example.italianlearningapp.ui.viewmodel.HomeUiState
+import com.example.italianlearningapp.ui.viewmodel.RescueCountdownUiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun DashboardScreen(
@@ -84,16 +93,23 @@ fun DashboardScreen(
     countdownStateFlow: StateFlow<CountdownTickerUiState>,
     streakDays: Int,
     onStartStudy: () -> Unit,
+    onStartRescueStudy: () -> Unit = {},
     onStartQuickPractice: () -> Unit = {},
     onAddDailyBonusQuota: () -> Unit = {},
     onSelectMemoryLevel: (MemoryLevel) -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit,
+    rescueCountdownStateFlow: StateFlow<RescueCountdownUiState> = MutableStateFlow(RescueCountdownUiState()),
+    retentionSummaryFlow: StateFlow<RetentionAnalyticsSummary> = MutableStateFlow(RetentionAnalyticsSummary()),
     modifier: Modifier = Modifier
 ) {
     DashboardScreenContent(
         totalCount = uiState.totalCount,
         dueCount = uiState.dueCount,
+        rescueWordsCount = uiState.rescueWords.size,
+        dueRescueCount = uiState.dueRescueCount,
+        upcomingRescueCount = uiState.upcomingRescueCount,
+        earliestRescueDueAt = uiState.earliestRescueDueAt,
         deferredBacklogCount = uiState.deferredBacklogCount,
         effectiveDailyLimit = uiState.effectiveDailyLimit,
         reviewedTodayCount = uiState.reviewedTodayCount,
@@ -105,7 +121,10 @@ fun DashboardScreen(
         earliestUpcomingReviewAt = uiState.earliestUpcomingReviewAt,
         nextBatchCount = uiState.nextBatchCount,
         countdownStateFlow = countdownStateFlow,
+        rescueCountdownStateFlow = rescueCountdownStateFlow,
+        retentionSummaryFlow = retentionSummaryFlow,
         onStartStudy = onStartStudy,
+        onStartRescueStudy = onStartRescueStudy,
         onStartQuickPractice = onStartQuickPractice,
         onAddDailyBonusQuota = onAddDailyBonusQuota,
         onSelectMemoryLevel = onSelectMemoryLevel,
@@ -129,6 +148,13 @@ fun DashboardScreenContent(
     onSelectMemoryLevel: (MemoryLevel) -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit,
+    rescueWordsCount: Int = 0,
+    dueRescueCount: Int = 0,
+    upcomingRescueCount: Int = 0,
+    earliestRescueDueAt: Long? = null,
+    rescueCountdownStateFlow: StateFlow<RescueCountdownUiState> = MutableStateFlow(RescueCountdownUiState()),
+    retentionSummaryFlow: StateFlow<RetentionAnalyticsSummary> = MutableStateFlow(RetentionAnalyticsSummary()),
+    onStartRescueStudy: () -> Unit = {},
     deferredBacklogCount: Int = 0,
     effectiveDailyLimit: Int = 20,
     reviewedTodayCount: Int = 0,
@@ -166,6 +192,18 @@ fun DashboardScreenContent(
             onSelectMemoryLevel = onSelectMemoryLevel
         )
 
+        // Dedicated Rescue Cohort lane (always visible when forgotten words exist, even after daily goal)
+        if (rescueWordsCount > 0) {
+            RescueCohortCard(
+                rescueWordsCount = rescueWordsCount,
+                dueRescueCount = dueRescueCount,
+                upcomingRescueCount = upcomingRescueCount,
+                earliestRescueDueAt = earliestRescueDueAt,
+                rescueCountdownStateFlow = rescueCountdownStateFlow,
+                onStartRescueStudy = onStartRescueStudy
+            )
+        }
+
         // Golden Time ("Thời điểm vàng") Callout Card
         GoldenTimeCalloutCard(
             totalCount = totalCount,
@@ -185,7 +223,119 @@ fun DashboardScreenContent(
             onSeedSampleWords = onSeedSampleWords
         )
 
+        // Compact, tappable True Retention analytics card (isolated from 1-second countdown tickers)
+        RetentionSummaryCard(
+            retentionSummaryFlow = retentionSummaryFlow
+        )
+
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun RetentionSummaryCard(
+    retentionSummaryFlow: StateFlow<RetentionAnalyticsSummary>
+) {
+    val colors = AppTheme.colors
+    val summary by retentionSummaryFlow.collectAsStateWithLifecycle()
+    var showRetentionSheet by rememberSaveable { mutableStateOf(false) }
+
+    val targetPct = (summary.desiredRetention * 100.0).roundToInt()
+    val primaryRetention = summary.primaryTrueRetention
+    val metricColor = when (summary.insightStatus) {
+        RetentionInsightStatus.ON_TARGET -> colors.primaryGreen
+        RetentionInsightStatus.ABOVE_TARGET -> colors.skyBlue
+        RetentionInsightStatus.BELOW_TARGET -> colors.warmOrange
+        RetentionInsightStatus.INSUFFICIENT_DATA -> colors.textSecondary
+    }
+    val metricText = if (primaryRetention != null) {
+        "${(primaryRetention * 100.0).roundToInt()}% / Mục tiêu $targetPct%"
+    } else {
+        "Cần thêm ${summary.remainingSamplesNeeded} lượt ôn"
+    }
+
+    Surface(
+        onClick = { showRetentionSheet = true },
+        color = colors.cardSurface,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.5.dp, colors.cardBorder),
+        shadowElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(metricColor.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoGraph,
+                    contentDescription = null,
+                    tint = metricColor,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Hiệu quả ghi nhớ (True Retention)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = metricText,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontFeatureSettings = "tnum"
+                    ),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = metricColor
+                )
+            }
+
+            Surface(
+                color = colors.elevatedSurface,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, colors.cardBorder)
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Xem chi tiết",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textSecondary
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showRetentionSheet) {
+        RetentionStatsSheet(
+            summary = summary,
+            onDismiss = { showRetentionSheet = false }
+        )
     }
 }
 
@@ -511,6 +661,139 @@ private fun MemoryLevelsBarChartCard(
             }
         }
     }
+}
+
+@Composable
+private fun RescueCohortCard(
+    rescueWordsCount: Int,
+    dueRescueCount: Int,
+    upcomingRescueCount: Int,
+    earliestRescueDueAt: Long?,
+    rescueCountdownStateFlow: StateFlow<RescueCountdownUiState>,
+    onStartRescueStudy: () -> Unit
+) {
+    val colors = AppTheme.colors
+
+    if (dueRescueCount > 0) {
+        val bannerBg = if (colors.isDark) Color(0xFF2F1F18) else Color(0xFFFFF1E6)
+        val bannerBorder = colors.warmOrange.copy(alpha = if (colors.isDark) 0.65f else 0.75f)
+        Surface(
+            color = bannerBg,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.5.dp, bannerBorder),
+            shadowElevation = 4.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "🔥 Ôn lại $dueRescueCount từ vừa quên",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Nhớ lại lần này để ghép chung vào đợt ôn sau 1 ngày",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+                ChunkyButton(
+                    onClick = onStartRescueStudy,
+                    containerColor = colors.warmOrange,
+                    depthColor = colors.warmOrangeDepth,
+                    contentColor = Color.White,
+                    minHeight = 52.dp,
+                    cornerRadius = 16.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Ôn ngay $dueRescueCount từ",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+        }
+    } else if (upcomingRescueCount > 0) {
+        val waitingBg = if (colors.isDark) Color(0xFF282119) else Color(0xFFFFF6EC)
+        val waitingBorder = colors.warmOrange.copy(alpha = 0.45f)
+        Surface(
+            color = waitingBg,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.2.dp, waitingBorder),
+            shadowElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                RescueWaitingCountdownText(
+                    rescueCountdownStateFlow = rescueCountdownStateFlow,
+                    fallbackTargetDueAt = earliestRescueDueAt,
+                    fallbackRescueCount = rescueWordsCount,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Surface(
+                    onClick = onStartRescueStudy,
+                    color = colors.warmOrange.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colors.warmOrange.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = "Ôn luôn ngay",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.warmOrange,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Isolated composable scope so 1-second rescue cooldown ticks recompose ONLY this text node.
+ */
+@Composable
+private fun RescueWaitingCountdownText(
+    rescueCountdownStateFlow: StateFlow<RescueCountdownUiState>,
+    fallbackTargetDueAt: Long?,
+    fallbackRescueCount: Int,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+    val ticker by rescueCountdownStateFlow.collectAsStateWithLifecycle()
+    val count = if (ticker.rescueCount > 0) ticker.rescueCount else fallbackRescueCount
+    val formatted = ticker.formattedCountdown.ifEmpty {
+        val remaining = fallbackTargetDueAt?.let { (it - System.currentTimeMillis()).coerceAtLeast(0L) } ?: 0L
+        formatLiveCountdownDuration(remaining)
+    }
+
+    Text(
+        text = "⏳ $count từ vừa quên sẽ nhắc sau $formatted",
+        style = MaterialTheme.typography.labelLarge.copy(
+            fontFeatureSettings = "tnum"
+        ),
+        fontWeight = FontWeight.Bold,
+        color = colors.textPrimary,
+        modifier = modifier
+    )
 }
 
 private enum class GoldenTimeCardState {

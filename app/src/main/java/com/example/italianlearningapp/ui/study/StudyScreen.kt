@@ -47,6 +47,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -110,6 +111,7 @@ import kotlin.math.abs
 fun StudyScreen(
     viewModel: StudyViewModel,
     isPracticeOnly: Boolean = false,
+    rescueOnly: Boolean = false,
     onNavigateBack: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onSpeakWord: (String, String?) -> Unit,
@@ -122,8 +124,14 @@ fun StudyScreen(
     onSaveEditedWord: ((WordEntity, VerbConjugationEntity?) -> Unit)? = null,
     onDeleteWord: ((Long) -> Unit)? = null
 ) {
-    LaunchedEffect(isPracticeOnly) {
-        viewModel.startSession(isPracticeOnly = isPracticeOnly)
+    LaunchedEffect(isPracticeOnly, rescueOnly) {
+        viewModel.startSession(isPracticeOnly = isPracticeOnly, rescueOnly = rescueOnly)
+    }
+
+    DisposableEffect(viewModel) {
+        onDispose {
+            viewModel.finalizeSessionIfNeeded()
+        }
     }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -136,7 +144,10 @@ fun StudyScreen(
         queuedRelatedNormalizedKeys = queuedRelatedNormalizedKeys,
         onOpenExistingRelatedWord = { existing -> inspectedRelatedWord = existing },
         onEnqueueRelatedWord = onEnqueueRelatedWord,
-        onNavigateBack = onNavigateBack,
+        onNavigateBack = {
+            viewModel.finalizeSessionIfNeeded()
+            onNavigateBack()
+        },
         onSelectStudyMode = viewModel::selectStudyMode,
         onFlipCard = viewModel::flipCard,
         onRateCard = viewModel::rateCurrentCard,
@@ -273,6 +284,27 @@ fun StudyScreenContent(
                     contentAlignment = Alignment.Center
                 ) {
                     PracticeOnlyBanner()
+                }
+            } else if (uiState.isRescueOnly) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        color = colors.warmOrange.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, colors.warmOrange.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "🔥 Ôn lại từ vừa quên • Không trừ hạn mức hôm nay",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.warmOrange,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
                 }
             }
 

@@ -5,6 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 
 class SrsSchedulerTest {
 
@@ -243,5 +245,52 @@ class SrsSchedulerTest {
         assertEquals("4.5 ngày", SrsScheduler.formatStabilityLabel(4.5))
         assertEquals("14 ngày", SrsScheduler.formatStabilityLabel(14.2))
         assertEquals("2.0 tháng", SrsScheduler.formatStabilityLabel(60.0))
+    }
+
+    @Test
+    fun `alignRememberedCohortTimestamp merges main-session and rescued words into one clean morning cohort`() {
+        val tz = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        fun localTime(day: Int, hour: Int, minute: Int): Long = Calendar.getInstance(tz).apply {
+            set(2026, Calendar.DECEMBER, day, hour, minute, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val mainSessionTime = localTime(day = 5, hour = 19, minute = 42)
+        val rescueSessionTime = localTime(day = 5, hour = 20, minute = 11)
+        val expectedDefaultCohort = localTime(day = 6, hour = 8, minute = 0)
+        val expectedQuietEndCohort = localTime(day = 6, hour = 7, minute = 30)
+
+        // Default (Quiet Hours off): both align to tomorrow 08:00
+        assertEquals(
+            expectedDefaultCohort,
+            SrsScheduler.alignRememberedCohortTimestamp(
+                nowMillis = mainSessionTime,
+                intervalDays = 1,
+                quietHoursEnabled = false,
+                timeZone = tz
+            )
+        )
+        assertEquals(
+            expectedDefaultCohort,
+            SrsScheduler.alignRememberedCohortTimestamp(
+                nowMillis = rescueSessionTime,
+                intervalDays = 1,
+                quietHoursEnabled = false,
+                timeZone = tz
+            )
+        )
+
+        // Quiet Hours enabled (end 07:30): both align to tomorrow 07:30
+        assertEquals(
+            expectedQuietEndCohort,
+            SrsScheduler.alignRememberedCohortTimestamp(
+                nowMillis = rescueSessionTime,
+                intervalDays = 1,
+                quietHoursEnabled = true,
+                quietHoursEndHour = 7,
+                quietHoursEndMinute = 30,
+                timeZone = tz
+            )
+        )
     }
 }

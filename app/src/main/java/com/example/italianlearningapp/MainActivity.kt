@@ -86,10 +86,14 @@ private enum class MainTab(
     SETTINGS("Cài đặt", Icons.Rounded.Settings)
 }
 
+private data class PendingStudyLaunch(
+    val rescueOnly: Boolean = false
+)
+
 class MainActivity : ComponentActivity() {
 
-    private val _openStudyRequest = MutableStateFlow(false)
-    private val openStudyRequest: StateFlow<Boolean> = _openStudyRequest.asStateFlow()
+    private val _openStudyRequest = MutableStateFlow<PendingStudyLaunch?>(null)
+    private val openStudyRequest: StateFlow<PendingStudyLaunch?> = _openStudyRequest.asStateFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,7 +103,11 @@ class MainActivity : ComponentActivity() {
         )
 
         if (intent?.getBooleanExtra(ReviewNotificationHelper.EXTRA_OPEN_STUDY, false) == true) {
-            _openStudyRequest.value = true
+            val rescueOnly = intent.getBooleanExtra(
+                ReviewNotificationHelper.EXTRA_OPEN_RESCUE_ONLY,
+                false
+            )
+            _openStudyRequest.value = PendingStudyLaunch(rescueOnly = rescueOnly)
         }
 
         ReviewNotificationHelper.createNotificationChannels(applicationContext)
@@ -109,8 +117,10 @@ class MainActivity : ComponentActivity() {
         val appThemePreferences = AppThemePreferences(applicationContext)
         val streakPreferences = StudyStreakPreferences(applicationContext)
         val reminderPreferences = ReminderPreferences(applicationContext)
+        val database = AppDatabase.getInstance(applicationContext)
         val repository = WordRepository(
-            wordDao = AppDatabase.getInstance(applicationContext).wordDao(),
+            wordDao = database.wordDao(),
+            reviewLogDao = database.reviewLogDao(),
             aiDictionaryService = AiDictionaryService(
                 apiKeyProvider = { aiConfigPreferences.getEffectiveApiKey() },
                 baseUrlProvider = { aiConfigPreferences.getEffectiveBaseUrl() },
@@ -174,7 +184,7 @@ class MainActivity : ComponentActivity() {
                     reminderPreferences = reminderPreferences,
                     isDarkTheme = isDarkTheme,
                     openStudyRequest = openStudyRequest,
-                    onConsumeOpenStudyRequest = { _openStudyRequest.value = false },
+                    onConsumeOpenStudyRequest = { _openStudyRequest.value = null },
                     onToggleDarkTheme = { enabled -> appThemePreferences.setDarkTheme(enabled) },
                     onTestAiConnection = { apiKey, baseUrl, modelId ->
                         repository.testAiConnection(
@@ -192,7 +202,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(ReviewNotificationHelper.EXTRA_OPEN_STUDY, false)) {
-            _openStudyRequest.value = true
+            val rescueOnly = intent.getBooleanExtra(
+                ReviewNotificationHelper.EXTRA_OPEN_RESCUE_ONLY,
+                false
+            )
+            _openStudyRequest.value = PendingStudyLaunch(rescueOnly = rescueOnly)
         }
     }
 }
@@ -204,7 +218,7 @@ private fun ItalianLearningAppRoot(
     streakPreferences: StudyStreakPreferences,
     reminderPreferences: ReminderPreferences,
     isDarkTheme: Boolean,
-    openStudyRequest: StateFlow<Boolean>,
+    openStudyRequest: StateFlow<PendingStudyLaunch?>,
     onConsumeOpenStudyRequest: () -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
     onTestAiConnection: suspend (String, String, String) -> Result<String>
@@ -219,7 +233,7 @@ private fun ItalianLearningAppRoot(
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val streakState by streakPreferences.streakState.collectAsStateWithLifecycle()
     val isTtsReady by ttsManager.isReady.collectAsStateWithLifecycle()
-    val shouldOpenStudy by openStudyRequest.collectAsStateWithLifecycle()
+    val pendingStudyLaunch by openStudyRequest.collectAsStateWithLifecycle()
 
     var showPermissionOnboarding by rememberSaveable {
         mutableStateOf(
@@ -233,13 +247,16 @@ private fun ItalianLearningAppRoot(
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
     var isStudying by rememberSaveable { mutableStateOf(false) }
     var isPracticeOnlySession by rememberSaveable { mutableStateOf(false) }
+    var isRescueOnlySession by rememberSaveable { mutableStateOf(false) }
     var returnToStudyFromSettings by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(shouldOpenStudy) {
-        if (shouldOpenStudy) {
+    LaunchedEffect(pendingStudyLaunch) {
+        val launch = pendingStudyLaunch
+        if (launch != null) {
             showPermissionOnboarding = false
             returnToStudyFromSettings = false
             isPracticeOnlySession = false
+            isRescueOnlySession = launch.rescueOnly
             isStudying = true
             onConsumeOpenStudyRequest()
         }
@@ -262,6 +279,9 @@ private fun ItalianLearningAppRoot(
 
                 Lifecycle.Event.ON_PAUSE -> {
                     val wasReviewing = StudySessionState.isReviewingInForeground
+                    if (wasReviewing) {
+                        studyViewModel.finalizeSessionIfNeeded()
+                    }
                     StudySessionState.onAppPaused()
                     if (wasReviewing) {
                         SrsNotificationCoordinator.syncAsync(context, isAlarmTrigger = false)
@@ -278,12 +298,15 @@ private fun ItalianLearningAppRoot(
         }
     }
 
-    // When dueCount transitions from 0 -> > 0 while on Home, reconcile notifications quietly
-    // (cancels any expired countdown without spamming chimes).
+    // When dueCount or dueRescueCount transitions from 0 -> > 0 while on Home, reconcile notifications
+    // quietly (cancels any expired countdown without spamming chimes).
     var previousDueCount by remember { mutableIntStateOf(homeUiState.dueCount) }
-    LaunchedEffect(homeUiState.dueCount) {
-        val transitionedToDue = previousDueCount == 0 && homeUiState.dueCount > 0
+    var previousDueRescueCount by remember { mutableIntStateOf(homeUiState.dueRescueCount) }
+    LaunchedEffect(homeUiState.dueCount, homeUiState.dueRescueCount) {
+        val transitionedToDue = (previousDueCount == 0 && homeUiState.dueCount > 0) ||
+            (previousDueRescueCount == 0 && homeUiState.dueRescueCount > 0)
         previousDueCount = homeUiState.dueCount
+        previousDueRescueCount = homeUiState.dueRescueCount
         if (transitionedToDue) {
             SrsNotificationCoordinator.syncAsync(context, isAlarmTrigger = false)
         }
@@ -298,6 +321,7 @@ private fun ItalianLearningAppRoot(
         }
         onDispose {
             if (isStudying) {
+                studyViewModel.finalizeSessionIfNeeded()
                 StudySessionState.onStudyScreenExited()
                 SrsNotificationCoordinator.syncAsync(context, isAlarmTrigger = false)
             }
@@ -321,9 +345,11 @@ private fun ItalianLearningAppRoot(
     BackHandler(enabled = isStudying || selectedTab != MainTab.DASHBOARD) {
         when {
             isStudying -> {
+                studyViewModel.finalizeSessionIfNeeded()
                 ttsManager.stop()
                 isStudying = false
                 isPracticeOnlySession = false
+                isRescueOnlySession = false
                 streakPreferences.refresh()
             }
 
@@ -342,6 +368,7 @@ private fun ItalianLearningAppRoot(
         StudyScreen(
             viewModel = studyViewModel,
             isPracticeOnly = isPracticeOnlySession,
+            rescueOnly = isRescueOnlySession,
             existingWordsByNormalizedKey = homeUiState.wordsByNormalizedKey,
             queuedRelatedNormalizedKeys = homeUiState.queuedRelatedNormalizedKeys,
             onEnqueueRelatedWord = { suggestion ->
@@ -357,12 +384,15 @@ private fun ItalianLearningAppRoot(
                 homeViewModel.deleteWord(wordId)
             },
             onNavigateBack = {
+                studyViewModel.finalizeSessionIfNeeded()
                 ttsManager.stop()
                 isStudying = false
                 isPracticeOnlySession = false
+                isRescueOnlySession = false
                 streakPreferences.refresh()
             },
             onOpenAiSettings = {
+                studyViewModel.finalizeSessionIfNeeded()
                 ttsManager.stop()
                 isStudying = false
                 returnToStudyFromSettings = true
@@ -407,15 +437,25 @@ private fun ItalianLearningAppRoot(
                         DashboardScreen(
                             uiState = homeUiState,
                             countdownStateFlow = homeViewModel.countdownState,
+                            rescueCountdownStateFlow = homeViewModel.rescueCountdownState,
+                            retentionSummaryFlow = homeViewModel.retentionSummaryState,
                             streakDays = streakState.currentStreak,
                             onStartStudy = {
                                 returnToStudyFromSettings = false
                                 isPracticeOnlySession = false
+                                isRescueOnlySession = false
+                                isStudying = true
+                            },
+                            onStartRescueStudy = {
+                                returnToStudyFromSettings = false
+                                isPracticeOnlySession = false
+                                isRescueOnlySession = true
                                 isStudying = true
                             },
                             onStartQuickPractice = {
                                 returnToStudyFromSettings = false
                                 isPracticeOnlySession = true
+                                isRescueOnlySession = false
                                 isStudying = true
                             },
                             onAddDailyBonusQuota = {

@@ -1,5 +1,8 @@
 package com.example.italianlearningapp.ui.viewmodel
 
+import com.example.italianlearningapp.data.local.ExerciseTypeKey
+import com.example.italianlearningapp.data.local.ReviewLogDao
+import com.example.italianlearningapp.data.local.ReviewLogEntity
 import com.example.italianlearningapp.data.local.SrsProgressEntity
 import com.example.italianlearningapp.data.local.StreakStorage
 import com.example.italianlearningapp.data.local.StreakStorageEditor
@@ -348,6 +351,247 @@ class StudyViewModelTest {
             assertEquals(2, reminderPrefs.reviewedCountToday(today))
             assertEquals(0, reminderPrefs.remainingDailyQuota(today))
         }
+
+    @Test
+    fun `session-end alignment unifies 5 forgotten AGAIN words to one exact sessionEnd plus 15 minutes timestamp`() =
+        runTest(testDispatcher) {
+            var clock = Calendar.getInstance(tz).apply {
+                set(2026, Calendar.DECEMBER, 5, 19, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+
+            val words = (1L..5L).map { id ->
+                sampleWord(
+                    id = id,
+                    italian = "parola_$id",
+                    dueAt = clock - (6 - id) * 60_000L,
+                    repetitions = 2,
+                    intervalDays = 5
+                ).let { item ->
+                    item.copy(
+                        srsProgress = item.srsProgress.copy(
+                            lastReviewedAt = clock - 5L * SrsScheduler.ONE_DAY_MS,
+                            fsrsStability = 5.0,
+                            fsrsDifficulty = 5.0,
+                            fsrsState = FsrsState.REVIEW
+                        )
+                    )
+                }
+            }
+            val dao = FakeWordDao(words)
+            val viewModel = StudyViewModel(
+                repository = WordRepository(wordDao = dao),
+                clockMillisProvider = { clock },
+                timeZone = tz
+            )
+
+            viewModel.startSession(isPracticeOnly = false)
+            advanceUntilIdle()
+
+            // First pass: forget all 5 words at staggered timestamps 1 minute apart (they requeue once)
+            repeat(5) {
+                clock += 60_000L
+                viewModel.rateCurrentCard(ReviewRating.AGAIN)
+                advanceUntilIdle()
+            }
+
+            // Second pass: forget all 5 requeued words again at staggered timestamps; session ends on 5th card
+            repeat(5) {
+                clock += 60_000L
+                viewModel.rateCurrentCard(ReviewRating.AGAIN)
+                advanceUntilIdle()
+            }
+
+            val expectedUnifiedBatchAt = clock + SrsScheduler.RESCUE_BATCH_DELAY_MILLIS
+            assertTrue(viewModel.uiState.value.dueQueue.isEmpty())
+
+            for (id in 1L..5L) {
+                val progress = dao.getSrsProgress(id)!!
+                assertEquals(FsrsState.RELEARNING, progress.fsrsState)
+                assertEquals(
+                    "Forgotten word $id must align to unified sessionEnd + 15m batch timestamp",
+                    expectedUnifiedBatchAt,
+                    progress.nextReviewAt
+                )
+            }
+        }
+
+    @Test
+    fun `rescue session stays accessible at zero daily quota, does not inflate quota, and graduates into aligned 1-day remembered cohort`() =
+        runTest(testDispatcher) {
+            val mainSessionTime = Calendar.getInstance(tz).apply {
+                set(2026, Calendar.DECEMBER, 5, 19, 30, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val rescueSessionTime = mainSessionTime + SrsScheduler.RESCUE_BATCH_DELAY_MILLIS
+            var clock = mainSessionTime
+
+            // Remembered word from main session (NEW -> GOOD gives ~2d, or 1d on HARD/REVIEW);
+            // use a LEARNING card with stability 0.8 -> GOOD gives intervalDays = 1
+            val rememberedWord = sampleWord(1L, "amico", dueAt = mainSessionTime - 10_000L, repetitions = 0, intervalDays = 0).let {
+                it.copy(
+                    srsProgress = it.srsProgress.copy(
+                        lastReviewedAt = mainSessionTime - 2L * SrsScheduler.ONE_DAY_MS,
+                        fsrsStability = 0.9,
+                        fsrsDifficulty = 6.0,
+                        fsrsState = FsrsState.REVIEW
+                    )
+                )
+            }
+            val rescueWord = sampleWord(2L, "ricordo", dueAt = mainSessionTime + 5L * 60_000L, repetitions = 0, intervalDays = 0).let {
+                it.copy(
+                    srsProgress = it.srsProgress.copy(
+                        lastReviewedAt = mainSessionTime - 10L * 60_000L,
+                        fsrsStability = 0.25,
+                        fsrsDifficulty = 6.4,
+                        fsrsState = FsrsState.LEARNING
+                    )
+                )
+            }
+            val dao = FakeWordDao(listOf(rememberedWord, rescueWord))
+            val reminderPrefs = ReminderPreferences(
+                storage = InMemoryReminderStorage(),
+                timeZone = tz,
+                clockMillisProvider = { clock }
+            )
+            // Daily limit = 1; already 1/1 reviewed today -> remainingDailyQuota == 0
+            reminderPrefs.setDailyReviewLimit(1)
+            reminderPrefs.recordReviewedWordToday(999L, mainSessionTime)
+            assertEquals(0, reminderPrefs.remainingDailyQuota(mainSessionTime))
+
+            val viewModel = StudyViewModel(
+                repository = WordRepository(wordDao = dao),
+                reminderPreferences = reminderPrefs,
+                clockMillisProvider = { clock },
+                timeZone = tz
+            )
+
+            // Launch rescueOnly session even while waiting on cooldown & with remainingDailyQuota == 0
+            clock = rescueSessionTime
+            viewModel.startSession(isPracticeOnly = false, rescueOnly = true)
+            advanceUntilIdle()
+
+            assertTrue(viewModel.uiState.value.isRescueOnly)
+            assertEquals(listOf(2L), viewModel.uiState.value.dueQueue.map { it.wordWithDetails.word.id })
+
+            // Rate rescue word GOOD -> graduates to REVIEW with aligned 1-day morning cohort timestamp
+            viewModel.rateCurrentCard(ReviewRating.GOOD)
+            advanceUntilIdle()
+
+            val graduated = dao.getSrsProgress(2L)!!
+            assertEquals(FsrsState.REVIEW, graduated.fsrsState)
+            assertEquals(1, graduated.intervalDays)
+            val expectedTomorrowMorningCohort = Calendar.getInstance(tz).apply {
+                set(2026, Calendar.DECEMBER, 6, SrsScheduler.DEFAULT_COHORT_HOUR, SrsScheduler.DEFAULT_COHORT_MINUTE, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            assertEquals(expectedTomorrowMorningCohort, graduated.nextReviewAt)
+
+            // Daily quota was NOT inflated by the rescue review
+            assertEquals(setOf(999L), reminderPrefs.settings.value.dailyReviewedWordIds)
+            assertEquals(1, reminderPrefs.reviewedCountToday(clock))
+            assertEquals(0, reminderPrefs.remainingDailyQuota(clock))
+        }
+
+    @Test
+    fun `normal SRS review inserts review_logs row, Undo deletes that exact row, and Quick Practice inserts zero rows`() =
+        runTest(testDispatcher) {
+            val today = dayMillis(5)
+            val matureWord = sampleWord(1L, "libertà", dueAt = today - 20_000L, article = "la").let { item ->
+                item.copy(
+                    srsProgress = item.srsProgress.copy(
+                        intervalDays = 10,
+                        lastReviewedAt = today - 10L * SrsScheduler.ONE_DAY_MS,
+                        fsrsStability = 10.0,
+                        fsrsDifficulty = 5.0,
+                        fsrsState = FsrsState.REVIEW,
+                        lapses = 0
+                    )
+                )
+            }
+            val secondWord = sampleWord(2L, "mare", dueAt = today - 10_000L, article = "il")
+            val wordDao = FakeWordDao(listOf(matureWord, secondWord))
+            val reviewLogDao = FakeReviewLogDao()
+            val streakPrefs = StudyStreakPreferences(storage = InMemoryStreakStorage(), timeZone = tz)
+
+            val viewModel = StudyViewModel(
+                repository = WordRepository(wordDao = wordDao, reviewLogDao = reviewLogDao),
+                streakPreferences = streakPrefs,
+                studyModeProvider = { StudyMode.FLASHCARD_ONLY },
+                clockMillisProvider = { today },
+                timeZone = tz
+            )
+
+            // 1. Quick Practice must insert ZERO review_logs rows
+            viewModel.startSession(isPracticeOnly = true)
+            advanceUntilIdle()
+            viewModel.rateCurrentCard(ReviewRating.GOOD)
+            advanceUntilIdle()
+            assertTrue("Quick Practice must never insert review_logs", reviewLogDao.currentLogs().isEmpty())
+
+            // 2. Normal SRS session in FLASHCARD_ONLY inserts accurate review_logs rows
+            viewModel.startSession(isPracticeOnly = false)
+            advanceUntilIdle()
+
+            // First card in queue (secondWord is NEW/uninitialized so lower R than matureWord)
+            val firstWordId = viewModel.uiState.value.currentWord!!.word.id
+            viewModel.rateCurrentCard(ReviewRating.GOOD)
+            advanceUntilIdle()
+
+            assertEquals(1, reviewLogDao.currentLogs().size)
+            val firstLog = reviewLogDao.currentLogs().first()
+            assertEquals(firstWordId, firstLog.wordId)
+            assertEquals(ReviewRating.GOOD.grade, firstLog.rating)
+            assertEquals(ExerciseTypeKey.FLASHCARD, firstLog.exerciseType)
+
+            // Rate second card (matureWord in REVIEW state) with AGAIN -> inserts 2nd log with previousState == REVIEW
+            assertEquals(1L, viewModel.uiState.value.currentWord!!.word.id)
+            viewModel.rateCurrentCard(ReviewRating.AGAIN)
+            advanceUntilIdle()
+
+            assertEquals(2, reviewLogDao.currentLogs().size)
+            val secondLog = reviewLogDao.currentLogs().last()
+            assertEquals(1L, secondLog.wordId)
+            assertEquals(ReviewRating.AGAIN.grade, secondLog.rating)
+            assertEquals(FsrsState.REVIEW, secondLog.previousState)
+            assertEquals(FsrsState.RELEARNING, secondLog.newState)
+            assertEquals(10.0, secondLog.elapsedDays, 1e-6)
+            assertEquals(ExerciseTypeKey.FLASHCARD, secondLog.exerciseType)
+
+            // 3. Undo deletes ONLY the exact 2nd review_logs row while preserving the 1st log
+            viewModel.undoLastSwipe()
+            advanceUntilIdle()
+
+            assertEquals(1, reviewLogDao.currentLogs().size)
+            assertEquals(firstLog.id, reviewLogDao.currentLogs().first().id)
+            assertEquals(matureWord.srsProgress, wordDao.getSrsProgress(1L))
+        }
+
+    private class FakeReviewLogDao : ReviewLogDao {
+        private var nextId = 1L
+        private val logsFlow = MutableStateFlow<List<ReviewLogEntity>>(emptyList())
+
+        fun currentLogs(): List<ReviewLogEntity> = logsFlow.value
+
+        override suspend fun insert(log: ReviewLogEntity): Long {
+            val assignedId = if (log.id > 0L) log.id else nextId++
+            val saved = log.copy(id = assignedId)
+            logsFlow.value = logsFlow.value + saved
+            return assignedId
+        }
+
+        override suspend fun deleteById(logId: Long) {
+            logsFlow.value = logsFlow.value.filterNot { it.id == logId }
+        }
+
+        override fun observeLogsSince(sinceMillis: Long): Flow<List<ReviewLogEntity>> =
+            logsFlow.map { list ->
+                list.filter { it.reviewedAt >= sinceMillis }.sortedByDescending { it.reviewedAt }
+            }
+
+        override fun observeAllLogs(): Flow<List<ReviewLogEntity>> =
+            logsFlow.map { list -> list.sortedByDescending { it.reviewedAt } }
+    }
 
     private class InMemoryStreakStorage : StreakStorage {
         private val ints = LinkedHashMap<String, Int>()

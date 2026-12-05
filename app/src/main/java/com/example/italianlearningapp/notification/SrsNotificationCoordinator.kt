@@ -22,7 +22,8 @@ data class NotificationSyncPlan(
     val nextAlertAlarmTargetMillis: Long?,
     val nextCountdownAlarmTargetMillis: Long?,
     val shouldClearSnooze: Boolean,
-    val shouldResetAlertCooldown: Boolean
+    val shouldResetAlertCooldown: Boolean,
+    val isRescueBatch: Boolean = false
 )
 
 data class FastPathAlarmDecision(
@@ -46,6 +47,7 @@ object SrsNotificationCoordinator {
     const val EXTRA_WORD_BODY = "extra_word_body"
     const val EXTRA_WORD_ID = "extra_word_id"
     const val EXTRA_IS_TEST = "extra_is_test"
+    const val EXTRA_IS_RESCUE_BATCH = "extra_is_rescue_batch"
 
     // Cooldown, snooze, and smart-batching windows
     const val ALERT_DEBOUNCE_MILLIS = 20L * 1000L
@@ -292,9 +294,151 @@ object SrsNotificationCoordinator {
         isReviewingInForeground: Boolean,
         isAlarmTrigger: Boolean,
         remainingDailyQuota: Int = Int.MAX_VALUE,
+        dueRescueCount: Int = 0,
+        upcomingRescueCount: Int = 0,
+        earliestRescueAt: Long? = null,
         timeZone: TimeZone = TimeZone.getDefault()
     ): NotificationSyncPlan {
         val isDailyLimitExhausted = !settings.isDailyLimitUnlimited && remainingDailyQuota <= 0
+
+        // Case R1: Forgotten / Rescue Batch words are already due — checked BEFORE daily quota
+        // exhaustion so forgotten words are never locked behind tomorrow's rollover, while still
+        // respecting Foreground Study suppression, Snooze, and Quiet Hours.
+        if (dueRescueCount > 0) {
+            if (snoozeUntilMillis > nowMillis) {
+                val normalizedSnoozeAt = normalizeToSecondBoundary(snoozeUntilMillis)
+                val alertAlarmAt = if (settings.notificationsEnabled) {
+                    if (settings.quietHoursEnabled) {
+                        normalizeToSecondBoundary(
+                            deferOutsideQuietHours(
+                                timestampMillis = normalizedSnoozeAt,
+                                quietStart = settings.quietHoursStart,
+                                quietEnd = settings.quietHoursEnd,
+                                timeZone = timeZone
+                            )
+                        )
+                    } else {
+                        normalizedSnoozeAt
+                    }
+                } else {
+                    null
+                }
+                val countdownAction = if (settings.liveCountdownEnabled) {
+                    CountdownNotificationAction.ShowSnoozeCountdown(
+                        snoozeUntilMillis = normalizedSnoozeAt,
+                        dueCount = dueRescueCount
+                    )
+                } else {
+                    CountdownNotificationAction.Cancel
+                }
+                val countdownAlarmAt = if (settings.liveCountdownEnabled) normalizedSnoozeAt else null
+                return NotificationSyncPlan(
+                    alertAction = AlertNotificationAction.CANCEL,
+                    countdownAction = countdownAction,
+                    nextAlertAlarmTargetMillis = alertAlarmAt,
+                    nextCountdownAlarmTargetMillis = countdownAlarmAt,
+                    shouldClearSnooze = false,
+                    shouldResetAlertCooldown = false,
+                    isRescueBatch = true
+                )
+            }
+
+            val shouldClearExpiredSnooze = snoozeUntilMillis > 0L
+            val inQuietHours = settings.quietHoursEnabled && isWithinQuietHours(
+                timestampMillis = nowMillis,
+                quietStart = settings.quietHoursStart,
+                quietEnd = settings.quietHoursEnd,
+                timeZone = timeZone
+            )
+            val cooldownPassed = hasAlertCooldownPassed(
+                nowMillis = nowMillis,
+                lastAlertTimestamp = lastAlertTimestamp
+            )
+
+            val alertAction = when {
+                isReviewingInForeground -> AlertNotificationAction.CANCEL
+                !settings.notificationsEnabled -> AlertNotificationAction.CANCEL
+                inQuietHours -> {
+                    if (isDueAlertActive) AlertNotificationAction.UPDATE_SILENT
+                    else AlertNotificationAction.NONE
+                }
+                isDueAlertActive -> AlertNotificationAction.UPDATE_SILENT
+                isAlarmTrigger && cooldownPassed -> AlertNotificationAction.POST_LOUD
+                else -> AlertNotificationAction.NONE
+            }
+
+            val nextAlertAlarmAt = if (settings.notificationsEnabled &&
+                inQuietHours &&
+                !isDueAlertActive
+            ) {
+                normalizeToSecondBoundary(
+                    deferOutsideQuietHours(
+                        timestampMillis = nowMillis,
+                        quietStart = settings.quietHoursStart,
+                        quietEnd = settings.quietHoursEnd,
+                        timeZone = timeZone
+                    )
+                )
+            } else {
+                null
+            }
+
+            return NotificationSyncPlan(
+                alertAction = alertAction,
+                countdownAction = CountdownNotificationAction.Cancel,
+                nextAlertAlarmTargetMillis = nextAlertAlarmAt,
+                nextCountdownAlarmTargetMillis = null,
+                shouldClearSnooze = shouldClearExpiredSnooze,
+                shouldResetAlertCooldown = false,
+                isRescueBatch = true
+            )
+        }
+
+        // Case R2: Forgotten / Rescue Batch words are waiting on their 15-minute cooldown and no
+        // regular due words are currently eligible (either regular dueCount == 0 OR daily quota
+        // is already exhausted). Schedule ONE unified batch alarm (obeying Quiet Hours).
+        if (upcomingRescueCount > 0 &&
+            earliestRescueAt != null &&
+            (isDailyLimitExhausted || dueCount == 0)
+        ) {
+            val normalizedRescueAt = normalizeToSecondBoundary(earliestRescueAt)
+            val countdownAction = if (settings.liveCountdownEnabled) {
+                CountdownNotificationAction.ShowUpcomingCountdown(
+                    targetMillis = normalizedRescueAt,
+                    batchCount = upcomingRescueCount,
+                    isRescueBatch = true
+                )
+            } else {
+                CountdownNotificationAction.Cancel
+            }
+            val alertAlarmAt = if (settings.notificationsEnabled) {
+                if (settings.quietHoursEnabled) {
+                    normalizeToSecondBoundary(
+                        deferOutsideQuietHours(
+                            timestampMillis = normalizedRescueAt,
+                            quietStart = settings.quietHoursStart,
+                            quietEnd = settings.quietHoursEnd,
+                            timeZone = timeZone
+                        )
+                    )
+                } else {
+                    normalizedRescueAt
+                }
+            } else {
+                null
+            }
+            val countdownAlarmAt = if (settings.liveCountdownEnabled) normalizedRescueAt else null
+
+            return NotificationSyncPlan(
+                alertAction = AlertNotificationAction.CANCEL,
+                countdownAction = countdownAction,
+                nextAlertAlarmTargetMillis = alertAlarmAt,
+                nextCountdownAlarmTargetMillis = countdownAlarmAt,
+                shouldClearSnooze = snoozeUntilMillis > 0L,
+                shouldResetAlertCooldown = lastAlertTimestamp > 0L,
+                isRescueBatch = true
+            )
+        }
 
         // Case 0: Daily review goal reached — suppress Channel B due alerts & "keng" chimes even
         // when Room still has overdue words; schedule next wakeup for next eligible daily reset.
@@ -558,6 +702,7 @@ object SrsNotificationCoordinator {
         isDueAlertActive: Boolean,
         isReviewingInForeground: Boolean,
         remainingDailyQuota: Int = Int.MAX_VALUE,
+        isRescueBatch: Boolean = false,
         timeZone: TimeZone = TimeZone.getDefault()
     ): FastPathAlarmDecision {
         // Active foreground study session ALWAYS suppresses due alerts and the "keng" chime
@@ -570,8 +715,8 @@ object SrsNotificationCoordinator {
             )
         }
 
-        // Daily review goal reached ALWAYS suppresses due alerts and the "keng" chime
-        if (!settings.isDailyLimitUnlimited && remainingDailyQuota <= 0) {
+        // Daily review goal reached suppresses regular due alerts & chimes (Rescue Batch is exempt)
+        if (!isRescueBatch && !settings.isDailyLimitUnlimited && remainingDailyQuota <= 0) {
             return FastPathAlarmDecision(
                 alertAction = AlertNotificationAction.CANCEL,
                 shouldCancelCountdown = true,
@@ -653,15 +798,25 @@ object SrsNotificationCoordinator {
         val remainingDailyQuota = settings.remainingDailyQuota()
         val wordDao = AppDatabase.getInstance(appContext).wordDao()
 
-        val totalWordCount = wordDao.getTotalWordCount()
-        val dueWords = wordDao.getDueWordsOnce(nowMillis)
-        val dueCount = dueWords.size
-        val rawEarliestNextReviewAt = wordDao.getEarliestUpcomingReviewAt(nowMillis)
+        val allWords = wordDao.getAllWordsOnce()
+        val totalWordCount = allWords.size
+        val lanes = DailyReviewQueueSelector.selectReviewLanes(
+            allWords = allWords,
+            remainingQuota = remainingDailyQuota,
+            nowMillis = nowMillis
+        )
+        val regularDueWords = allWords.filter {
+            !DailyReviewQueueSelector.isRescueWord(it.srsProgress) &&
+                it.srsProgress.nextReviewAt <= nowMillis
+        }
+        val regularUpcomingWords = allWords.filter {
+            !DailyReviewQueueSelector.isRescueWord(it.srsProgress) &&
+                it.srsProgress.nextReviewAt > nowMillis
+        }
+        val rawEarliestNextReviewAt = regularUpcomingWords.minOfOrNull { it.srsProgress.nextReviewAt }
         val upcomingBatchWords = if (rawEarliestNextReviewAt != null) {
-            wordDao.getUpcomingBatchWordsOnce(
-                targetTime = rawEarliestNextReviewAt,
-                windowMillis = UPCOMING_BATCH_WINDOW_MILLIS
-            )
+            val windowEnd = rawEarliestNextReviewAt + UPCOMING_BATCH_WINDOW_MILLIS
+            regularUpcomingWords.filter { it.srsProgress.nextReviewAt in rawEarliestNextReviewAt..windowEnd }
         } else {
             emptyList()
         }
@@ -670,7 +825,7 @@ object SrsNotificationCoordinator {
         val plan = computeSyncPlan(
             nowMillis = nowMillis,
             totalWordCount = totalWordCount,
-            dueCount = dueCount,
+            dueCount = regularDueWords.size,
             earliestNextReviewAt = rawEarliestNextReviewAt,
             upcomingReviewTimestamps = upcomingTimestamps,
             upcomingBatchCount = upcomingBatchWords.size,
@@ -680,7 +835,10 @@ object SrsNotificationCoordinator {
             isDueAlertActive = ReviewNotificationRenderer.isDueAlertActive(appContext),
             isReviewingInForeground = StudySessionState.isReviewingInForeground,
             isAlarmTrigger = isAlarmTrigger,
-            remainingDailyQuota = remainingDailyQuota
+            remainingDailyQuota = remainingDailyQuota,
+            dueRescueCount = lanes.dueRescueWords.size,
+            upcomingRescueCount = lanes.upcomingRescueWords.size,
+            earliestRescueAt = lanes.earliestUpcomingRescueAt
         )
 
         if (plan.shouldClearSnooze) {
@@ -702,46 +860,62 @@ object SrsNotificationCoordinator {
         val normalizedEarliest = rawEarliestNextReviewAt?.let { normalizeToSecondBoundary(it) }
         val todayDateKey = ReminderPreferences.localDateKey(nowMillis)
         val alertPayload = plan.nextAlertAlarmTargetMillis?.let { target ->
-            val targetDateKey = ReminderPreferences.localDateKey(target)
-            val payloadCap = when {
-                settings.isDailyLimitUnlimited -> Int.MAX_VALUE
-                targetDateKey != todayDateKey -> settings.dailyReviewLimit.coerceAtLeast(1)
-                else -> remainingDailyQuota.coerceAtLeast(1)
+            if (plan.isRescueBatch) {
+                ReviewNotificationRenderer.buildRescuePayloadForTarget(
+                    targetMillis = target,
+                    rescueWords = lanes.rescueWords,
+                    priorityWordSelector = ::selectPriorityDueWord
+                )
+            } else {
+                val targetDateKey = ReminderPreferences.localDateKey(target)
+                val payloadCap = when {
+                    settings.isDailyLimitUnlimited -> Int.MAX_VALUE
+                    targetDateKey != todayDateKey -> settings.dailyReviewLimit.coerceAtLeast(1)
+                    else -> remainingDailyQuota.coerceAtLeast(1)
+                }
+                val prioritizedDue = DailyReviewQueueSelector.selectForToday(
+                    dueWords = regularDueWords,
+                    remainingQuota = payloadCap,
+                    nowMillis = nowMillis
+                ).todayDueWords
+                ReviewNotificationRenderer.buildPayloadForTarget(
+                    targetMillis = target,
+                    dueWords = prioritizedDue,
+                    upcomingBatchWords = upcomingBatchWords,
+                    normalizedEarliestNextReviewAt = normalizedEarliest,
+                    dailyCap = payloadCap,
+                    priorityWordSelector = ::selectPriorityDueWord
+                )
             }
-            val prioritizedDue = DailyReviewQueueSelector.selectForToday(
-                dueWords = dueWords,
-                remainingQuota = payloadCap,
-                nowMillis = nowMillis
-            ).todayDueWords
-            ReviewNotificationRenderer.buildPayloadForTarget(
-                targetMillis = target,
-                dueWords = prioritizedDue,
-                upcomingBatchWords = upcomingBatchWords,
-                normalizedEarliestNextReviewAt = normalizedEarliest,
-                dailyCap = payloadCap,
-                priorityWordSelector = ::selectPriorityDueWord
-            )
         }
         val countdownPayload = plan.nextCountdownAlarmTargetMillis?.let { target ->
-            val targetDateKey = ReminderPreferences.localDateKey(target)
-            val payloadCap = when {
-                settings.isDailyLimitUnlimited -> Int.MAX_VALUE
-                targetDateKey != todayDateKey -> settings.dailyReviewLimit.coerceAtLeast(1)
-                else -> remainingDailyQuota.coerceAtLeast(1)
+            if (plan.isRescueBatch) {
+                ReviewNotificationRenderer.buildRescuePayloadForTarget(
+                    targetMillis = target,
+                    rescueWords = lanes.rescueWords,
+                    priorityWordSelector = ::selectPriorityDueWord
+                )
+            } else {
+                val targetDateKey = ReminderPreferences.localDateKey(target)
+                val payloadCap = when {
+                    settings.isDailyLimitUnlimited -> Int.MAX_VALUE
+                    targetDateKey != todayDateKey -> settings.dailyReviewLimit.coerceAtLeast(1)
+                    else -> remainingDailyQuota.coerceAtLeast(1)
+                }
+                val prioritizedDue = DailyReviewQueueSelector.selectForToday(
+                    dueWords = regularDueWords,
+                    remainingQuota = payloadCap,
+                    nowMillis = nowMillis
+                ).todayDueWords
+                ReviewNotificationRenderer.buildPayloadForTarget(
+                    targetMillis = target,
+                    dueWords = prioritizedDue,
+                    upcomingBatchWords = upcomingBatchWords,
+                    normalizedEarliestNextReviewAt = normalizedEarliest,
+                    dailyCap = payloadCap,
+                    priorityWordSelector = ::selectPriorityDueWord
+                )
             }
-            val prioritizedDue = DailyReviewQueueSelector.selectForToday(
-                dueWords = dueWords,
-                remainingQuota = payloadCap,
-                nowMillis = nowMillis
-            ).todayDueWords
-            ReviewNotificationRenderer.buildPayloadForTarget(
-                targetMillis = target,
-                dueWords = prioritizedDue,
-                upcomingBatchWords = upcomingBatchWords,
-                normalizedEarliestNextReviewAt = normalizedEarliest,
-                dailyCap = payloadCap,
-                priorityWordSelector = ::selectPriorityDueWord
-            )
         }
 
         ReviewAlarmScheduler.scheduleOrCancelExactAlarms(

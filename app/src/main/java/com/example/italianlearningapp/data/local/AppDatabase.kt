@@ -11,7 +11,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         WordEntity::class,
         VerbConjugationEntity::class,
-        SrsProgressEntity::class
+        SrsProgressEntity::class,
+        ReviewLogEntity::class
     ],
     version = AppDatabase.CURRENT_VERSION,
     exportSchema = true
@@ -20,9 +21,11 @@ abstract class AppDatabase : RoomDatabase() {
 
     abstract fun wordDao(): WordDao
 
+    abstract fun reviewLogDao(): ReviewLogDao
+
     companion object {
         private const val DATABASE_NAME = "italian_learning.db"
-        const val CURRENT_VERSION = 8
+        const val CURRENT_VERSION = 9
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -111,6 +114,35 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `review_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `wordId` INTEGER NOT NULL,
+                        `reviewedAt` INTEGER NOT NULL,
+                        `rating` INTEGER NOT NULL,
+                        `previousState` INTEGER NOT NULL,
+                        `newState` INTEGER NOT NULL,
+                        `elapsedDays` REAL NOT NULL,
+                        `scheduledDays` REAL NOT NULL,
+                        `stabilityAfter` REAL NOT NULL,
+                        `difficultyAfter` REAL NOT NULL,
+                        `exerciseType` TEXT NOT NULL,
+                        FOREIGN KEY(`wordId`) REFERENCES `words`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_review_logs_wordId` ON `review_logs` (`wordId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_review_logs_reviewedAt` ON `review_logs` (`reviewedAt`)"
+                )
+            }
+        }
+
         /**
          * Complete, strictly non-destructive migration chain from schema v1 through [CURRENT_VERSION].
          * NEVER add fallbackToDestructiveMigration() — every future schema bump must append an
@@ -123,7 +155,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_4_5,
             MIGRATION_5_6,
             MIGRATION_6_7,
-            MIGRATION_7_8
+            MIGRATION_7_8,
+            MIGRATION_8_9
         )
 
         @Volatile

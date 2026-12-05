@@ -13,6 +13,8 @@ import com.example.italianlearningapp.data.repository.AddAiWordResult
 import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.domain.DailyReviewQueueSelector
 import com.example.italianlearningapp.domain.MemoryLevel
+import com.example.italianlearningapp.domain.RetentionAnalytics
+import com.example.italianlearningapp.domain.RetentionAnalyticsSummary
 import com.example.italianlearningapp.domain.isFullyEnriched
 import com.example.italianlearningapp.domain.toMemoryLevel
 import com.example.italianlearningapp.notification.ReminderPreferences
@@ -117,6 +119,13 @@ data class CountdownTickerUiState(
     val isDailyGoalCountdown: Boolean = false
 )
 
+data class RescueCountdownUiState(
+    val targetDueAt: Long? = null,
+    val remainingMillis: Long = 0L,
+    val formattedCountdown: String = "",
+    val rescueCount: Int = 0
+)
+
 data class HomeUiState(
     val searchQuery: String = "",
     val selectedFilter: NotebookFilter = NotebookFilter.ALL,
@@ -125,6 +134,10 @@ data class HomeUiState(
     val showMissingApiKeyDialog: Boolean = false,
     val words: List<WordWithDetails> = emptyList(),
     val dueWords: List<WordWithDetails> = emptyList(),
+    val rescueWords: List<WordWithDetails> = emptyList(),
+    val dueRescueCount: Int = 0,
+    val upcomingRescueCount: Int = 0,
+    val earliestRescueDueAt: Long? = null,
     val wordsByNormalizedKey: Map<String, WordWithDetails> = emptyMap(),
     val totalCount: Int = 0,
     val dueCount: Int = 0,
@@ -298,13 +311,14 @@ class HomeViewModel(
 
         val levelCounts = MemoryLevel.countByLevel(allWords)
         val filteredWords = applyFilter(searchedWords, selectedFilter, now)
-        val dueSchedule = computeDueSchedule(allWords = allWords, nowMillis = now)
         val remainingQuota = reminderSettings.remainingDailyQuota()
-        val dailySelection = DailyReviewQueueSelector.selectForToday(
-            dueWords = dueSchedule.dueWords,
+        val reviewLanes = DailyReviewQueueSelector.selectReviewLanes(
+            allWords = allWords,
             remainingQuota = remainingQuota,
             nowMillis = now
         )
+        val regularWords = allWords.filter { !DailyReviewQueueSelector.isRescueWord(it.srsProgress) }
+        val dueSchedule = computeDueSchedule(allWords = regularWords, nowMillis = now)
         val isDailyGoalReached = !reminderSettings.isDailyLimitUnlimited && remainingQuota == 0
         val nextDailyResetAt = if (isDailyGoalReached) {
             ReminderPreferences.nextEligibleDailyResetMillis(
@@ -332,12 +346,16 @@ class HomeViewModel(
             isGeneratingWord = isGenerating,
             showMissingApiKeyDialog = showMissingApiKey,
             words = filteredWords,
-            dueWords = dailySelection.todayDueWords,
+            dueWords = reviewLanes.regularDueWords,
+            rescueWords = reviewLanes.rescueWords,
+            dueRescueCount = reviewLanes.dueRescueWords.size,
+            upcomingRescueCount = reviewLanes.upcomingRescueWords.size,
+            earliestRescueDueAt = reviewLanes.earliestRescueDueAt,
             wordsByNormalizedKey = normalizedMap,
             totalCount = allWords.size,
-            dueCount = dailySelection.todayDueWords.size,
-            totalDueCount = dailySelection.totalDueCount,
-            deferredBacklogCount = dailySelection.deferredBacklogCount,
+            dueCount = reviewLanes.regularDueWords.size,
+            totalDueCount = reviewLanes.totalRegularDueCount,
+            deferredBacklogCount = reviewLanes.deferredBacklogCount,
             dailyReviewLimit = reminderSettings.dailyReviewLimit,
             effectiveDailyLimit = reminderSettings.effectiveDailyLimit(),
             reviewedTodayCount = reminderSettings.reviewedCountToday(),
@@ -360,6 +378,76 @@ class HomeViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = HomeUiState()
+    )
+
+    /**
+     * Lightweight isolated 1-second rescue countdown ticker collected ONLY by the Dashboard
+     * Rescue Waiting banner while forgotten words are on their 15-minute cooldown.
+     */
+    val rescueCountdownState: StateFlow<RescueCountdownUiState> = combine(
+        uiState.map { state ->
+            if (state.dueRescueCount == 0 &&
+                state.upcomingRescueCount > 0 &&
+                state.earliestRescueDueAt != null
+            ) {
+                state.earliestRescueDueAt to state.rescueWords.size
+            } else {
+                null to 0
+            }
+        }.distinctUntilChanged(),
+        _manualNowRefresh
+    ) { pair, _ -> pair }
+        .flatMapLatest { (targetDueAt, rescueCount) ->
+            if (targetDueAt == null || rescueCount <= 0) {
+                flowOf(RescueCountdownUiState())
+            } else {
+                flow {
+                    while (true) {
+                        val now = clockMillisProvider()
+                        val remaining = (targetDueAt - now).coerceAtLeast(0L)
+                        emit(
+                            RescueCountdownUiState(
+                                targetDueAt = targetDueAt,
+                                remainingMillis = remaining,
+                                formattedCountdown = formatLiveCountdownDuration(remaining),
+                                rescueCount = rescueCount
+                            )
+                        )
+                        if (remaining <= 0L) {
+                            break
+                        }
+                        delay(tickerIntervalMs)
+                    }
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = RescueCountdownUiState()
+        )
+
+    /**
+     * Separate Room-driven FSRS True Retention & exercise-accuracy stream completely decoupled
+     * from the 1-second countdown tickers and vocabulary list aggregations.
+     */
+    val retentionSummaryState: StateFlow<RetentionAnalyticsSummary> = combine(
+        repository.observeAllReviewLogs(),
+        reminderSettingsFlow.map { it.desiredRetention }.distinctUntilChanged()
+    ) { logs, desiredRetention ->
+        RetentionAnalytics.compute(
+            logs = logs,
+            desiredRetention = desiredRetention,
+            nowMillis = clockMillisProvider(),
+            timeZone = timeZone
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = RetentionAnalyticsSummary(
+            desiredRetention = reminderPreferences?.getDesiredRetention()
+                ?: com.example.italianlearningapp.domain.SrsScheduler.DEFAULT_DESIRED_RETENTION
+        )
     )
 
     /**

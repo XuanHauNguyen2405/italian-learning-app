@@ -1,6 +1,9 @@
 package com.example.italianlearningapp.data.repository
 
 import com.example.italianlearningapp.data.local.BilingualExample
+import com.example.italianlearningapp.data.local.ExerciseTypeKey
+import com.example.italianlearningapp.data.local.ReviewLogDao
+import com.example.italianlearningapp.data.local.ReviewLogEntity
 import com.example.italianlearningapp.data.local.SrsProgressEntity
 import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordDao
@@ -11,14 +14,23 @@ import com.example.italianlearningapp.data.remote.GeminiFlashcardResponse
 import com.example.italianlearningapp.data.remote.GenderForms
 import com.example.italianlearningapp.data.remote.PrepositionGuide
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
+import com.example.italianlearningapp.domain.DailyReviewQueueSelector
+import com.example.italianlearningapp.domain.FsrsState
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.util.ItalianWordFormatter
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import java.util.Locale
+import java.util.TimeZone
+
+data class RecordedReviewResult(
+    val updatedProgress: SrsProgressEntity,
+    val reviewLogId: Long?
+)
 
 sealed interface AddAiWordResult {
     data class Created(
@@ -35,6 +47,7 @@ sealed interface AddAiWordResult {
 
 class WordRepository(
     private val wordDao: WordDao,
+    private val reviewLogDao: ReviewLogDao? = null,
     private val aiDictionaryService: AiDictionaryService = AiDictionaryService(),
     private val json: Json = AiDictionaryService.defaultJson(),
     private val onWordsChanged: (() -> Unit)? = null,
@@ -273,26 +286,154 @@ class WordRepository(
         onWordsChanged?.invoke()
     }
 
+    fun observeAllReviewLogs(): Flow<List<ReviewLogEntity>> =
+        reviewLogDao?.observeAllLogs() ?: flowOf(emptyList())
+
+    fun observeReviewLogsSince(sinceMillis: Long): Flow<List<ReviewLogEntity>> =
+        reviewLogDao?.observeLogsSince(sinceMillis) ?: flowOf(emptyList())
+
     suspend fun recordReview(
         progress: SrsProgressEntity,
         rating: ReviewRating,
         now: Long = System.currentTimeMillis(),
-        desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION
+        desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
+        alignRememberedToDayCohort: Boolean = false,
+        quietHoursEnabled: Boolean = false,
+        quietHoursEndHour: Int = SrsScheduler.DEFAULT_COHORT_HOUR,
+        quietHoursEndMinute: Int = SrsScheduler.DEFAULT_COHORT_MINUTE,
+        timeZone: TimeZone = TimeZone.getDefault(),
+        exerciseType: String = ExerciseTypeKey.FLASHCARD
     ): SrsProgressEntity {
-        val updated = SrsScheduler.schedule(
+        return recordReviewWithLog(
+            progress = progress,
+            rating = rating,
+            now = now,
+            desiredRetention = desiredRetention,
+            alignRememberedToDayCohort = alignRememberedToDayCohort,
+            quietHoursEnabled = quietHoursEnabled,
+            quietHoursEndHour = quietHoursEndHour,
+            quietHoursEndMinute = quietHoursEndMinute,
+            timeZone = timeZone,
+            exerciseType = exerciseType
+        ).updatedProgress
+    }
+
+    /**
+     * Applies FSRS-6 scheduling to [progress], persists the updated `srs_progress` row, and logs a
+     * corresponding [ReviewLogEntity] entry returning its inserted `reviewLogId` for Atomic Undo.
+     */
+    suspend fun recordReviewWithLog(
+        progress: SrsProgressEntity,
+        rating: ReviewRating,
+        now: Long = System.currentTimeMillis(),
+        desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
+        alignRememberedToDayCohort: Boolean = false,
+        quietHoursEnabled: Boolean = false,
+        quietHoursEndHour: Int = SrsScheduler.DEFAULT_COHORT_HOUR,
+        quietHoursEndMinute: Int = SrsScheduler.DEFAULT_COHORT_MINUTE,
+        timeZone: TimeZone = TimeZone.getDefault(),
+        exerciseType: String = ExerciseTypeKey.FLASHCARD
+    ): RecordedReviewResult {
+        val previousState = SrsScheduler.effectiveStateOf(progress)
+        val elapsedDays = if (progress.lastReviewedAt != null) {
+            ((now - progress.lastReviewedAt).coerceAtLeast(0L)).toDouble() /
+                SrsScheduler.ONE_DAY_MS.toDouble()
+        } else {
+            0.0
+        }
+
+        val scheduled = SrsScheduler.schedule(
             progress = progress,
             rating = rating,
             now = now,
             desiredRetention = desiredRetention
         )
+        val updated = if (
+            alignRememberedToDayCohort &&
+            scheduled.fsrsState == FsrsState.REVIEW &&
+            scheduled.intervalDays >= 1
+        ) {
+            val alignedNextReviewAt = SrsScheduler.alignRememberedCohortTimestamp(
+                nowMillis = now,
+                intervalDays = scheduled.intervalDays,
+                quietHoursEnabled = quietHoursEnabled,
+                quietHoursEndHour = quietHoursEndHour,
+                quietHoursEndMinute = quietHoursEndMinute,
+                timeZone = timeZone
+            )
+            scheduled.copy(nextReviewAt = alignedNextReviewAt)
+        } else {
+            scheduled
+        }
+
+        val scheduledDays = if (updated.intervalDays > 0) {
+            updated.intervalDays.toDouble()
+        } else {
+            ((updated.nextReviewAt - now).coerceAtLeast(0L)).toDouble() /
+                SrsScheduler.ONE_DAY_MS.toDouble()
+        }
+
         wordDao.updateSrsProgress(updated)
+        val insertedLogId = reviewLogDao?.insert(
+            ReviewLogEntity(
+                wordId = progress.wordId,
+                reviewedAt = now,
+                rating = rating.grade,
+                previousState = previousState,
+                newState = updated.fsrsState,
+                elapsedDays = elapsedDays,
+                scheduledDays = scheduledDays,
+                stabilityAfter = updated.fsrsStability,
+                difficultyAfter = updated.fsrsDifficulty,
+                exerciseType = exerciseType
+            )
+        )
         onReviewCompleted?.invoke()
         onWordsChanged?.invoke()
-        return updated
+        return RecordedReviewResult(
+            updatedProgress = updated,
+            reviewLogId = insertedLogId
+        )
     }
 
-    suspend fun restoreSrsProgress(progress: SrsProgressEntity) {
+    /**
+     * Aligns `nextReviewAt` for all specified [wordIds] that remain in `LEARNING` or `RELEARNING`
+     * to a single unified Rescue Batch timestamp (e.g. `sessionEndMillis + 15 minutes`), then
+     * notifies observers once.
+     */
+    suspend fun alignRescueBatch(
+        wordIds: Set<Long>,
+        targetNextReviewAt: Long
+    ): Int {
+        if (wordIds.isEmpty()) return 0
+        var updatedCount = 0
+        for (wordId in wordIds) {
+            val current = wordDao.getSrsProgress(wordId) ?: continue
+            if (DailyReviewQueueSelector.isRescueWord(current) &&
+                current.nextReviewAt != targetNextReviewAt
+            ) {
+                wordDao.updateSrsProgress(current.copy(nextReviewAt = targetNextReviewAt))
+                updatedCount++
+            }
+        }
+        if (updatedCount > 0) {
+            onWordsChanged?.invoke()
+        }
+        return updatedCount
+    }
+
+    suspend fun deleteReviewLog(logId: Long) {
+        reviewLogDao?.deleteById(logId)
+    }
+
+    suspend fun restoreSrsProgress(
+        progress: SrsProgressEntity,
+        reviewLogIdToDelete: Long? = null
+    ) {
         wordDao.updateSrsProgress(progress)
+        if (reviewLogIdToDelete != null) {
+            reviewLogDao?.deleteById(reviewLogIdToDelete)
+        }
         onWordsChanged?.invoke()
     }
 

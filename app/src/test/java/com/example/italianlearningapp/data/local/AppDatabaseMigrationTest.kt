@@ -11,7 +11,7 @@ class AppDatabaseMigrationTest {
 
     @Test
     fun `CURRENT_VERSION matches last registered migration endVersion`() {
-        assertEquals(8, AppDatabase.CURRENT_VERSION)
+        assertEquals(9, AppDatabase.CURRENT_VERSION)
         assertEquals(1, AppDatabase.ALL_MIGRATIONS.first().startVersion)
         assertEquals(AppDatabase.CURRENT_VERSION, AppDatabase.ALL_MIGRATIONS.last().endVersion)
     }
@@ -69,6 +69,9 @@ class AppDatabaseMigrationTest {
         assertTrue(executedSql.any { it.contains("ADD COLUMN fsrsState") })
         assertTrue(executedSql.any { it.contains("ADD COLUMN lapses") })
         assertTrue(executedSql.any { it.contains("UPDATE srs_progress SET") })
+        assertTrue(executedSql.any { it.contains("CREATE TABLE IF NOT EXISTS `review_logs`") })
+        assertTrue(executedSql.any { it.contains("index_review_logs_wordId") })
+        assertTrue(executedSql.any { it.contains("index_review_logs_reviewedAt") })
     }
 
     private fun createRecordingSqliteDatabase(
