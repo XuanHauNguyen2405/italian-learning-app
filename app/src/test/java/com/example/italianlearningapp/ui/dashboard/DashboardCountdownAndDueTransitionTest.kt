@@ -147,8 +147,11 @@ class DashboardCountdownAndDueTransitionTest {
                 tickerIntervalMs = 1_000L
             )
 
-            val collectorJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            val uiStateCollectorJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                 viewModel.uiState.collect {}
+            }
+            val countdownCollectorJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                viewModel.countdownState.collect {}
             }
 
             runCurrent()
@@ -157,31 +160,36 @@ class DashboardCountdownAndDueTransitionTest {
             assertEquals(0, viewModel.uiState.value.dueCount)
             assertEquals(nextReviewAt, viewModel.uiState.value.earliestUpcomingReviewAt)
             assertEquals(2, viewModel.uiState.value.nextBatchCount)
-            assertEquals(
-                "00:03",
-                formatLiveCountdownDuration(
-                    viewModel.uiState.value.earliestUpcomingReviewAt!! - viewModel.uiState.value.currentTimeMillis
-                )
-            )
+            assertEquals("00:03", viewModel.countdownState.value.formattedCountdown)
+            val initialAggregations = viewModel.aggregationRunCount
 
-            // Tick 1 second -> countdown becomes 00:02, still completed
+            // Tick 1 second -> isolated countdownState becomes 00:02, uiState does NOT recompute!
             currentClock = baseNow + 1_000L
             advanceTimeBy(1_000L)
             runCurrent()
             assertEquals(0, viewModel.uiState.value.dueCount)
+            assertEquals("00:02", viewModel.countdownState.value.formattedCountdown)
             assertEquals(
-                "00:02",
-                formatLiveCountdownDuration(
-                    viewModel.uiState.value.earliestUpcomingReviewAt!! - viewModel.uiState.value.currentTimeMillis
-                )
+                "1-second countdown ticks must NOT re-run full uiState vocabulary aggregations",
+                initialAggregations,
+                viewModel.aggregationRunCount
             )
 
-            // Tick to exact nextReviewAt (3s total) -> dueCount automatically flips to 1!
+            // Tick another second -> countdownState becomes 00:01, uiState STILL does NOT recompute!
+            currentClock = baseNow + 2_000L
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals(0, viewModel.uiState.value.dueCount)
+            assertEquals("00:01", viewModel.countdownState.value.formattedCountdown)
+            assertEquals(initialAggregations, viewModel.aggregationRunCount)
+
+            // Cross exact nextReviewAt (3s total) -> dueCount automatically flips to 1 without DB emission!
             currentClock = nextReviewAt
-            advanceTimeBy(2_000L)
+            advanceTimeBy(1_000L)
             runCurrent()
             assertEquals(1, viewModel.uiState.value.dueCount)
             assertEquals(listOf(1L), viewModel.uiState.value.dueWords.map { it.word.id })
+            assertEquals(initialAggregations + 1, viewModel.aggregationRunCount)
 
             // Simulate ON_RESUME refreshNow() jumping past second word without waiting for ticker
             currentClock = nextReviewAt + 45_000L
@@ -190,7 +198,8 @@ class DashboardCountdownAndDueTransitionTest {
             assertEquals(2, viewModel.uiState.value.dueCount)
             assertNull(viewModel.uiState.value.earliestUpcomingReviewAt)
 
-            collectorJob.cancel()
+            countdownCollectorJob.cancel()
+            uiStateCollectorJob.cancel()
         }
 
     private class FakeWordDao(initialWords: List<WordWithDetails>) : WordDao {

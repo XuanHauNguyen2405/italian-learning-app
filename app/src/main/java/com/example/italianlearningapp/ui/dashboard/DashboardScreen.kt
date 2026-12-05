@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.italianlearningapp.domain.MemoryLevel
 import com.example.italianlearningapp.notification.ReviewNotificationHelper
 import com.example.italianlearningapp.ui.components.ChunkyButton
@@ -67,13 +68,17 @@ import com.example.italianlearningapp.ui.theme.ItalyRed
 import com.example.italianlearningapp.ui.theme.ItalyWhite
 import com.example.italianlearningapp.ui.theme.OnActionGreen
 import com.example.italianlearningapp.ui.theme.OnSunnyYellow
+import com.example.italianlearningapp.ui.viewmodel.CountdownTickerUiState
 import com.example.italianlearningapp.ui.viewmodel.HomeUiState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 import kotlin.math.max
 
 @Composable
 fun DashboardScreen(
     uiState: HomeUiState,
+    countdownStateFlow: StateFlow<CountdownTickerUiState>,
     streakDays: Int,
     onStartStudy: () -> Unit,
     onStartQuickPractice: () -> Unit = {},
@@ -90,7 +95,7 @@ fun DashboardScreen(
         levelCounts = uiState.levelCounts,
         earliestUpcomingReviewAt = uiState.earliestUpcomingReviewAt,
         nextBatchCount = uiState.nextBatchCount,
-        nowMillis = uiState.currentTimeMillis,
+        countdownStateFlow = countdownStateFlow,
         onStartStudy = onStartStudy,
         onStartQuickPractice = onStartQuickPractice,
         onSelectMemoryLevel = onSelectMemoryLevel,
@@ -109,7 +114,7 @@ fun DashboardScreenContent(
     levelCounts: Map<MemoryLevel, Int>,
     earliestUpcomingReviewAt: Long?,
     nextBatchCount: Int,
-    nowMillis: Long,
+    countdownStateFlow: StateFlow<CountdownTickerUiState>,
     onStartStudy: () -> Unit,
     onSelectMemoryLevel: (MemoryLevel) -> Unit,
     onGoToNotebook: () -> Unit,
@@ -148,7 +153,7 @@ fun DashboardScreenContent(
             dueCount = dueCount,
             earliestUpcomingReviewAt = earliestUpcomingReviewAt,
             nextBatchCount = nextBatchCount,
-            nowMillis = nowMillis,
+            countdownStateFlow = countdownStateFlow,
             onStartStudy = onStartStudy,
             onStartQuickPractice = onStartQuickPractice,
             onGoToNotebook = onGoToNotebook,
@@ -457,7 +462,7 @@ private fun GoldenTimeCalloutCard(
     dueCount: Int,
     earliestUpcomingReviewAt: Long?,
     nextBatchCount: Int,
-    nowMillis: Long,
+    countdownStateFlow: StateFlow<CountdownTickerUiState>,
     onStartStudy: () -> Unit,
     onStartQuickPractice: () -> Unit,
     onGoToNotebook: () -> Unit,
@@ -559,11 +564,6 @@ private fun GoldenTimeCalloutCard(
             }
 
             GoldenTimeCardState.COMPLETED_COUNTDOWN -> {
-                val targetReviewAt = earliestUpcomingReviewAt ?: nowMillis
-                val remainingMillis = (targetReviewAt - nowMillis).coerceAtLeast(0L)
-                val formattedCountdown = formatLiveCountdownDuration(remainingMillis)
-                val formattedTimeHHmm = ReviewNotificationHelper.formatTimeHHmm(targetReviewAt)
-
                 Surface(
                     color = colors.mintBannerBg,
                     shape = RoundedCornerShape(24.dp),
@@ -601,46 +601,12 @@ private fun GoldenTimeCalloutCard(
                             textAlign = TextAlign.Center
                         )
 
-                        Surface(
-                            color = colors.cardSurface,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, colors.cardBorder)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Schedule,
-                                        contentDescription = null,
-                                        tint = colors.skyBlue,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "Đợt ôn sau: $formattedCountdown",
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontFeatureSettings = "tnum"
-                                        ),
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.textPrimary
-                                    )
-                                }
-                                if (nextBatchCount > 0) {
-                                    Text(
-                                        text = "$nextBatchCount từ lúc $formattedTimeHHmm",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFeatureSettings = "tnum"
-                                        ),
-                                        color = colors.textSecondary
-                                    )
-                                }
-                            }
-                        }
+                        // Isolated composable scope so 1-second countdown ticks recompose ONLY this pill
+                        LiveCountdownPill(
+                            countdownStateFlow = countdownStateFlow,
+                            fallbackTargetReviewAt = earliestUpcomingReviewAt,
+                            fallbackNextBatchCount = nextBatchCount
+                        )
 
                         Spacer(modifier = Modifier.height(4.dp))
 
@@ -761,6 +727,64 @@ private fun GoldenTimeCalloutCard(
     }
 }
 
+@Composable
+private fun LiveCountdownPill(
+    countdownStateFlow: StateFlow<CountdownTickerUiState>,
+    fallbackTargetReviewAt: Long?,
+    fallbackNextBatchCount: Int
+) {
+    val colors = AppTheme.colors
+    val ticker by countdownStateFlow.collectAsStateWithLifecycle()
+    val targetReviewAt = ticker.targetReviewAt ?: fallbackTargetReviewAt
+    val formattedCountdown = ticker.formattedCountdown.ifEmpty {
+        val remaining = targetReviewAt?.let { (it - System.currentTimeMillis()).coerceAtLeast(0L) } ?: 0L
+        formatLiveCountdownDuration(remaining)
+    }
+    val batchCount = if (ticker.targetReviewAt != null) ticker.nextBatchCount else fallbackNextBatchCount
+    val formattedTimeHHmm = targetReviewAt?.let { ReviewNotificationHelper.formatTimeHHmm(it) }.orEmpty()
+
+    Surface(
+        color = colors.cardSurface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, colors.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    tint = colors.skyBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Đợt ôn sau: $formattedCountdown",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFeatureSettings = "tnum"
+                    ),
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+            }
+            if (batchCount > 0 && formattedTimeHHmm.isNotEmpty()) {
+                Text(
+                    text = "$batchCount từ lúc $formattedTimeHHmm",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = colors.textSecondary
+                )
+            }
+        }
+    }
+}
+
 /**
  * Formats a remaining duration in milliseconds for the live ticking countdown pill:
  * - `>= 24h`: `"${days} ngày %02d:%02d:%02d"`
@@ -800,7 +824,7 @@ private fun DashboardGoldenTimePreview() {
             ),
             earliestUpcomingReviewAt = null,
             nextBatchCount = 0,
-            nowMillis = 0L,
+            countdownStateFlow = MutableStateFlow(CountdownTickerUiState()),
             onStartStudy = {},
             onSelectMemoryLevel = {},
             onGoToNotebook = {},
@@ -812,6 +836,8 @@ private fun DashboardGoldenTimePreview() {
 @Preview(showBackground = true, widthDp = 412, heightDp = 915)
 @Composable
 private fun DashboardCompletedPreview() {
+    val remainingMillis = (2L * 60L + 15L) * 60_000L
+    val targetAt = 1_000L + remainingMillis
     ItalianLearningAppTheme(darkTheme = false) {
         DashboardScreenContent(
             totalCount = 24,
@@ -825,9 +851,16 @@ private fun DashboardCompletedPreview() {
                 MemoryLevel.LEVEL_4 to 5,
                 MemoryLevel.LEVEL_5 to 11
             ),
-            earliestUpcomingReviewAt = 1000L + (2L * 60L + 15L) * 60_000L,
+            earliestUpcomingReviewAt = targetAt,
             nextBatchCount = 3,
-            nowMillis = 1000L,
+            countdownStateFlow = MutableStateFlow(
+                CountdownTickerUiState(
+                    targetReviewAt = targetAt,
+                    remainingMillis = remainingMillis,
+                    formattedCountdown = formatLiveCountdownDuration(remainingMillis),
+                    nextBatchCount = 3
+                )
+            ),
             onStartStudy = {},
             onSelectMemoryLevel = {},
             onGoToNotebook = {},

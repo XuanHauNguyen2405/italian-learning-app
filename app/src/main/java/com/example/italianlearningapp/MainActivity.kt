@@ -401,6 +401,7 @@ private fun ItalianLearningAppRoot(
                     MainTab.DASHBOARD -> {
                         DashboardScreen(
                             uiState = homeUiState,
+                            countdownStateFlow = homeViewModel.countdownState,
                             streakDays = streakState.currentStreak,
                             onStartStudy = {
                                 returnToStudyFromSettings = false

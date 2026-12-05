@@ -361,13 +361,24 @@ fun SettingsScreen(
             }
         },
         onSaveAiConfig = {
-            aiConfigPreferences.saveAll(
+            val saveResult = aiConfigPreferences.saveAll(
                 apiKey = apiKeyInput,
                 modelId = modelIdInput,
                 baseUrl = baseUrlInput
             )
             focusManager.clearFocus()
-            scope.launch { snackbarHostState.showSnackbar("Đã lưu cấu hình AI!") }
+            saveResult.onSuccess {
+                baseUrlInput = aiConfigPreferences.getEffectiveBaseUrl()
+                scope.launch { snackbarHostState.showSnackbar("Đã lưu cấu hình AI!") }
+            }.onFailure { err ->
+                val message = err.message ?: "Base URL không hợp lệ."
+                connectionTestState = AiConnectionTestUiState(
+                    isTesting = false,
+                    isSuccess = false,
+                    message = message
+                )
+                scope.launch { snackbarHostState.showSnackbar(message) }
+            }
         },
         onClearApiKey = {
             aiConfigPreferences.saveApiKey("")
@@ -400,12 +411,23 @@ fun SettingsScreen(
         },
         onTestConnection = {
             if (connectionTestState.isTesting) return@SettingsScreenContent
-            aiConfigPreferences.saveAll(
+            focusManager.clearFocus()
+            val saveResult = aiConfigPreferences.saveAll(
                 apiKey = apiKeyInput,
                 modelId = modelIdInput,
                 baseUrl = baseUrlInput
             )
-            focusManager.clearFocus()
+            if (saveResult.isFailure) {
+                val message = saveResult.exceptionOrNull()?.message ?: "Base URL không hợp lệ."
+                connectionTestState = AiConnectionTestUiState(
+                    isTesting = false,
+                    isSuccess = false,
+                    message = message
+                )
+                scope.launch { snackbarHostState.showSnackbar(message) }
+                return@SettingsScreenContent
+            }
+            baseUrlInput = aiConfigPreferences.getEffectiveBaseUrl()
             val effectiveKey = aiConfigPreferences.getEffectiveApiKey()
             val effectiveUrl = aiConfigPreferences.getEffectiveBaseUrl()
             val effectiveModel = aiConfigPreferences.getEffectiveModelId()

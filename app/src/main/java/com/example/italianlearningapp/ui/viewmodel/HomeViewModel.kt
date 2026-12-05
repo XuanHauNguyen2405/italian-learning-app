@@ -9,11 +9,14 @@ import com.example.italianlearningapp.data.remote.AiRateLimitStatus
 import com.example.italianlearningapp.data.remote.GeminiService
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.data.remote.WordSense
+import com.example.italianlearningapp.data.repository.AddAiWordResult
 import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.domain.MemoryLevel
 import com.example.italianlearningapp.domain.isFullyEnriched
 import com.example.italianlearningapp.domain.toMemoryLevel
+import com.example.italianlearningapp.ui.dashboard.formatLiveCountdownDuration
 import com.example.italianlearningapp.ui.preview.SampleData
+import com.example.italianlearningapp.util.ItalianWordFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -26,10 +29,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -101,6 +105,13 @@ data class DueScheduleSnapshot(
     val nextBatchCount: Int
 )
 
+data class CountdownTickerUiState(
+    val targetReviewAt: Long? = null,
+    val remainingMillis: Long = 0L,
+    val formattedCountdown: String = "",
+    val nextBatchCount: Int = 0
+)
+
 data class HomeUiState(
     val searchQuery: String = "",
     val selectedFilter: NotebookFilter = NotebookFilter.ALL,
@@ -118,7 +129,6 @@ data class HomeUiState(
     val levelCounts: Map<MemoryLevel, Int> = MemoryLevel.entries.associateWith { 0 },
     val earliestUpcomingReviewAt: Long? = null,
     val nextBatchCount: Int = 0,
-    val currentTimeMillis: Long = System.currentTimeMillis(),
     val relatedSuggestionsPrompt: RelatedSuggestionsPrompt? = null,
     val relatedQueueProgress: RelatedQueueProgress? = null,
     val queuedRelatedNormalizedKeys: Set<String> = emptySet(),
@@ -156,25 +166,15 @@ class HomeViewModel(
     private var batchProcessedCount = 0
     private var batchAddedCount = 0
 
-    private val _manualNowRefresh = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val _manualNowRefresh = MutableStateFlow(0L)
 
-    /**
-     * Emits the current wall-clock timestamp every [tickerIntervalMs] (1s) while collected,
-     * plus an immediate emission whenever [refreshNow] is called (e.g., on `ON_RESUME`).
-     * Automatically pauses when [uiState] has no active lifecycle subscribers.
-     */
-    val nowMillisFlow: Flow<Long> = merge(
-        flow {
-            while (true) {
-                emit(clockMillisProvider())
-                delay(tickerIntervalMs)
-            }
-        },
-        _manualNowRefresh.map { clockMillisProvider() }
-    )
+    /** Visible to JVM tests to prove full vocabulary aggregations do not re-run on 1s ticks. */
+    @Volatile
+    internal var aggregationRunCount: Int = 0
+        private set
 
     fun refreshNow() {
-        _manualNowRefresh.tryEmit(Unit)
+        _manualNowRefresh.value += 1L
     }
 
     private val searchedWordsFlow = _searchQuery.flatMapLatest { query ->
@@ -182,6 +182,33 @@ class HomeViewModel(
     }
 
     private val allWordsFlow = repository.getAllWords()
+
+    /**
+     * Zero-tick due-boundary clock for [uiState]: emits immediately on DB change or [refreshNow]
+     * (`ON_RESUME`), then sleeps cleanly until the exact earliest upcoming `nextReviewAt` so
+     * `dueCount` transitions from `0` to `> 0` at `00:00` without recomputing vocabulary lists
+     * every second.
+     */
+    private val scheduleEvaluationTimeFlow: Flow<Long> = combine(
+        allWordsFlow,
+        _manualNowRefresh
+    ) { allWords, _ -> allWords }
+        .flatMapLatest { allWords ->
+            flow {
+                while (true) {
+                    val now = clockMillisProvider()
+                    emit(now)
+                    val nextReviewAt = allWords
+                        .asSequence()
+                        .map { it.srsProgress.nextReviewAt }
+                        .filter { it > now }
+                        .minOrNull()
+                        ?: break
+                    val waitMs = (nextReviewAt - now).coerceAtLeast(1L)
+                    delay(waitMs)
+                }
+            }
+        }
 
     private val relatedUiFlow = combine(
         _relatedSuggestionsPrompt,
@@ -208,8 +235,9 @@ class HomeViewModel(
         allWordsFlow,
         relatedUiFlow,
         enrichmentUiFlow,
-        nowMillisFlow
+        scheduleEvaluationTimeFlow
     ) { values ->
+        aggregationRunCount++
         val searchQuery = values[0] as String
         val selectedFilter = values[1] as NotebookFilter
         val quickAddInput = values[2] as String
@@ -255,7 +283,6 @@ class HomeViewModel(
             levelCounts = levelCounts,
             earliestUpcomingReviewAt = dueSchedule.nextReviewAt,
             nextBatchCount = dueSchedule.nextBatchCount,
-            currentTimeMillis = now,
             relatedSuggestionsPrompt = relatedTriple.first,
             relatedQueueProgress = relatedTriple.second,
             queuedRelatedNormalizedKeys = relatedTriple.third,
@@ -265,8 +292,52 @@ class HomeViewModel(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = HomeUiState(currentTimeMillis = clockMillisProvider())
+        initialValue = HomeUiState()
     )
+
+    /**
+     * Lightweight isolated 1-second countdown ticker collected ONLY by the Dashboard countdown
+     * pill. Never triggers [uiState] vocabulary/stats recomputation or unrelated UI recomposition.
+     */
+    val countdownState: StateFlow<CountdownTickerUiState> = combine(
+        uiState.map { state ->
+            if (state.dueCount == 0 && state.totalCount > 0 && state.earliestUpcomingReviewAt != null) {
+                state.earliestUpcomingReviewAt to state.nextBatchCount
+            } else {
+                null to 0
+            }
+        }.distinctUntilChanged(),
+        _manualNowRefresh
+    ) { targetPair, _ -> targetPair }
+        .flatMapLatest { (targetReviewAt, nextBatchCount) ->
+            if (targetReviewAt == null) {
+                flowOf(CountdownTickerUiState())
+            } else {
+                flow {
+                    while (true) {
+                        val now = clockMillisProvider()
+                        val remaining = (targetReviewAt - now).coerceAtLeast(0L)
+                        emit(
+                            CountdownTickerUiState(
+                                targetReviewAt = targetReviewAt,
+                                remainingMillis = remaining,
+                                formattedCountdown = formatLiveCountdownDuration(remaining),
+                                nextBatchCount = nextBatchCount
+                            )
+                        )
+                        if (remaining <= 0L) {
+                            break
+                        }
+                        delay(tickerIntervalMs)
+                    }
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = CountdownTickerUiState()
+        )
 
     fun onSearchQueryChange(query: String) {
         _searchQuery.value = query
@@ -302,15 +373,33 @@ class HomeViewModel(
             )
             _isGeneratingWord.value = false
 
-            result.onSuccess { added ->
-                _quickAddInput.value = ""
-                _snackbarEvents.emit("Đã tạo flashcard cho \"${added.savedWord.italianWord}\"!")
+            result.onSuccess { outcome ->
+                when (outcome) {
+                    is AddAiWordResult.Created -> {
+                        _quickAddInput.value = ""
+                        val displayWord = ItalianWordFormatter.formatWithArticle(
+                            article = outcome.savedWord.article,
+                            word = outcome.savedWord.italianWord
+                        ).ifEmpty { outcome.savedWord.italianWord }
+                        _snackbarEvents.emit("Đã tạo flashcard cho \"$displayWord\"!")
 
-                if (added.triggerRelatedFlow && added.relatedWords.isNotEmpty()) {
-                    handlePostCreationRelatedFlow(
-                        sourceWord = added.savedWord.italianWord,
-                        relatedWords = added.relatedWords
-                    )
+                        if (outcome.triggerRelatedFlow && outcome.relatedWords.isNotEmpty()) {
+                            handlePostCreationRelatedFlow(
+                                sourceWord = outcome.savedWord.italianWord,
+                                relatedWords = outcome.relatedWords
+                            )
+                        }
+                    }
+
+                    is AddAiWordResult.AlreadyExists -> {
+                        _quickAddInput.value = ""
+                        val existing = outcome.existingWord.word
+                        val displayWord = ItalianWordFormatter.formatWithArticle(
+                            article = existing.article,
+                            word = existing.italianWord
+                        ).ifEmpty { existing.italianWord }
+                        _snackbarEvents.emit("Từ \"$displayWord\" đã có trong sổ từ của bạn")
+                    }
                 }
             }.onFailure { error ->
                 handleAiError(error)
@@ -447,8 +536,8 @@ class HomeViewModel(
                     triggerRelatedFlow = false
                 )
 
-                result.onSuccess { added ->
-                    if (!added.skippedAsDuplicate) {
+                result.onSuccess { outcome ->
+                    if (outcome is AddAiWordResult.Created) {
                         batchAddedCount++
                     }
                 }.onFailure { error ->

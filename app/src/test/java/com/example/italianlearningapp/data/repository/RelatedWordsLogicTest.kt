@@ -9,11 +9,17 @@ import com.example.italianlearningapp.data.remote.GeminiService
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
+import java.util.concurrent.atomic.AtomicInteger
 
 class RelatedWordsLogicTest {
 
@@ -261,5 +267,80 @@ class RelatedWordsLogicTest {
             assertEquals("impasto", updatedWords[0].italianWord)
             assertEquals("l'", updatedWords[0].article)
             assertFalse("Cleanup must never modify or delete SRS progress rows", srsTouched)
+        }
+
+    @Test
+    fun `addWordWithAi blocks normalized duplicate before calling remote AI and preserves SRS progress`() =
+        runTest {
+            val originalSrs = SrsProgressEntity(
+                wordId = 7L,
+                repetitions = 5,
+                easeFactor = 2.7f,
+                intervalDays = 21,
+                nextReviewAt = 2_000_000L,
+                rememberCount = 6,
+                forgetCount = 0
+            )
+            val existingCasa = WordWithDetails(
+                word = WordEntity(
+                    id = 7L,
+                    italianWord = "casa",
+                    article = "la",
+                    partOfSpeech = "sostantivo",
+                    meaningVi = "ngôi nhà"
+                ),
+                verbConjugation = null,
+                srsProgress = originalSrs
+            )
+
+            val httpCallCount = AtomicInteger(0)
+            val insertCount = AtomicInteger(0)
+            val mockClient = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    httpCallCount.incrementAndGet()
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("{}".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                .build()
+
+            val fakeDao = Proxy.newProxyInstance(
+                WordDao::class.java.classLoader,
+                arrayOf(WordDao::class.java)
+            ) { _, method, _ ->
+                when (method.name) {
+                    "getAllWordsOnce" -> listOf(existingCasa)
+                    "insertWord", "insertWordWithDetails", "updateSrsProgress" -> {
+                        insertCount.incrementAndGet()
+                        99L
+                    }
+                    else -> null
+                }
+            } as WordDao
+
+            val repository = WordRepository(
+                wordDao = fakeDao,
+                geminiService = GeminiService(
+                    apiKeyProvider = { "gsk_test_key_123" },
+                    client = mockClient
+                )
+            )
+
+            // Quick-add input with article + extra whitespace/casing must match existing "casa"
+            val result = repository.addWordWithAi(
+                inputWord = "  La   Casa  ",
+                triggerRelatedFlow = true
+            )
+
+            assertTrue(result.isSuccess)
+            val outcome = result.getOrNull()
+            assertTrue("Expected AlreadyExists result", outcome is AddAiWordResult.AlreadyExists)
+            assertEquals(7L, (outcome as AddAiWordResult.AlreadyExists).existingWord.word.id)
+            assertEquals("Duplicate check must short-circuit BEFORE remote AI call", 0, httpCallCount.get())
+            assertEquals("Duplicate must never insert or reset SRS progress", 0, insertCount.get())
         }
 }

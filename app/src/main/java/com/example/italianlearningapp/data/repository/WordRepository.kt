@@ -15,16 +15,23 @@ import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.util.ItalianWordFormatter
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import java.util.Locale
 
-data class AddedAiWordResult(
-    val wordId: Long,
-    val savedWord: WordEntity,
-    val relatedWords: List<RelatedWordSuggestion>,
-    val triggerRelatedFlow: Boolean,
-    val skippedAsDuplicate: Boolean = false
-)
+sealed interface AddAiWordResult {
+    data class Created(
+        val wordId: Long,
+        val savedWord: WordEntity,
+        val relatedWords: List<RelatedWordSuggestion>,
+        val triggerRelatedFlow: Boolean
+    ) : AddAiWordResult
+
+    data class AlreadyExists(
+        val existingWord: WordWithDetails
+    ) : AddAiWordResult
+}
 
 class WordRepository(
     private val wordDao: WordDao,
@@ -33,6 +40,8 @@ class WordRepository(
     private val onWordsChanged: (() -> Unit)? = null,
     private val onReviewCompleted: (() -> Unit)? = null
 ) {
+
+    private val wordInsertMutex = Mutex()
 
     fun getDueWords(now: Long = System.currentTimeMillis()): Flow<List<WordWithDetails>> =
         wordDao.getDueWords(now)
@@ -94,27 +103,27 @@ class WordRepository(
         inputWord: String,
         now: Long = System.currentTimeMillis(),
         triggerRelatedFlow: Boolean = true
-    ): Result<AddedAiWordResult> {
-        // When enqueued by background related-word importer, avoid duplicate API calls & entries
-        if (!triggerRelatedFlow) {
-            val existing = findExistingWordByNormalizedName(inputWord)
-            if (existing != null) {
-                return Result.success(
-                    AddedAiWordResult(
-                        wordId = existing.word.id,
-                        savedWord = existing.word,
-                        relatedWords = emptyList(),
-                        triggerRelatedFlow = false,
-                        skippedAsDuplicate = true
-                    )
-                )
-            }
+    ): Result<AddAiWordResult> {
+        val (_, normalizedInput) = ItalianWordFormatter.normalizeWordAndArticle(
+            rawWord = inputWord,
+            rawArticle = null
+        )
+        val lookupWord = normalizedInput.ifEmpty { inputWord.trim() }
+        if (lookupWord.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Vui lòng nhập từ tiếng Ý cần thêm."))
         }
 
-        return geminiService.generateFlashcard(inputWord).mapCatching { generated ->
+        // Check existing vocabulary BEFORE calling remote AI so duplicates cost zero tokens
+        // and never reset existing SRS progress.
+        val existingBeforeAi = findExistingWordByNormalizedName(lookupWord)
+        if (existingBeforeAi != null) {
+            return Result.success(AddAiWordResult.AlreadyExists(existingWord = existingBeforeAi))
+        }
+
+        return geminiService.generateFlashcard(lookupWord).mapCatching { generated ->
             val sanitizedRelated = sanitizeRelatedWords(
                 rawRelated = generated.relatedWords,
-                sourceWord = generated.italianWord.trim().ifEmpty { inputWord.trim() },
+                sourceWord = generated.italianWord.trim().ifEmpty { lookupWord },
                 explicitLemma = generated.lemma
             )
             val wordEntity = generated.toWordEntity(
@@ -122,19 +131,29 @@ class WordRepository(
                 sanitizedRelatedWords = sanitizedRelated
             )
             val conjugationEntity = generated.toVerbConjugationEntityOrNull()
-            val wordId = wordDao.insertWordWithDetails(
-                word = wordEntity,
-                verbConjugation = conjugationEntity,
-                initialNextReviewAt = now
-            )
-            onWordsChanged?.invoke()
-            AddedAiWordResult(
-                wordId = wordId,
-                savedWord = wordEntity.copy(id = wordId),
-                relatedWords = sanitizedRelated,
-                triggerRelatedFlow = triggerRelatedFlow,
-                skippedAsDuplicate = false
-            )
+
+            // Serialize DB duplicate check + insertion to guard against concurrent submissions
+            // or AI returning a normalized headword that already exists in Room.
+            wordInsertMutex.withLock {
+                val existingAfterAi = findExistingWordByNormalizedName(wordEntity.italianWord)
+                    ?: findExistingWordByNormalizedName(lookupWord)
+                if (existingAfterAi != null) {
+                    return@withLock AddAiWordResult.AlreadyExists(existingWord = existingAfterAi)
+                }
+
+                val wordId = wordDao.insertWordWithDetails(
+                    word = wordEntity,
+                    verbConjugation = conjugationEntity,
+                    initialNextReviewAt = now
+                )
+                onWordsChanged?.invoke()
+                AddAiWordResult.Created(
+                    wordId = wordId,
+                    savedWord = wordEntity.copy(id = wordId),
+                    relatedWords = sanitizedRelated,
+                    triggerRelatedFlow = triggerRelatedFlow
+                )
+            }
         }
     }
 

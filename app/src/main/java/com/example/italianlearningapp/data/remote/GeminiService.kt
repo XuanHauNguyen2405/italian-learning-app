@@ -79,12 +79,19 @@ class GeminiService(
             return Result.failure(IllegalArgumentException("Input word cannot be empty"))
         }
 
-        // Fast-fail before hitting Wiktionary if API key is missing
+        // Fast-fail before hitting Wiktionary if API key is missing or Base URL is insecure/invalid
         if (!hasApiKey()) {
             return Result.failure(
                 IllegalStateException(
                     "AI_API_KEY is missing. Enter an API key in Settings or add AI_API_KEY=... to local.properties."
                 )
+            )
+        }
+        val baseUrlValidation = AiConfigPreferences.validateBaseUrl(baseUrlProvider())
+        if (baseUrlValidation.isFailure) {
+            return Result.failure(
+                baseUrlValidation.exceptionOrNull()
+                    ?: IllegalArgumentException("Base URL không hợp lệ.")
             )
         }
 
@@ -209,9 +216,13 @@ class GeminiService(
             )
         }
 
-        val resolvedBaseUrl = (baseUrlOverride ?: baseUrlProvider()).trim().ifBlank { BASE_URL }
+        val validatedBaseUrl = AiConfigPreferences.validateBaseUrl(
+            baseUrlOverride ?: baseUrlProvider()
+        ).getOrElse { error ->
+            return@withContext Result.failure(error)
+        }
         val resolvedModel = (modelIdOverride ?: modelIdProvider()).trim().ifBlank { MODEL_ID }
-        val endpoint = "${resolvedBaseUrl.trimEnd('/')}/chat/completions"
+        val endpoint = "${validatedBaseUrl.trimEnd('/')}/chat/completions"
 
         val payload = buildJsonObject {
             put("model", resolvedModel)
@@ -249,7 +260,10 @@ class GeminiService(
                 }.getOrNull()
 
                 if (!response.isSuccessful) {
-                    val serverMsg = parsedEnvelope?.error?.message.orEmpty()
+                    val serverMsg = sanitizeSensitiveError(
+                        raw = parsedEnvelope?.error?.message.orEmpty(),
+                        apiKey = resolvedKey
+                    )
                     val friendlyMessage = mapTestConnectionError(
                         httpCode = response.code,
                         serverMessage = serverMsg,
@@ -259,9 +273,13 @@ class GeminiService(
                 }
 
                 if (parsedEnvelope?.error != null) {
+                    val serverMsg = sanitizeSensitiveError(
+                        raw = parsedEnvelope.error.message.orEmpty(),
+                        apiKey = resolvedKey
+                    )
                     val friendlyMessage = mapTestConnectionError(
                         httpCode = response.code,
-                        serverMessage = parsedEnvelope.error.message.orEmpty(),
+                        serverMessage = serverMsg,
                         modelId = resolvedModel
                     )
                     return@withContext Result.failure(IOException(friendlyMessage))
@@ -285,9 +303,11 @@ class GeminiService(
         } catch (_: IOException) {
             Result.failure(IOException("Không có kết nối mạng"))
         } catch (e: Exception) {
-            Result.failure(
-                IllegalStateException(e.message ?: "Không thể kết nối tới máy chủ AI.")
-            )
+            val safeMessage = sanitizeSensitiveError(
+                raw = e.message.orEmpty(),
+                apiKey = resolvedKey
+            ).ifBlank { "Không thể kết nối tới máy chủ AI." }
+            Result.failure(IllegalStateException(safeMessage))
         }
     }
 
@@ -303,14 +323,223 @@ class GeminiService(
         val rootElement = parseResilientJsonElement(cleaned)
         val targetObject = extractFlashcardJsonObject(rootElement)
         val parsed = json.decodeFromJsonElement<GeminiFlashcardResponse>(targetObject)
+        return validateAndSanitizeFlashcard(parsed)
+    }
+
+    internal fun validateAndSanitizeFlashcard(
+        parsed: GeminiFlashcardResponse
+    ): GeminiFlashcardResponse {
         val (cleanArticle, cleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
             rawWord = parsed.italianWord,
             rawArticle = parsed.article
         )
+        if (!isValidHeadword(cleanWord)) {
+            throw IllegalStateException(
+                "AI trả về từ tiếng Ý không hợp lệ hoặc bị trống. Vui lòng thử lại."
+            )
+        }
+
+        val normalizedPos = parsed.partOfSpeech
+            .trim()
+            .lowercase()
+            .takeIf { it.isNotEmpty() && !isPlaceholderValue(it) }
+            ?: "sostantivo"
+
+        val sanitizedSenses = parsed.senses.mapNotNull { sense ->
+            val meaning = sense.meaningVi.trim()
+            if (meaning.isEmpty() || isPlaceholderValue(meaning)) {
+                return@mapNotNull null
+            }
+            val sensePos = sense.partOfSpeech
+                .trim()
+                .lowercase()
+                .takeIf { it.isNotEmpty() && !isPlaceholderValue(it) }
+                ?: normalizedPos
+            sense.copy(
+                partOfSpeech = sensePos,
+                meaningVi = meaning,
+                usageContext = sense.usageContext.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
+                collocations = sense.collocations
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && !isPlaceholderValue(it) },
+                synonyms = sense.synonyms
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && !isPlaceholderValue(it) },
+                exampleIt = sense.exampleIt.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
+                exampleVi = sense.exampleVi.trim().takeUnless { isPlaceholderValue(it) }.orEmpty()
+            )
+        }
+
+        val rawMeaning = parsed.meaningVi.trim().takeUnless { isPlaceholderValue(it) }.orEmpty()
+        val resolvedMeaning = rawMeaning.ifEmpty {
+            sanitizedSenses
+                .map { it.meaningVi }
+                .distinct()
+                .take(2)
+                .joinToString("; ")
+        }
+        if (resolvedMeaning.isEmpty()) {
+            throw IllegalStateException(
+                "AI không trả về nghĩa tiếng Việt hợp lệ cho \"$cleanWord\". Vui lòng thử lại."
+            )
+        }
+
+        val sanitizedExamples = parsed.examples.mapNotNull { example ->
+            val itText = example.it.trim()
+            val viText = example.vi.trim()
+            if (itText.isEmpty() || viText.isEmpty() ||
+                isPlaceholderValue(itText) || isPlaceholderValue(viText)
+            ) {
+                null
+            } else {
+                GeminiExampleDto(it = itText, vi = viText)
+            }
+        }
+
+        val sanitizedRelated = parsed.relatedWords.mapNotNull { rel ->
+            val word = rel.word.trim()
+            if (word.isEmpty() || isPlaceholderValue(word) || !isValidHeadword(word)) {
+                null
+            } else {
+                rel.copy(
+                    word = word,
+                    partOfSpeech = rel.partOfSpeech.trim().lowercase().ifEmpty { "sostantivo" },
+                    relationType = rel.relationType.trim().lowercase().ifEmpty { "family" },
+                    shortMeaningVi = rel.shortMeaningVi.trim().takeUnless { isPlaceholderValue(it) }.orEmpty()
+                )
+            }
+        }
+
+        val sanitizedPrepGuide = parsed.prepositionGuide?.let { guide ->
+            val validUsages = guide.usages.mapNotNull { usage ->
+                val prep = usage.preposition.trim()
+                val meaning = usage.meaningVi.trim()
+                if (prep.isEmpty() || meaning.isEmpty() ||
+                    isPlaceholderValue(prep) || isPlaceholderValue(meaning)
+                ) {
+                    null
+                } else {
+                    usage.copy(
+                        preposition = prep,
+                        pattern = usage.pattern.trim().ifEmpty { prep },
+                        meaningVi = meaning,
+                        whenToUse = usage.whenToUse.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
+                        exampleIt = usage.exampleIt.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
+                        exampleVi = usage.exampleVi.trim().takeUnless { isPlaceholderValue(it) }.orEmpty()
+                    )
+                }
+            }
+            if (validUsages.isEmpty()) null
+            else PrepositionGuide(
+                contrastTip = guide.contrastTip.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
+                usages = validUsages
+            )
+        }
+
+        val sanitizedGenderForms = parsed.genderForms?.let { gender ->
+            val mascSg = gender.masculineSingular.trim()
+            val femSg = gender.feminineSingular.trim()
+            if (mascSg.isEmpty() || femSg.isEmpty() ||
+                isPlaceholderValue(mascSg) || isPlaceholderValue(femSg)
+            ) {
+                null
+            } else {
+                GenderForms(
+                    masculineSingular = mascSg,
+                    feminineSingular = femSg,
+                    masculinePlural = gender.masculinePlural.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
+                    femininePlural = gender.femininePlural.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
+                    note = gender.note.trim().takeUnless { isPlaceholderValue(it) }.orEmpty()
+                )
+            }
+        }
+
+        val sanitizedConjugation = sanitizeConjugation(parsed.conjugation)
+
+        val cleanLemma = parsed.lemma
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !isPlaceholderValue(it) && isValidHeadword(it) }
+
+        val cleanCefr = parsed.cefrLevel
+            .trim()
+            .uppercase()
+            .takeIf { it in VALID_CEFR_LEVELS }
+            ?: "B1"
+
         return parsed.copy(
             italianWord = cleanWord,
-            article = cleanArticle
+            article = cleanArticle,
+            partOfSpeech = normalizedPos,
+            cefrLevel = cleanCefr,
+            meaningVi = resolvedMeaning,
+            nuanceNote = parsed.nuanceNote.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
+            lemma = cleanLemma,
+            senses = sanitizedSenses,
+            relatedWords = sanitizedRelated,
+            prepositionGuide = sanitizedPrepGuide,
+            genderForms = sanitizedGenderForms,
+            examples = sanitizedExamples,
+            conjugation = sanitizedConjugation
         )
+    }
+
+    private fun sanitizeConjugation(raw: GeminiConjugationDto?): GeminiConjugationDto? {
+        if (raw == null) return null
+        val t = raw.tenses
+        val sanitizedTenses = GeminiTensesDto(
+            presente = sanitizeTenseRow(t.presente) ?: return null,
+            passatoProssimo = sanitizeTenseRow(t.passatoProssimo) ?: return null,
+            imperfetto = sanitizeTenseRow(t.imperfetto) ?: return null,
+            futuroSemplice = sanitizeTenseRow(t.futuroSemplice) ?: return null,
+            futuroAnteriore = sanitizeTenseRow(t.futuroAnteriore) ?: return null,
+            condizionalePresente = sanitizeTenseRow(t.condizionalePresente) ?: return null,
+            congiuntivoPresente = sanitizeTenseRow(t.congiuntivoPresente) ?: return null,
+            congiuntivoImperfetto = sanitizeTenseRow(t.congiuntivoImperfetto) ?: return null
+        )
+        return raw.copy(
+            verbGroup = raw.verbGroup.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
+            auxiliaryVerb = raw.auxiliaryVerb.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
+            pastParticiple = raw.pastParticiple.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
+            tenses = sanitizedTenses
+        )
+    }
+
+    private fun sanitizeTenseRow(row: GeminiTensePersonsDto): GeminiTensePersonsDto? {
+        val io = sanitizeConjugationCell(row.io) ?: return null
+        val tu = sanitizeConjugationCell(row.tu) ?: return null
+        val luiLei = sanitizeConjugationCell(row.luiLei) ?: return null
+        val noi = sanitizeConjugationCell(row.noi) ?: return null
+        val voi = sanitizeConjugationCell(row.voi) ?: return null
+        val loro = sanitizeConjugationCell(row.loro) ?: return null
+        return GeminiTensePersonsDto(
+            io = io,
+            tu = tu,
+            luiLei = luiLei,
+            noi = noi,
+            voi = voi,
+            loro = loro
+        )
+    }
+
+    private fun sanitizeConjugationCell(value: String): String? {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty() || isPlaceholderValue(trimmed)) return null
+        if (trimmed.length > MAX_CONJUGATION_CELL_LENGTH) return null
+        if (trimmed.any { it in FORBIDDEN_HEADWORD_CHARS }) return null
+        if (!trimmed.any { it.isLetter() }) return null
+        return trimmed
+    }
+
+    private fun isValidHeadword(value: String): Boolean {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty() || trimmed.length > MAX_HEADWORD_LENGTH) return false
+        if (isPlaceholderValue(trimmed)) return false
+        if (trimmed.any { it in FORBIDDEN_HEADWORD_CHARS }) return false
+        return trimmed.any { it.isLetter() }
+    }
+
+    private fun isPlaceholderValue(value: String): Boolean {
+        return value.trim().lowercase() in PLACEHOLDER_VALUES
     }
 
     private fun parseResilientJsonElement(cleaned: String): JsonElement {
@@ -403,8 +632,11 @@ class GeminiService(
                 )
             }
 
-            val resolvedBaseUrl = baseUrlProvider().trim().ifBlank { BASE_URL }
-            val endpoint = "${resolvedBaseUrl.trimEnd('/')}/chat/completions"
+            val validatedBaseUrl = AiConfigPreferences.validateBaseUrl(baseUrlProvider())
+                .getOrElse { error ->
+                    return@withContext Result.failure(error)
+                }
+            val endpoint = "${validatedBaseUrl.trimEnd('/')}/chat/completions"
 
             val firstAttempt = executeSingleAttempt(
                 endpoint = endpoint,
@@ -465,7 +697,7 @@ class GeminiService(
         } catch (_: IllegalArgumentException) {
             return SingleAttemptOutcome(
                 result = Result.failure(
-                    IllegalArgumentException("Base URL không hợp lệ: $endpoint")
+                    IllegalArgumentException("Base URL không hợp lệ.")
                 )
             )
         }
@@ -479,24 +711,32 @@ class GeminiService(
                 }.getOrNull()
 
                 if (!response.isSuccessful) {
-                    val errorMessage = parsedEnvelope?.error?.message
-                        ?: "AI API HTTP ${response.code}: ${response.message}"
+                    val errorMessage = sanitizeSensitiveError(
+                        raw = parsedEnvelope?.error?.message
+                            ?: "AI API HTTP ${response.code}: ${response.message}",
+                        apiKey = apiKey
+                    )
                     return@use SingleAttemptOutcome(
                         result = Result.failure(IOException(errorMessage)),
                         httpCode = response.code,
                         retryAfterHeader = response.header("Retry-After"),
-                        rawErrorBody = parsedEnvelope?.error?.message ?: rawBody
+                        rawErrorBody = sanitizeSensitiveError(
+                            raw = parsedEnvelope?.error?.message ?: rawBody,
+                            apiKey = apiKey
+                        )
                     )
                 }
 
                 if (parsedEnvelope?.error != null) {
                     val err = parsedEnvelope.error
+                    val safeError = sanitizeSensitiveError(
+                        raw = err.message ?: "AI API error (${err.code?.content})",
+                        apiKey = apiKey
+                    )
                     return@use SingleAttemptOutcome(
-                        result = Result.failure(
-                            IOException(err.message ?: "AI API error (${err.code?.content})")
-                        ),
+                        result = Result.failure(IOException(safeError)),
                         httpCode = response.code,
-                        rawErrorBody = err.message ?: rawBody
+                        rawErrorBody = safeError
                     )
                 }
 
@@ -522,7 +762,13 @@ class GeminiService(
                 )
             }
         } catch (e: Exception) {
-            SingleAttemptOutcome(result = Result.failure(e))
+            val sanitizedMessage = sanitizeSensitiveError(e.message.orEmpty(), apiKey)
+            val safeException = if (sanitizedMessage == e.message.orEmpty()) {
+                e
+            } else {
+                IOException(sanitizedMessage)
+            }
+            SingleAttemptOutcome(result = Result.failure(safeException))
         }
     }
 
@@ -602,6 +848,29 @@ class GeminiService(
             pattern = "([0-9]+(?:\\.[0-9]+)?)(ms|m|s)",
             option = RegexOption.IGNORE_CASE
         )
+        private val BEARER_TOKEN_REGEX = Regex(
+            pattern = "(?i)Bearer\\s+[^\\s,;\"']+"
+        )
+        private val API_KEY_PATTERN_REGEX = Regex(
+            pattern = "\\b(?:gsk|sk)_[A-Za-z0-9_-]{6,}\\b|\\bsk-[A-Za-z0-9_-]{6,}\\b"
+        )
+        private val VALID_CEFR_LEVELS = setOf("A1", "A2", "B1", "B2", "C1", "C2")
+        private val PLACEHOLDER_VALUES = setOf("null", "undefined", "n/a", "none", "unknown", "empty", "-")
+        private val FORBIDDEN_HEADWORD_CHARS = setOf('{', '}', '[', ']', '"', '\n', '\r', '\t')
+        private const val MAX_HEADWORD_LENGTH = 80
+        private const val MAX_CONJUGATION_CELL_LENGTH = 64
+
+        internal fun sanitizeSensitiveError(raw: String, apiKey: String): String {
+            if (raw.isEmpty()) return ""
+            var sanitized = raw
+            val trimmedKey = apiKey.trim()
+            if (trimmedKey.length >= 6) {
+                sanitized = sanitized.replace(trimmedKey, "[REDACTED]")
+            }
+            sanitized = sanitized.replace(BEARER_TOKEN_REGEX, "Bearer [REDACTED]")
+            sanitized = sanitized.replace(API_KEY_PATTERN_REGEX, "[REDACTED]")
+            return sanitized
+        }
 
         /**
          * Parses wait time in seconds from `Retry-After` header or Groq's

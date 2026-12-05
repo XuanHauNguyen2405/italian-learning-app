@@ -14,9 +14,13 @@ import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.ui.preview.SampleData
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Calendar
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
@@ -100,6 +104,83 @@ object SrsNotificationCoordinator {
     internal const val COINCIDENT_ALARM_TOLERANCE_MS = 2_000L
 
     private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val syncRunner = SerialSyncRunner(coordinatorScope)
+
+    /**
+     * Serializes all notification/alarm synchronization calls with a coroutine [Mutex] and
+     * coalesces bursts of overlapping fire-and-forget triggers into at most one active pass plus
+     * one trailing reconciliation pass (preserving `isAlarmTrigger = pending || incoming`).
+     */
+    internal class SerialSyncRunner(
+        private val scope: CoroutineScope,
+        private val mutex: Mutex = Mutex()
+    ) {
+        private val stateLock = Any()
+        private var isDraining = false
+        private var hasPendingRun = false
+        private var pendingAlarmTrigger = false
+        private var activeJob: Job? = null
+
+        suspend fun runExclusive(block: suspend () -> Unit) {
+            mutex.withLock {
+                block()
+            }
+        }
+
+        fun submitCoalesced(
+            isAlarmTrigger: Boolean,
+            action: suspend (Boolean) -> Unit
+        ): Job {
+            val jobToStart: Job?
+            val returnedJob: Job
+            synchronized(stateLock) {
+                hasPendingRun = true
+                pendingAlarmTrigger = pendingAlarmTrigger || isAlarmTrigger
+                val existing = activeJob
+                if (isDraining && existing != null && existing.isActive) {
+                    return existing
+                }
+                isDraining = true
+                lateinit var launchedJob: Job
+                launchedJob = scope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        while (true) {
+                            val nextAlarmTrigger: Boolean? = synchronized(stateLock) {
+                                if (!hasPendingRun) {
+                                    isDraining = false
+                                    if (activeJob === launchedJob) {
+                                        activeJob = null
+                                    }
+                                    null
+                                } else {
+                                    val alarm = pendingAlarmTrigger
+                                    hasPendingRun = false
+                                    pendingAlarmTrigger = false
+                                    alarm
+                                }
+                            }
+                            if (nextAlarmTrigger == null) break
+                            mutex.withLock {
+                                action(nextAlarmTrigger)
+                            }
+                        }
+                    } finally {
+                        synchronized(stateLock) {
+                            if (activeJob === launchedJob) {
+                                isDraining = false
+                                activeJob = null
+                            }
+                        }
+                    }
+                }
+                activeJob = launchedJob
+                jobToStart = launchedJob
+                returnedJob = launchedJob
+            }
+            jobToStart?.start()
+            return returnedJob
+        }
+    }
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
@@ -136,16 +217,19 @@ object SrsNotificationCoordinator {
 
     /**
      * Fire-and-forget async trigger for UI / Repository / Lifecycle call sites.
+     * Overlapping calls are serialized and coalesced so rapid bursts cannot interleave or
+     * clobber newer alarms with stale snapshots.
      */
     fun syncAsync(
         context: Context,
         isAlarmTrigger: Boolean = false
     ) {
         val appContext = context.applicationContext
-        coordinatorScope.launch {
-            syncNotificationsAndAlarm(
+        syncRunner.submitCoalesced(isAlarmTrigger) { coalescedAlarmTrigger ->
+            syncNotificationsAndAlarmLocked(
                 context = appContext,
-                isAlarmTrigger = isAlarmTrigger
+                isAlarmTrigger = coalescedAlarmTrigger,
+                nowMillis = System.currentTimeMillis()
             )
         }
     }
@@ -515,11 +599,28 @@ object SrsNotificationCoordinator {
      * Central dynamic SRS coordinator implementing the strict "Finish Current Batch First"
      * state machine across Channel A (live/snooze countdown), Channel B (due alert / silent update),
      * AlarmManager exact wakeup scheduling, and 1-hour WorkManager safety net.
+     *
+     * Serialized via [syncRunner] so concurrent callers (BroadcastReceivers, WorkManager, UI,
+     * Repository) never interleave notification or alarm mutations.
      */
     suspend fun syncNotificationsAndAlarm(
         context: Context,
         isAlarmTrigger: Boolean = false,
         nowMillis: Long = System.currentTimeMillis()
+    ) {
+        syncRunner.runExclusive {
+            syncNotificationsAndAlarmLocked(
+                context = context,
+                isAlarmTrigger = isAlarmTrigger,
+                nowMillis = nowMillis
+            )
+        }
+    }
+
+    private suspend fun syncNotificationsAndAlarmLocked(
+        context: Context,
+        isAlarmTrigger: Boolean,
+        nowMillis: Long
     ) {
         val appContext = context.applicationContext
         ReviewNotificationHelper.createNotificationChannels(appContext)

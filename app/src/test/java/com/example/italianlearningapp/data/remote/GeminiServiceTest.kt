@@ -709,4 +709,138 @@ class GeminiServiceTest {
         assertEquals("studente", parsedStudente.italianWord)
         assertEquals("lo", parsedStudente.article)
     }
+
+    @Test
+    fun `parseFlashcardJson rejects blank or malformed italian_word and missing Vietnamese meaning`() {
+        val blankWordJson = """
+            {
+              "italian_word": "   ",
+              "part_of_speech": "sostantivo",
+              "meaning_vi": "ngôi nhà"
+            }
+        """.trimIndent()
+        val blankWordError = runCatching { service.parseFlashcardJson(blankWordJson) }.exceptionOrNull()
+        assertNotNull(blankWordError)
+        assertTrue(blankWordError?.message.orEmpty().contains("từ tiếng Ý không hợp lệ"))
+
+        val placeholderWordJson = """
+            {
+              "italian_word": "null",
+              "part_of_speech": "sostantivo",
+              "meaning_vi": "ngôi nhà"
+            }
+        """.trimIndent()
+        assertNotNull(runCatching { service.parseFlashcardJson(placeholderWordJson) }.exceptionOrNull())
+
+        val missingMeaningJson = """
+            {
+              "italian_word": "casa",
+              "article": "la",
+              "part_of_speech": "sostantivo",
+              "meaning_vi": "   ",
+              "senses": [
+                { "part_of_speech": "sostantivo", "meaning_vi": "   " }
+              ]
+            }
+        """.trimIndent()
+        val missingMeaningError = runCatching { service.parseFlashcardJson(missingMeaningJson) }.exceptionOrNull()
+        assertNotNull(missingMeaningError)
+        assertTrue(missingMeaningError?.message.orEmpty().contains("nghĩa tiếng Việt"))
+    }
+
+    @Test
+    fun `parseFlashcardJson derives meaning_vi from valid senses and drops empty examples and broken conjugation`() {
+        val raw = """
+            {
+              "italian_word": "parlare",
+              "part_of_speech": "verbo",
+              "cefr_level": "A1",
+              "meaning_vi": "",
+              "senses": [
+                { "part_of_speech": "verbo", "meaning_vi": "   " },
+                { "part_of_speech": "verbo", "meaning_vi": "nói chuyện", "synonyms": ["", "conversare"] },
+                { "part_of_speech": "verbo", "meaning_vi": "phát biểu" }
+              ],
+              "examples": [
+                { "it": "Parlo italiano.", "vi": "Tôi nói tiếng Ý." },
+                { "it": "Missing vi", "vi": "   " },
+                { "it": "", "vi": "Missing it" }
+              ],
+              "conjugation": {
+                "verb_group": "-are",
+                "auxiliary_verb": "avere",
+                "past_participle": "parlato",
+                "is_irregular": false,
+                "tenses": {
+                  "presente": { "io": "parlo", "tu": "", "lui_lei": "parla", "noi": "parliamo", "voi": "parlate", "loro": "parlano" },
+                  "passato_prossimo": { "io": "ho parlato", "tu": "hai parlato", "lui_lei": "ha parlato", "noi": "abbiamo parlato", "voi": "avete parlato", "loro": "hanno parlato" },
+                  "imperfetto": { "io": "parlavo", "tu": "parlavi", "lui_lei": "parlava", "noi": "parlavamo", "voi": "parlavate", "loro": "parlavano" },
+                  "futuro_semplice": { "io": "parlerò", "tu": "parlerai", "lui_lei": "parlerà", "noi": "parleremo", "voi": "parlerete", "loro": "parleranno" },
+                  "futuro_anteriore": { "io": "avrò parlato", "tu": "avrai parlato", "lui_lei": "avrà parlato", "noi": "avremo parlato", "voi": "avrete parlato", "loro": "avranno parlato" },
+                  "condizionale_presente": { "io": "parlerei", "tu": "parleresti", "lui_lei": "parlerebbe", "noi": "parleremmo", "voi": "parlereste", "loro": "parlerebbero" },
+                  "congiuntivo_presente": { "io": "parli", "tu": "parli", "lui_lei": "parli", "noi": "parliamo", "voi": "parliate", "loro": "parlino" },
+                  "congiuntivo_imperfetto": { "io": "parlassi", "tu": "parlassi", "lui_lei": "parlasse", "noi": "parlassimo", "voi": "parlaste", "loro": "parlassero" }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = service.parseFlashcardJson(raw)
+
+        assertEquals("parlare", parsed.italianWord)
+        assertEquals("nói chuyện; phát biểu", parsed.meaningVi)
+        assertEquals(2, parsed.senses.size)
+        assertEquals(listOf("conversare"), parsed.senses[0].synonyms)
+        assertEquals(1, parsed.examples.size)
+        assertEquals("Parlo italiano.", parsed.examples[0].it)
+        assertNull("Malformed conjugation with blank cells must be dropped safely", parsed.conjugation)
+    }
+
+    @Test
+    fun `non-HTTPS base URL is rejected before sending any HTTP request and secrets are sanitized in errors`() =
+        runTest {
+            var httpCalls = 0
+            val mockClient = okhttp3.OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    httpCalls++
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(401)
+                        .message("Unauthorized")
+                        .body(
+                            """{"error":{"message":"Invalid key Bearer gsk_super_secret_999999"}}"""
+                                .toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+                }
+                .build()
+
+            val insecureService = GeminiService(
+                apiKeyProvider = { "gsk_super_secret_999999" },
+                baseUrlProvider = { "http://insecure.example.com/v1/" },
+                client = mockClient
+            )
+
+            val flashcardRes = insecureService.generateFlashcard("casa")
+            assertTrue(flashcardRes.isFailure)
+            assertTrue(flashcardRes.exceptionOrNull()?.message.orEmpty().contains("HTTPS"))
+
+            val testConnRes = insecureService.testConnection()
+            assertTrue(testConnRes.isFailure)
+            assertTrue(testConnRes.exceptionOrNull()?.message.orEmpty().contains("HTTPS"))
+            assertEquals("No HTTP request may be sent for insecure http:// base URL", 0, httpCalls)
+
+            // Verify error sanitization redacts API keys & Bearer tokens
+            val httpsService = GeminiService(
+                apiKeyProvider = { "gsk_super_secret_999999" },
+                baseUrlProvider = { "https://api.groq.com/openai/v1/" },
+                client = mockClient
+            )
+            val errResult = httpsService.askAiAboutWord("casa", "nhà", "Giải thích?")
+            assertTrue(errResult.isFailure)
+            val errMsg = errResult.exceptionOrNull()?.message.orEmpty()
+            assertTrue(errMsg.contains("[REDACTED]"))
+            assertEquals(false, errMsg.contains("gsk_super_secret_999999"))
+        }
 }

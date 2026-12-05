@@ -1,5 +1,11 @@
 package com.example.italianlearningapp.notification
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,6 +15,7 @@ import org.junit.Before
 import org.junit.Test
 import java.util.Calendar
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicInteger
 
 class ReminderSchedulerTest {
 
@@ -700,4 +707,76 @@ class ReminderSchedulerTest {
             SrsNotificationCoordinator.computeTestCountdownTargetMillis(base + 999L)
         )
     }
+
+    // -------------------------------------------------------------------------
+    // Concurrency & Coalescing Tests (SerialSyncRunner)
+    // -------------------------------------------------------------------------
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `SerialSyncRunner serializes overlapping runExclusive and submitCoalesced calls with zero interleaving`() =
+        runTest {
+            val runner = SrsNotificationCoordinator.SerialSyncRunner(scope = this)
+            val activeCount = AtomicInteger(0)
+            val maxConcurrent = AtomicInteger(0)
+            val executedRuns = mutableListOf<String>()
+
+            val firstRunEntered = CompletableDeferred<Unit>()
+            val releaseFirstRun = CompletableDeferred<Unit>()
+
+            // Start an initial coalesced run that blocks until released
+            val job1 = runner.submitCoalesced(isAlarmTrigger = false) { isAlarm ->
+                val current = activeCount.incrementAndGet()
+                maxConcurrent.accumulateAndGet(current, ::maxOf)
+                executedRuns += "coalesced:$isAlarm"
+                if (!firstRunEntered.isCompleted) {
+                    firstRunEntered.complete(Unit)
+                    releaseFirstRun.await()
+                }
+                delay(10L)
+                activeCount.decrementAndGet()
+            }
+
+            firstRunEntered.await()
+
+            // Fire a burst of overlapping async triggers (one with isAlarmTrigger = true)
+            // PLUS a direct runExclusive call while the first run is still in progress.
+            val job2 = runner.submitCoalesced(isAlarmTrigger = false) { _ ->
+                error("Should reuse running drain loop")
+            }
+            val job3 = runner.submitCoalesced(isAlarmTrigger = true) { _ ->
+                error("Should coalesce into trailing pass")
+            }
+            val job4 = runner.submitCoalesced(isAlarmTrigger = false) { _ ->
+                error("Should preserve pending isAlarmTrigger = true")
+            }
+
+            val exclusiveJob = launch(Dispatchers.Default) {
+                runner.runExclusive {
+                    val current = activeCount.incrementAndGet()
+                    maxConcurrent.accumulateAndGet(current, ::maxOf)
+                    executedRuns += "exclusive"
+                    delay(10L)
+                    activeCount.decrementAndGet()
+                }
+            }
+
+            assertEquals(job1, job2)
+            assertEquals(job1, job3)
+            assertEquals(job1, job4)
+
+            // Release the first run and wait for all serialized work to complete
+            releaseFirstRun.complete(Unit)
+            job1.join()
+            exclusiveJob.join()
+
+            assertEquals("Coordinator syncs must never overlap", 1, maxConcurrent.get())
+            assertEquals(0, activeCount.get())
+            // First pass ran with false, burst of 3 triggers coalesced into ONE trailing pass with true,
+            // and the direct runExclusive pass also ran serially without interleaving.
+            assertEquals(3, executedRuns.size)
+            assertEquals("coalesced:false", executedRuns.first())
+            assertTrue("Trailing coalesced pass must preserve isAlarmTrigger = true", executedRuns.contains("coalesced:true"))
+            assertTrue(executedRuns.contains("exclusive"))
+        }
 }
