@@ -60,7 +60,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.domain.ReviewRating
-import com.example.italianlearningapp.domain.SwipeIntervalPreview
+import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.practice.AnswerGrader
 import com.example.italianlearningapp.domain.practice.ExerciseEngine
 import com.example.italianlearningapp.domain.practice.GradeResult
@@ -79,7 +79,7 @@ fun ActiveRecallExerciseView(
     exercise: StudyExercise,
     exerciseKey: Any,
     isPracticeOnly: Boolean,
-    swipePreview: SwipeIntervalPreview,
+    ratingPreviews: Map<ReviewRating, Long>,
     onRateCard: (ReviewRating) -> Unit,
     onSpeakWord: (String, String?) -> Unit,
     onSpeakSentence: (String) -> Unit,
@@ -175,6 +175,9 @@ fun ActiveRecallExerciseView(
                         ) {
                             ExerciseBadge(label = exerciseTypeLabel, color = colors.skyBlue)
                             ExerciseBadge(label = memoryLevel.shortLabel, color = memoryLevel.color)
+                            if (SrsScheduler.isLeech(item.srsProgress)) {
+                                LeechPillBadge()
+                            }
                         }
                         if (exercise is StudyExercise.DirectTyping) {
                             Surface(
@@ -342,9 +345,8 @@ fun ActiveRecallExerciseView(
                     ExercisePostGradeBottomBar(
                         result = result,
                         isPracticeOnly = isPracticeOnly,
-                        swipePreview = swipePreview,
-                        onForgot = { onRateCard(ReviewRating.AGAIN) },
-                        onRemembered = { onRateCard(ReviewRating.GOOD) },
+                        ratingPreviews = ratingPreviews,
+                        onRate = onRateCard,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp)

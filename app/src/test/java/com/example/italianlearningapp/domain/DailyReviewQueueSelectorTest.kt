@@ -9,11 +9,17 @@ import org.junit.Test
 
 class DailyReviewQueueSelectorTest {
 
+    private val fixedNow = 1_700_000_000_000L
+
     private fun dueWord(
         id: Long,
         intervalDays: Int,
         repetitions: Int,
-        nextReviewAt: Long
+        nextReviewAt: Long,
+        lastReviewedAt: Long? = null,
+        fsrsStability: Double = 0.0,
+        fsrsDifficulty: Double = 0.0,
+        fsrsState: Int = FsrsState.NEW
     ): WordWithDetails {
         return WordWithDetails(
             word = WordEntity(
@@ -28,41 +34,106 @@ class DailyReviewQueueSelectorTest {
                 repetitions = repetitions,
                 easeFactor = 2.5f,
                 intervalDays = intervalDays,
-                nextReviewAt = nextReviewAt
+                nextReviewAt = nextReviewAt,
+                lastReviewedAt = lastReviewedAt,
+                fsrsStability = fsrsStability,
+                fsrsDifficulty = fsrsDifficulty,
+                fsrsState = fsrsState
             )
         )
     }
 
     @Test
-    fun `selectForToday prioritizes lowest intervalDays, then lowest repetitions, then oldest nextReviewAt`() {
+    fun `selectForToday prioritizes LEARNING and RELEARNING first, then lowest retrievability, then stability`() {
         val words = listOf(
-            dueWord(id = 1L, intervalDays = 14, repetitions = 5, nextReviewAt = 1_000L),
-            dueWord(id = 2L, intervalDays = 1, repetitions = 2, nextReviewAt = 5_000L),
-            dueWord(id = 3L, intervalDays = 1, repetitions = 1, nextReviewAt = 8_000L),
-            dueWord(id = 4L, intervalDays = 0, repetitions = 0, nextReviewAt = 9_000L),
-            dueWord(id = 5L, intervalDays = 1, repetitions = 1, nextReviewAt = 3_000L)
+            // Freshly due mature REVIEW card (R ≈ 0.90, S = 20.0)
+            dueWord(
+                id = 1L,
+                intervalDays = 20,
+                repetitions = 5,
+                nextReviewAt = fixedNow,
+                lastReviewedAt = fixedNow - 20L * SrsScheduler.ONE_DAY_MS,
+                fsrsStability = 20.0,
+                fsrsDifficulty = 5.0,
+                fsrsState = FsrsState.REVIEW
+            ),
+            // Severely overdue REVIEW card (elapsed = 20d, S = 5.0 -> much lower R)
+            dueWord(
+                id = 2L,
+                intervalDays = 5,
+                repetitions = 3,
+                nextReviewAt = fixedNow - 15L * SrsScheduler.ONE_DAY_MS,
+                lastReviewedAt = fixedNow - 20L * SrsScheduler.ONE_DAY_MS,
+                fsrsStability = 5.0,
+                fsrsDifficulty = 5.5,
+                fsrsState = FsrsState.REVIEW
+            ),
+            // RELEARNING card -> highest priority bucket
+            dueWord(
+                id = 3L,
+                intervalDays = 0,
+                repetitions = 0,
+                nextReviewAt = fixedNow - 60_000L,
+                lastReviewedAt = fixedNow - 11L * 60_000L,
+                fsrsStability = 3.0,
+                fsrsDifficulty = 7.0,
+                fsrsState = FsrsState.RELEARNING
+            ),
+            // LEARNING card -> highest priority bucket (lower stability than id 3, lower R)
+            dueWord(
+                id = 4L,
+                intervalDays = 0,
+                repetitions = 0,
+                nextReviewAt = fixedNow - 30_000L,
+                lastReviewedAt = fixedNow - 15L * 60_000L,
+                fsrsStability = 0.212,
+                fsrsDifficulty = 6.4,
+                fsrsState = FsrsState.LEARNING
+            ),
+            // Freshly due shorter REVIEW card (R ≈ 0.90, S = 4.0 < id 1's S = 20.0)
+            dueWord(
+                id = 5L,
+                intervalDays = 4,
+                repetitions = 2,
+                nextReviewAt = fixedNow,
+                lastReviewedAt = fixedNow - 4L * SrsScheduler.ONE_DAY_MS,
+                fsrsStability = 4.0,
+                fsrsDifficulty = 5.0,
+                fsrsState = FsrsState.REVIEW
+            )
         )
 
         val selection = DailyReviewQueueSelector.selectForToday(
             dueWords = words,
-            remainingQuota = 3
+            remainingQuota = 3,
+            nowMillis = fixedNow
         )
 
         assertEquals(5, selection.totalDueCount)
-        assertEquals(listOf(4L, 5L, 3L), selection.todayDueWords.map { it.word.id })
+        // Expected top 3: LEARNING (id 4) & RELEARNING (id 3) first, then severely overdue REVIEW (id 2)
+        assertEquals(listOf(4L, 3L, 2L), selection.todayDueWords.map { it.word.id })
         assertEquals(2, selection.deferredBacklogCount)
+
+        // Full order check when quota is unlimited
+        val allSelection = DailyReviewQueueSelector.selectForToday(
+            dueWords = words,
+            remainingQuota = Int.MAX_VALUE,
+            nowMillis = fixedNow
+        )
+        assertEquals(listOf(4L, 3L, 2L, 5L, 1L), allSelection.todayDueWords.map { it.word.id })
     }
 
     @Test
     fun `selectForToday returns empty list and full backlog when remainingQuota is zero`() {
         val words = listOf(
-            dueWord(id = 1L, intervalDays = 0, repetitions = 0, nextReviewAt = 1_000L),
-            dueWord(id = 2L, intervalDays = 2, repetitions = 1, nextReviewAt = 2_000L)
+            dueWord(id = 1L, intervalDays = 0, repetitions = 0, nextReviewAt = fixedNow - 1_000L),
+            dueWord(id = 2L, intervalDays = 2, repetitions = 1, nextReviewAt = fixedNow - 2_000L)
         )
 
         val selection = DailyReviewQueueSelector.selectForToday(
             dueWords = words,
-            remainingQuota = 0
+            remainingQuota = 0,
+            nowMillis = fixedNow
         )
 
         assertTrue(selection.todayDueWords.isEmpty())
@@ -71,16 +142,17 @@ class DailyReviewQueueSelectorTest {
     }
 
     @Test
-    fun `selectForToday returns all prioritized words with zero backlog when quota is unlimited`() {
+    fun `selectForToday falls back cleanly to intervalDays and nextReviewAt for legacy rows`() {
         val words = listOf(
-            dueWord(id = 10L, intervalDays = 7, repetitions = 3, nextReviewAt = 1_000L),
-            dueWord(id = 11L, intervalDays = 0, repetitions = 0, nextReviewAt = 5_000L),
-            dueWord(id = 12L, intervalDays = 2, repetitions = 1, nextReviewAt = 2_000L)
+            dueWord(id = 10L, intervalDays = 7, repetitions = 3, nextReviewAt = fixedNow),
+            dueWord(id = 11L, intervalDays = 0, repetitions = 0, nextReviewAt = fixedNow - 5_000L),
+            dueWord(id = 12L, intervalDays = 2, repetitions = 1, nextReviewAt = fixedNow)
         )
 
         val selection = DailyReviewQueueSelector.selectForToday(
             dueWords = words,
-            remainingQuota = Int.MAX_VALUE
+            remainingQuota = Int.MAX_VALUE,
+            nowMillis = fixedNow
         )
 
         assertEquals(listOf(11L, 12L, 10L), selection.todayDueWords.map { it.word.id })

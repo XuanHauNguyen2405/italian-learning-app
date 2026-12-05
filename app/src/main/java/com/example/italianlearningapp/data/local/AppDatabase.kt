@@ -22,7 +22,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         private const val DATABASE_NAME = "italian_learning.db"
-        const val CURRENT_VERSION = 7
+        const val CURRENT_VERSION = 8
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -86,6 +86,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE srs_progress ADD COLUMN fsrsStability REAL NOT NULL DEFAULT 0.0"
+                )
+                db.execSQL(
+                    "ALTER TABLE srs_progress ADD COLUMN fsrsDifficulty REAL NOT NULL DEFAULT 0.0"
+                )
+                db.execSQL(
+                    "ALTER TABLE srs_progress ADD COLUMN fsrsState INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE srs_progress ADD COLUMN lapses INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "UPDATE srs_progress SET " +
+                        "fsrsStability = MAX(CAST(intervalDays AS REAL), 0.5), " +
+                        "fsrsDifficulty = MIN(10.0, MAX(1.0, 11.0 - (easeFactor - 1.3) * 4.0)), " +
+                        "fsrsState = 2, " +
+                        "lapses = forgetCount " +
+                        "WHERE repetitions > 0 OR intervalDays > 0"
+                )
+            }
+        }
+
         /**
          * Complete, strictly non-destructive migration chain from schema v1 through [CURRENT_VERSION].
          * NEVER add fallbackToDestructiveMigration() — every future schema bump must append an
@@ -97,7 +122,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_3_4,
             MIGRATION_4_5,
             MIGRATION_5_6,
-            MIGRATION_6_7
+            MIGRATION_6_7,
+            MIGRATION_7_8
         )
 
         @Volatile

@@ -174,6 +174,9 @@ fun SettingsScreen(
             reminderPreferences.setDailyReviewLimit(limit)
             SrsNotificationCoordinator.syncAsync(context)
         },
+        onSelectDesiredRetention = { retention ->
+            reminderPreferences.setDesiredRetention(retention)
+        },
         onToggleNotifications = { enabled ->
             reminderPreferences.setNotificationsEnabled(enabled)
             SrsNotificationCoordinator.syncAsync(context)
@@ -440,6 +443,7 @@ fun SettingsScreenContent(
     showBackButton: Boolean,
     onSelectStudyMode: (StudyMode) -> Unit = {},
     onSelectDailyReviewLimit: (Int) -> Unit = {},
+    onSelectDesiredRetention: (Double) -> Unit = {},
     onToggleNotifications: (Boolean) -> Unit,
     onToggleLiveCountdown: (Boolean) -> Unit,
     onToggleKengSound: (Boolean) -> Unit,
@@ -518,9 +522,11 @@ fun SettingsScreenContent(
                     isDarkTheme = isDarkTheme,
                     studyMode = reminderSettings.studyMode,
                     dailyReviewLimit = reminderSettings.dailyReviewLimit,
+                    desiredRetention = reminderSettings.desiredRetention,
                     onToggleDarkTheme = onToggleDarkTheme,
                     onSelectStudyMode = onSelectStudyMode,
-                    onSelectDailyReviewLimit = onSelectDailyReviewLimit
+                    onSelectDailyReviewLimit = onSelectDailyReviewLimit,
+                    onSelectDesiredRetention = onSelectDesiredRetention
                 )
 
                 AiConfigSection(

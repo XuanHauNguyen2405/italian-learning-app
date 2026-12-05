@@ -28,5 +28,9 @@ data class SrsProgressEntity(
     val nextReviewAt: Long,
     val lastReviewedAt: Long? = null,
     val rememberCount: Int = 0,
-    val forgetCount: Int = 0
+    val forgetCount: Int = 0,
+    val fsrsStability: Double = 0.0,
+    val fsrsDifficulty: Double = 0.0,
+    val fsrsState: Int = 0,
+    val lapses: Int = 0
 )

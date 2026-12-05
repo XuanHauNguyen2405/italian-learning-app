@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
-import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.SlowMotionVideo
@@ -36,11 +35,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.italianlearningapp.data.local.BilingualExample
 import com.example.italianlearningapp.data.local.SrsProgressEntity
@@ -51,8 +53,8 @@ import com.example.italianlearningapp.data.remote.PrepositionGuide
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.domain.GrammaticalGender
+import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
-import com.example.italianlearningapp.domain.SwipeIntervalPreview
 import com.example.italianlearningapp.domain.toMemoryLevel
 import com.example.italianlearningapp.ui.components.ChunkyButton
 import com.example.italianlearningapp.ui.components.GenderTogglePillBar
@@ -64,6 +66,7 @@ import com.example.italianlearningapp.ui.theme.OnActionGreen
 import com.example.italianlearningapp.ui.theme.OnCoralAgain
 import com.example.italianlearningapp.ui.theme.OnSkyBlue
 import com.example.italianlearningapp.ui.theme.OnSunnyYellow
+import com.example.italianlearningapp.ui.theme.OnWarmOrangeHard
 import com.example.italianlearningapp.ui.theme.SoftPurple
 
 @Composable
@@ -634,7 +637,8 @@ internal fun MemoryStatStrip(
     isRequeuedInSession: Boolean
 ) {
     val colors = AppTheme.colors
-    val isStruggling = SrsScheduler.isStruggling(progress)
+    val isLeech = SrsScheduler.isLeech(progress)
+    val isStruggling = !isLeech && SrsScheduler.isStruggling(progress)
 
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -665,7 +669,9 @@ internal fun MemoryStatStrip(
             }
         }
 
-        if (isStruggling) {
+        if (isLeech) {
+            LeechPillBadge()
+        } else if (isStruggling) {
             Surface(
                 color = colors.coralRed.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(999.dp),
@@ -700,102 +706,160 @@ internal fun MemoryStatStrip(
 }
 
 @Composable
-internal fun SwipeActionBottomBar(
-    swipePreview: SwipeIntervalPreview,
-    canUndo: Boolean,
-    onForgot: () -> Unit,
-    onUndo: () -> Unit,
-    onRemembered: () -> Unit,
-    modifier: Modifier = Modifier
+internal fun LeechPillBadge(modifier: Modifier = Modifier) {
+    val colors = AppTheme.colors
+    Surface(
+        color = colors.goldenBannerBg,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, colors.warmOrange.copy(alpha = 0.55f)),
+        modifier = modifier
+    ) {
+        Text(
+            text = "Từ khó nhớ",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.warmOrange,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+private data class FsrsRatingButtonSpec(
+    val rating: ReviewRating,
+    val label: String,
+    val containerColor: Color,
+    val depthColor: Color,
+    val contentColor: Color
+)
+
+@Composable
+internal fun FsrsRatingBottomBar(
+    ratingPreviews: Map<ReviewRating, Long>,
+    onRate: (ReviewRating) -> Unit,
+    modifier: Modifier = Modifier,
+    recommendedRating: ReviewRating? = null
 ) {
     val colors = AppTheme.colors
+    val buttons = listOf(
+        FsrsRatingButtonSpec(
+            rating = ReviewRating.AGAIN,
+            label = "Quên",
+            containerColor = colors.coralRed,
+            depthColor = colors.coralRedDepth,
+            contentColor = OnCoralAgain
+        ),
+        FsrsRatingButtonSpec(
+            rating = ReviewRating.HARD,
+            label = "Khó",
+            containerColor = colors.warmOrange,
+            depthColor = colors.warmOrangeDepth,
+            contentColor = OnWarmOrangeHard
+        ),
+        FsrsRatingButtonSpec(
+            rating = ReviewRating.GOOD,
+            label = "Tốt",
+            containerColor = colors.primaryGreen,
+            depthColor = colors.primaryGreenDepth,
+            contentColor = OnActionGreen
+        ),
+        FsrsRatingButtonSpec(
+            rating = ReviewRating.EASY,
+            label = "Dễ",
+            containerColor = colors.skyBlue,
+            depthColor = colors.skyBlueDepth,
+            contentColor = OnSkyBlue
+        )
+    )
 
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Left: Red ChunkyButton ("✕ Quên")
-        ChunkyButton(
-            onClick = onForgot,
-            containerColor = colors.coralRed,
-            depthColor = colors.coralRedDepth,
-            contentColor = OnCoralAgain,
-            cornerRadius = 18.dp,
-            depth = 4.dp,
-            minHeight = 58.dp,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = "✕ Quên",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = OnCoralAgain
-                )
-                Text(
-                    text = swipePreview.forgotShort,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = OnCoralAgain.copy(alpha = 0.9f)
-                )
+        buttons.forEach { spec ->
+            val durationMs = ratingPreviews[spec.rating] ?: when (spec.rating) {
+                ReviewRating.AGAIN -> SrsScheduler.TEN_MINUTES_MS
+                ReviewRating.HARD -> SrsScheduler.ONE_DAY_MS
+                ReviewRating.GOOD -> 2L * SrsScheduler.ONE_DAY_MS
+                ReviewRating.EASY -> 8L * SrsScheduler.ONE_DAY_MS
             }
-        }
+            val intervalLabel = SrsScheduler.formatRatingIntervalLabel(durationMs)
+            val isPrimary = recommendedRating == null || recommendedRating == spec.rating
+            val accessibilityLabel = "${spec.label} • $intervalLabel"
 
-        // Center: Undo icon button ("Hoàn tác")
-        Surface(
-            onClick = onUndo,
-            enabled = canUndo,
-            color = if (canUndo) colors.elevatedSurface else colors.elevatedSurface.copy(alpha = 0.5f),
-            shape = CircleShape,
-            border = BorderStroke(
-                1.5.dp,
-                if (canUndo) colors.skyBlue.copy(alpha = 0.55f) else colors.cardBorder
-            ),
-            modifier = Modifier.size(54.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Undo,
-                    contentDescription = "Hoàn tác",
-                    tint = if (canUndo) colors.skyBlue else colors.textMuted,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        }
-
-        // Right: Green ChunkyButton ("✓ Nhớ")
-        ChunkyButton(
-            onClick = onRemembered,
-            containerColor = colors.primaryGreen,
-            depthColor = colors.primaryGreenDepth,
-            contentColor = OnActionGreen,
-            cornerRadius = 18.dp,
-            depth = 4.dp,
-            minHeight = 58.dp,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = "✓ Nhớ",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = OnActionGreen
-                )
-                Text(
-                    text = swipePreview.rememberedShort,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = OnActionGreen.copy(alpha = 0.9f)
-                )
+            if (isPrimary) {
+                ChunkyButton(
+                    onClick = { onRate(spec.rating) },
+                    containerColor = spec.containerColor,
+                    depthColor = spec.depthColor,
+                    contentColor = spec.contentColor,
+                    cornerRadius = 16.dp,
+                    depth = 4.dp,
+                    minHeight = 58.dp,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { contentDescription = accessibilityLabel }
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = spec.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = spec.contentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = intervalLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = spec.contentColor.copy(alpha = 0.92f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { onRate(spec.rating) },
+                    border = BorderStroke(1.5.dp, spec.containerColor.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = spec.containerColor.copy(alpha = 0.08f),
+                        contentColor = spec.containerColor
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(58.dp)
+                        .semantics { contentDescription = accessibilityLabel }
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = spec.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = spec.containerColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = intervalLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = spec.containerColor.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }

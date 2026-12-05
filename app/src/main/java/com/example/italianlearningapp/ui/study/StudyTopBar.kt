@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,7 +43,9 @@ internal fun StudyTopBar(
     completedCount: Int,
     totalCount: Int,
     remainingCount: Int,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    canUndo: Boolean = false,
+    onUndo: (() -> Unit)? = null
 ) {
     val colors = AppTheme.colors
     val targetProgress = if (totalCount <= 0) {
@@ -62,7 +65,7 @@ internal fun StudyTopBar(
             .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         IconButton(
             onClick = onNavigateBack,
@@ -87,6 +90,27 @@ internal fun StudyTopBar(
                 .height(12.dp)
                 .clip(RoundedCornerShape(999.dp))
         )
+
+        if (onUndo != null) {
+            Surface(
+                onClick = onUndo,
+                enabled = canUndo,
+                color = if (canUndo) colors.cardSurface else colors.elevatedSurface.copy(alpha = 0.55f),
+                shape = CircleShape,
+                border = BorderStroke(
+                    1.5.dp,
+                    if (canUndo) colors.skyBlue.copy(alpha = 0.55f) else colors.cardBorder
+                ),
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Undo,
+                    contentDescription = "Hoàn tác",
+                    tint = if (canUndo) colors.skyBlue else colors.textMuted,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
+        }
 
         Surface(
             color = colors.cardSurface,

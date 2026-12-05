@@ -260,7 +260,9 @@ fun StudyScreenContent(
                 completedCount = uiState.completedCount,
                 totalCount = uiState.initialTotalCount,
                 remainingCount = uiState.dueQueue.size,
-                onNavigateBack = onNavigateBack
+                onNavigateBack = onNavigateBack,
+                canUndo = !uiState.isPracticeOnly && uiState.canUndo,
+                onUndo = if (!uiState.isPracticeOnly) onUndoSwipe else null
             )
 
             if (uiState.isPracticeOnly) {
@@ -325,7 +327,7 @@ fun StudyScreenContent(
                         exercise = uiState.currentExercise,
                         exerciseKey = exerciseKey,
                         isPracticeOnly = uiState.isPracticeOnly,
-                        swipePreview = uiState.swipePreview,
+                        ratingPreviews = uiState.ratingPreviews,
                         onRateCard = onRateCard,
                         onSpeakWord = onSpeakWord,
                         onSpeakSentence = onSpeakSentence,
@@ -353,10 +355,10 @@ fun StudyScreenContent(
                         if (isCommittingSwipe) return
                         isCommittingSwipe = true
                         scope.launch {
-                            val targetX = if (rating == ReviewRating.GOOD) {
-                                cardWidthPx * 1.35f
-                            } else {
+                            val targetX = if (rating == ReviewRating.AGAIN) {
                                 -cardWidthPx * 1.35f
+                            } else {
+                                cardWidthPx * 1.35f
                             }
                             offsetX.animateTo(
                                 targetValue = targetX,
@@ -640,7 +642,7 @@ fun StudyScreenContent(
                         }
                     }
 
-                    // Bottom One-Handed Swipe Controls: Left Quên | Center Undo | Right Nhớ
+                    // Bottom 4-Button FSRS-6 Rating Bar: Quên | Khó | Tốt | Dễ
                     Surface(
                         color = colors.cardSurface,
                         shadowElevation = 6.dp,
@@ -652,15 +654,12 @@ fun StudyScreenContent(
                                 .navigationBarsPadding()
                         ) {
                             HorizontalDivider(color = colors.cardBorder)
-                            SwipeActionBottomBar(
-                                swipePreview = uiState.swipePreview,
-                                canUndo = uiState.canUndo,
-                                onForgot = { commitSwipeWithAnimation(ReviewRating.AGAIN) },
-                                onUndo = onUndoSwipe,
-                                onRemembered = { commitSwipeWithAnimation(ReviewRating.GOOD) },
+                            FsrsRatingBottomBar(
+                                ratingPreviews = uiState.ratingPreviews,
+                                onRate = ::commitSwipeWithAnimation,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
                             )
                         }
                     }
@@ -1046,6 +1045,10 @@ private fun StudyScreenFrontPreview() {
                 swipePreview = SrsScheduler.previewSwipeIntervals(
                     sample.srsProgress,
                     SampleData.SAMPLE_NOW
+                ),
+                ratingPreviews = SrsScheduler.previewIntervals(
+                    sample.srsProgress,
+                    SampleData.SAMPLE_NOW
                 )
             ),
             onNavigateBack = {},
@@ -1082,6 +1085,10 @@ private fun StudyScreenBackPreview() {
                 canUndo = true,
                 hasSwipedFirstCard = true,
                 swipePreview = SrsScheduler.previewSwipeIntervals(
+                    sample.srsProgress,
+                    SampleData.SAMPLE_NOW
+                ),
+                ratingPreviews = SrsScheduler.previewIntervals(
                     sample.srsProgress,
                     SampleData.SAMPLE_NOW
                 )

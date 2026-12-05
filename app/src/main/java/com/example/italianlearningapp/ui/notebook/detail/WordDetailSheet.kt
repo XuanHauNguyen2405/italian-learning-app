@@ -51,11 +51,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.italianlearningapp.data.local.BilingualExample
+import com.example.italianlearningapp.data.local.SrsProgressEntity
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.data.remote.WordSense
+import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.conjugationVerbTitle
 import com.example.italianlearningapp.domain.hasConjugation
 import com.example.italianlearningapp.domain.resolveGenderForms
@@ -68,6 +70,8 @@ import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
 import com.example.italianlearningapp.ui.theme.OnActionGreen
 import com.example.italianlearningapp.util.ItalianWordFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
 
 internal val PART_OF_SPEECH_OPTIONS = listOf(
     "verbo",
@@ -245,12 +249,32 @@ fun WordDetailEditSheetContent(
                     color = colors.textPrimary
                 )
                 if (formattedHeaderWord.isNotBlank()) {
-                    Text(
-                        text = formattedHeaderWord,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.primaryGreen
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = formattedHeaderWord,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.primaryGreen
+                        )
+                        if (existingWord != null && SrsScheduler.isLeech(existingWord.srsProgress)) {
+                            Surface(
+                                color = colors.goldenBannerBg,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, colors.warmOrange.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = "Từ khó nhớ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.warmOrange,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
             Row {
@@ -271,6 +295,14 @@ fun WordDetailEditSheetContent(
                     )
                 }
             }
+        }
+
+        // Compact FSRS-6 insight row for already-reviewed words
+        val progressForInsight = existingWord?.srsProgress
+        if (progressForInsight != null &&
+            (progressForInsight.fsrsStability > 0.0 || progressForInsight.lastReviewedAt != null)
+        ) {
+            FsrsInsightRow(progress = progressForInsight)
         }
 
         // One-tap Wiktionary + AI multi-sense enrichment for already-saved words (preserves SRS progress)
@@ -614,6 +646,85 @@ fun WordDetailEditSheetContent(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun FsrsInsightRow(progress: SrsProgressEntity) {
+    val colors = AppTheme.colors
+    val stabilityLabel = remember(progress.fsrsStability) {
+        SrsScheduler.formatStabilityLabel(progress.fsrsStability)
+    }
+    val difficultyLabel = remember(progress.fsrsDifficulty) {
+        if (progress.fsrsDifficulty > 0.0) {
+            String.format(Locale.US, "%.1f/10", progress.fsrsDifficulty)
+        } else {
+            "—"
+        }
+    }
+    val retrievabilityPercent = remember(progress) {
+        (SrsScheduler.currentRetrievability(progress) * 100.0).roundToInt().coerceIn(0, 100)
+    }
+
+    Surface(
+        color = colors.elevatedSurface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, colors.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FsrsInsightMetric(
+                label = "Độ ổn định (S)",
+                value = stabilityLabel,
+                valueColor = colors.primaryGreen,
+                modifier = Modifier.weight(1f)
+            )
+            FsrsInsightMetric(
+                label = "Độ khó (D)",
+                value = difficultyLabel,
+                valueColor = if (progress.fsrsDifficulty >= 8.0) colors.warmOrange else colors.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            FsrsInsightMetric(
+                label = "Xác suất nhớ (R)",
+                value = "$retrievabilityPercent%",
+                valueColor = colors.skyBlue,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FsrsInsightMetric(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.ExtraBold,
+            color = valueColor
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary
+        )
     }
 }
 

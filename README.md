@@ -1,11 +1,18 @@
-# Italiano SRS (v1.2.3)
+# Italiano SRS (v1.3.0)
 
 [![Android CI](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml/badge.svg)](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **Room** (non-destructive migrations up to v7), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
+An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **FSRS-6** spaced repetition, **Room** (non-destructive migrations up to v8), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
 
-## What's New in v1.2.3
+## What's New in v1.3.0
+- **FSRS-6 Spaced Repetition Engine (`SrsScheduler`):** Upgraded from heuristic SM-2 to a pure Kotlin, 100% offline **FSRS-6** scheduler ([`SrsScheduler.kt`](app/src/main/java/com/example/italianlearningapp/domain/SrsScheduler.kt)) with all 21 default weights, power-law forgetting curve (`R(t, S)`), same-day short-term stability, and two-phase mobile learning/relearning steps.
+- **Post-Lapse Stability Preservation:** Forgetting a mature review card no longer resets it back to a 1-day interval—it enters a 10-minute `RELEARNING` step and graduates back to `REVIEW` using FSRS-6's calibrated post-lapse stability.
+- **Configurable Desired Retention (`85%` / `90%` / `92%` / `95%`):** Pick your target recall probability under **Settings → Mục tiêu tỷ lệ nhớ (FSRS-6)** ([`StudyAppearanceSection.kt`](app/src/main/java/com/example/italianlearningapp/ui/settings/StudyAppearanceSection.kt), [`ReminderPreferences.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReminderPreferences.kt)) to balance memory strength against daily review load.
+- **Live 4-Button FSRS-6 Interval Previews, Leech Detection & Card Insights:** Every flashcard and Active Recall exercise displays live FSRS-6 intervals across all 4 buttons (`Quên`, `Khó`, `Tốt`, `Dễ`), flags persistently difficult cards with a subtle **`Từ khó nhớ`** badge, and surfaces Stability (`S`), Difficulty (`D/10`), and current Retrievability (`R%`) inside [`WordDetailSheet.kt`](app/src/main/java/com/example/italianlearningapp/ui/notebook/detail/WordDetailSheet.kt).
+- **Retrievability-First Queue Ordering & Non-Destructive Room `v7 → v8` Migration:** [`DailyReviewQueueSelector.kt`](app/src/main/java/com/example/italianlearningapp/domain/DailyReviewQueueSelector.kt) prioritizes `LEARNING`/`RELEARNING` cards and lowest current retrievability first, while [`AppDatabase.kt`](app/src/main/java/com/example/italianlearningapp/data/local/AppDatabase.kt) migrates existing progress non-destructively into FSRS-6 fields (`fsrsStability`, `fsrsDifficulty`, `fsrsState`, `lapses`) with exported schema [`8.json`](app/schemas/com.example.italianlearningapp.data.local.AppDatabase/8.json).
+
+## Highlights from v1.2.3
 - **Configurable Daily Review Limit (Default 20/day):** Choose your daily cap (`10`, `15`, `20`, `30`, `50`, or `Không giới hạn`) in **Settings** ([`StudyAppearanceSection.kt`](app/src/main/java/com/example/italianlearningapp/ui/settings/StudyAppearanceSection.kt)) backed by date-aware persistence in [`ReminderPreferences.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReminderPreferences.kt) that auto-resets at local midnight.
 - **Prioritized Due Queue Selection & Backlog Safety:** [`DailyReviewQueueSelector.kt`](app/src/main/java/com/example/italianlearningapp/domain/DailyReviewQueueSelector.kt) prioritizes due words most vulnerable to forgetting (shortest `intervalDays`, lowest repetitions, oldest `nextReviewAt`) while keeping deferred backlog words safely queued for tomorrow.
 - **Calm Daily Goal Completion & `+10 Extra` Bonus:** Once the daily target is met, the Home Dashboard ([`DashboardScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/dashboard/DashboardScreen.kt)) displays daily progress (`Hôm nay: X/Y từ`), switches to `"Bạn đã hoàn thành mục tiêu hôm nay!"` with a live rollover countdown (respecting Quiet Hours if enabled), and offers a temporary **`+ Ôn thêm 10 từ`** button alongside **`🎯 Luyện nhanh 5 câu`**.
@@ -123,7 +130,7 @@ An Android Italian vocabulary learning app for Vietnamese learners (targeting B1
 
 - **Language**: Kotlin (`2.2.10`), Coroutines & Flow, Kotlinx Serialization (`1.9.0`)
 - **UI**: Jetpack Compose (BOM `2026.02.01`), Material 3, Light & Soft Dark themes
-- **Local Persistence**: Room (`2.8.5`) with KSP and non-destructive schema migrations `v1` → `v7` ([`AppDatabase.kt`](app/src/main/java/com/example/italianlearningapp/data/local/AppDatabase.kt))
+- **Local Persistence**: Room (`2.8.5`) with KSP and non-destructive schema migrations `v1` → `v8` ([`AppDatabase.kt`](app/src/main/java/com/example/italianlearningapp/data/local/AppDatabase.kt))
 - **Networking**: OkHttp (`5.5.1`) + Wiktionary REST v1 + OpenAI-compatible Chat Completions
 - **Background Scheduling**: `AlarmManager`, `WorkManager` (`2.12.0`), `BroadcastReceiver`
 - **Build & SDK**: AGP `9.5.3`, `minSdk 24`, `compileSdk 37`, `targetSdk 37`, Java 11
@@ -137,7 +144,7 @@ For local development builds (`debug` only), you can optionally add `AI_API_KEY=
 
 ### Build & Test Commands
 ```bash
-# Run all unit tests (including real SQLite v1->v7 migration tests)
+# Run all unit tests (including real SQLite v1->v8 and v7->v8 migration tests)
 ./gradlew testDebugUnitTest
 
 # Run Android Lint checks

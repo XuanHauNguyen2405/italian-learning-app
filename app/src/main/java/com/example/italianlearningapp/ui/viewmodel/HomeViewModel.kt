@@ -302,7 +302,8 @@ class HomeViewModel(
         val remainingQuota = reminderSettings.remainingDailyQuota()
         val dailySelection = DailyReviewQueueSelector.selectForToday(
             dueWords = dueSchedule.dueWords,
-            remainingQuota = remainingQuota
+            remainingQuota = remainingQuota,
+            nowMillis = now
         )
         val isDailyGoalReached = !reminderSettings.isDailyLimitUnlimited && remainingQuota == 0
         val nextDailyResetAt = if (isDailyGoalReached) {

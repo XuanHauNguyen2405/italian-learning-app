@@ -140,6 +140,41 @@ class ReminderPreferencesDailyQuotaTest {
         )
     }
 
+    @Test
+    fun `desiredRetention defaults to 0_90, persists selected preset, and clamps outside 0_70 to 0_97`() {
+        val now = timeAt(day = 5, hour = 11)
+        val storage = InMemoryReminderStorage()
+        val prefs = ReminderPreferences(
+            storage = storage,
+            timeZone = tz,
+            clockMillisProvider = { now }
+        )
+
+        assertEquals(0.90, prefs.getDesiredRetention(), 1e-6)
+        assertEquals(0.90, prefs.settings.value.desiredRetention, 1e-6)
+
+        prefs.setDesiredRetention(0.95)
+        assertEquals(0.95, prefs.getDesiredRetention(), 1e-6)
+        assertEquals(0.95, prefs.settings.value.desiredRetention, 1e-6)
+
+        // Clamps above upper bound
+        prefs.setDesiredRetention(0.995)
+        assertEquals(0.97, prefs.getDesiredRetention(), 1e-6)
+
+        // Clamps below lower bound
+        prefs.setDesiredRetention(0.50)
+        assertEquals(0.70, prefs.getDesiredRetention(), 1e-6)
+
+        // Survives reload from same backing storage
+        prefs.setDesiredRetention(0.85)
+        val reloaded = ReminderPreferences(
+            storage = storage,
+            timeZone = tz,
+            clockMillisProvider = { now }
+        )
+        assertEquals(0.85, reloaded.getDesiredRetention(), 1e-6)
+    }
+
     internal class InMemoryReminderStorage : ReminderStorage {
         private val booleans = mutableMapOf<String, Boolean>()
         private val ints = mutableMapOf<String, Int>()

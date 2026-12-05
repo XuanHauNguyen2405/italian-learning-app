@@ -6,12 +6,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.example.italianlearningapp.domain.FsrsState
+import com.example.italianlearningapp.domain.ReviewRating
+import com.example.italianlearningapp.domain.SrsScheduler
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -19,8 +23,8 @@ import org.robolectric.annotation.Config
 
 /**
  * Headless Robolectric SQLite integration tests executing the real sequential Room migration chain
- * (v1 -> v2 -> v3 -> v4 -> v5 -> v6 -> v7) against populated SQLite databases and verifying both
- * Room's v7 schema integrity check and full data preservation.
+ * (v1 -> ... -> v8) against populated SQLite databases and verifying Room's v8 schema integrity,
+ * full data preservation, FSRS-6 backfill accuracy, and valid subsequent FSRS-6 reviews.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -36,10 +40,10 @@ class AppDatabaseRealMigrationTest {
     }
 
     @Test
-    fun migrateV1ToV7PreservesSeededDataAndDefaults() =
+    fun migrateV1ToV8PreservesSeededDataAndBackfillsFsrs() =
         runBlocking {
             val context = ApplicationProvider.getApplicationContext<Context>()
-            val dbName = "m17.db"
+            val dbName = "m18.db"
             createdDbNames += dbName
 
             val createdAt1 = 1_700_000_000_000L
@@ -93,14 +97,14 @@ class AppDatabaseRealMigrationTest {
                 )
             }
 
-            // 2. Open with Room using ALL_MIGRATIONS (executes 1->2->3->4->5->6->7 + Room schema validation)
+            // 2. Open with Room using ALL_MIGRATIONS (executes 1->2->3->4->5->6->7->8 + Room schema validation)
             val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
                 .addMigrations(*AppDatabase.ALL_MIGRATIONS)
                 .allowMainThreadQueries()
                 .build()
 
             try {
-                // Verify SQLite user_version reached 7
+                // Verify SQLite user_version reached 8
                 val userVersion = migratedDb.openHelper.readableDatabase
                     .query("PRAGMA user_version")
                     .use { cursor ->
@@ -109,7 +113,7 @@ class AppDatabaseRealMigrationTest {
                     }
                 assertEquals(AppDatabase.CURRENT_VERSION, userVersion)
 
-                // 3. Query through Room DAO and assert all data survived intact with valid v7 defaults
+                // 3. Query through Room DAO and assert all data survived intact with backfilled v8 FSRS fields
                 val allWords = migratedDb.wordDao().getAllWordsOnce().associateBy { it.word.id }
                 assertEquals(2, allWords.size)
 
@@ -124,7 +128,7 @@ class AppDatabaseRealMigrationTest {
                 assertEquals("Đi với giới từ di / con", parlare.word.nuanceNote)
                 assertEquals(examplesJson1, parlare.word.examplesJson)
                 assertEquals(createdAt1, parlare.word.createdAt)
-                // Newly added columns from v2..v7 migrations
+                // Newly added columns from v2..v8 migrations
                 assertNull(parlare.word.lemma)
                 assertEquals("[]", parlare.word.sensesJson)
                 assertEquals("[]", parlare.word.relatedWordsJson)
@@ -132,7 +136,7 @@ class AppDatabaseRealMigrationTest {
                 assertEquals("", parlare.word.genderFormsJson)
                 assertEquals(0, parlare.word.enrichmentVersion)
 
-                // SRS progress preserved + v1->v2 counters defaulted to 0
+                // SRS progress preserved + v7->v8 FSRS backfill applied cleanly
                 assertEquals(4, parlare.srsProgress.repetitions)
                 assertEquals(2.65f, parlare.srsProgress.easeFactor, 0.0001f)
                 assertEquals(14, parlare.srsProgress.intervalDays)
@@ -140,6 +144,10 @@ class AppDatabaseRealMigrationTest {
                 assertEquals(lastReviewedAt1, parlare.srsProgress.lastReviewedAt)
                 assertEquals(0, parlare.srsProgress.rememberCount)
                 assertEquals(0, parlare.srsProgress.forgetCount)
+                assertEquals(14.0, parlare.srsProgress.fsrsStability, 1e-4)
+                assertEquals(5.6, parlare.srsProgress.fsrsDifficulty, 1e-2)
+                assertEquals(FsrsState.REVIEW, parlare.srsProgress.fsrsState)
+                assertEquals(0, parlare.srsProgress.lapses)
 
                 // Verb conjugation preserved intact
                 val conjugation = parlare.verbConjugation
@@ -164,9 +172,29 @@ class AppDatabaseRealMigrationTest {
                 assertEquals(6, abitudine.srsProgress.intervalDays)
                 assertEquals(nextReviewAt2, abitudine.srsProgress.nextReviewAt)
                 assertNull(abitudine.srsProgress.lastReviewedAt)
-                assertEquals(0, abitudine.srsProgress.rememberCount)
-                assertEquals(0, abitudine.srsProgress.forgetCount)
+                assertEquals(6.0, abitudine.srsProgress.fsrsStability, 1e-4)
+                assertEquals(7.0, abitudine.srsProgress.fsrsDifficulty, 1e-2)
+                assertEquals(FsrsState.REVIEW, abitudine.srsProgress.fsrsState)
                 assertNull(abitudine.verbConjugation)
+
+                // Verify migrated cards schedule valid next FSRS-6 reviews
+                val nextParlare = SrsScheduler.schedule(
+                    progress = parlare.srsProgress,
+                    rating = ReviewRating.GOOD,
+                    now = nextReviewAt1
+                )
+                assertEquals(FsrsState.REVIEW, nextParlare.fsrsState)
+                assertTrue(nextParlare.fsrsStability > 14.0)
+                assertTrue(nextParlare.intervalDays > 14)
+
+                val nextAbitudine = SrsScheduler.schedule(
+                    progress = abitudine.srsProgress,
+                    rating = ReviewRating.GOOD,
+                    now = nextReviewAt2
+                )
+                assertEquals(FsrsState.REVIEW, nextAbitudine.fsrsState)
+                assertTrue(nextAbitudine.fsrsStability > 6.0)
+                assertTrue(nextAbitudine.intervalDays > 6)
             } finally {
                 migratedDb.close()
             }
@@ -234,6 +262,94 @@ class AppDatabaseRealMigrationTest {
                 assertEquals("", magari.word.genderFormsJson)
                 assertEquals(1, magari.srsProgress.rememberCount)
                 assertEquals(2, magari.srsProgress.forgetCount)
+                assertEquals(1.0, magari.srsProgress.fsrsStability, 1e-4)
+                assertEquals(FsrsState.REVIEW, magari.srsProgress.fsrsState)
+                assertEquals(2, magari.srsProgress.lapses)
+            } finally {
+                migratedDb.close()
+            }
+        }
+
+    @Test
+    fun migrateV7ToV8BackfillsReviewedAndKeepsNewCardsFresh() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dbName = "m78.db"
+            createdDbNames += dbName
+
+            val now = 1_700_000_000_000L
+            openRawSqliteDatabase(context, dbName, version = 7) { db ->
+                createV1Schema(db)
+                AppDatabase.MIGRATION_1_2.migrate(db)
+                AppDatabase.MIGRATION_2_3.migrate(db)
+                AppDatabase.MIGRATION_3_4.migrate(db)
+                AppDatabase.MIGRATION_4_5.migrate(db)
+                AppDatabase.MIGRATION_5_6.migrate(db)
+                AppDatabase.MIGRATION_6_7.migrate(db)
+
+                // Reviewed card (easeFactor 1.3 -> difficulty clamped to 10.0, lapses == forgetCount == 3)
+                db.execSQL(
+                    """
+                    INSERT INTO words (id, italianWord, article, partOfSpeech, cefrLevel, meaningVi, nuanceNote, examplesJson, lemma, sensesJson, relatedWordsJson, prepositionGuideJson, enrichmentVersion, genderFormsJson, createdAt)
+                    VALUES (20, 'ostinato', NULL, 'aggettivo', 'B2', 'bướng bỉnh', '', '[]', NULL, '[]', '[]', '', 0, '', ?)
+                    """.trimIndent(),
+                    arrayOf<Any>(now)
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO srs_progress (wordId, repetitions, easeFactor, intervalDays, nextReviewAt, lastReviewedAt, rememberCount, forgetCount)
+                    VALUES (20, 3, 1.3, 10, ?, ?, 4, 3)
+                    """.trimIndent(),
+                    arrayOf<Any>(now, now - 10L * SrsScheduler.ONE_DAY_MS)
+                )
+
+                // Brand-new unreviewed card (repetitions = 0, intervalDays = 0 -> stays NEW with 0.0 stability/difficulty)
+                db.execSQL(
+                    """
+                    INSERT INTO words (id, italianWord, article, partOfSpeech, cefrLevel, meaningVi, nuanceNote, examplesJson, lemma, sensesJson, relatedWordsJson, prepositionGuideJson, enrichmentVersion, genderFormsJson, createdAt)
+                    VALUES (21, 'sfumatura', 'la', 'sostantivo', 'B2', 'sắc thái', '', '[]', NULL, '[]', '[]', '', 0, '', ?)
+                    """.trimIndent(),
+                    arrayOf<Any>(now)
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO srs_progress (wordId, repetitions, easeFactor, intervalDays, nextReviewAt, lastReviewedAt, rememberCount, forgetCount)
+                    VALUES (21, 0, 2.5, 0, ?, NULL, 0, 0)
+                    """.trimIndent(),
+                    arrayOf<Any>(now)
+                )
+            }
+
+            val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+                .addMigrations(*AppDatabase.ALL_MIGRATIONS)
+                .allowMainThreadQueries()
+                .build()
+
+            try {
+                val words = migratedDb.wordDao().getAllWordsOnce().associateBy { it.word.id }
+                val ostinato = words[20L]!!
+                val sfumatura = words[21L]!!
+
+                assertEquals(10.0, ostinato.srsProgress.fsrsStability, 1e-4)
+                assertEquals(10.0, ostinato.srsProgress.fsrsDifficulty, 1e-4)
+                assertEquals(FsrsState.REVIEW, ostinato.srsProgress.fsrsState)
+                assertEquals(3, ostinato.srsProgress.lapses)
+
+                assertEquals(0.0, sfumatura.srsProgress.fsrsStability, 1e-9)
+                assertEquals(0.0, sfumatura.srsProgress.fsrsDifficulty, 1e-9)
+                assertEquals(FsrsState.NEW, sfumatura.srsProgress.fsrsState)
+                assertEquals(0, sfumatura.srsProgress.lapses)
+
+                // Both cards produce valid next FSRS-6 reviews
+                val nextOstinato = SrsScheduler.schedule(ostinato.srsProgress, ReviewRating.AGAIN, now)
+                assertEquals(FsrsState.RELEARNING, nextOstinato.fsrsState)
+                assertEquals(4, nextOstinato.lapses)
+                assertTrue(SrsScheduler.isLeech(nextOstinato))
+
+                val nextSfumatura = SrsScheduler.schedule(sfumatura.srsProgress, ReviewRating.GOOD, now)
+                assertEquals(FsrsState.REVIEW, nextSfumatura.fsrsState)
+                assertEquals(SrsScheduler.initialStability(ReviewRating.GOOD), nextSfumatura.fsrsStability, 1e-6)
+                assertTrue(nextSfumatura.intervalDays >= 1)
             } finally {
                 migratedDb.close()
             }

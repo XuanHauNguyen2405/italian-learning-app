@@ -41,8 +41,14 @@ data class StudyUiState(
     val swipePreview: SwipeIntervalPreview = SwipeIntervalPreview(
         forgotShort = "10p",
         forgotLong = "+10 phút",
-        rememberedShort = "1n",
-        rememberedLong = "+1 ngày"
+        rememberedShort = "2 ngày",
+        rememberedLong = "+2 ngày"
+    ),
+    val ratingPreviews: Map<ReviewRating, Long> = mapOf(
+        ReviewRating.AGAIN to SrsScheduler.TEN_MINUTES_MS,
+        ReviewRating.HARD to SrsScheduler.ONE_DAY_MS,
+        ReviewRating.GOOD to 2L * SrsScheduler.ONE_DAY_MS,
+        ReviewRating.EASY to 8L * SrsScheduler.ONE_DAY_MS
     ),
     val canUndo: Boolean = false,
     val hasSwipedFirstCard: Boolean = false,
@@ -105,13 +111,15 @@ class StudyViewModel(
                 savedMode
             }
 
+            val desiredRetention = currentDesiredRetention()
             val sessionWords = if (isPracticeOnly) {
                 ExerciseEngine.selectQuickPracticeWords(allWordsCache, limit = 5)
             } else {
                 val remainingQuota = reminderPreferences?.remainingDailyQuota(now) ?: Int.MAX_VALUE
                 DailyReviewQueueSelector.selectForToday(
                     dueWords = repository.getDueWordsOnce(now),
-                    remainingQuota = remainingQuota
+                    remainingQuota = remainingQuota,
+                    nowMillis = now
                 ).todayDueWords
             }
 
@@ -121,8 +129,11 @@ class StudyViewModel(
             val queueItems = sessionWords.map { StudyCardItem(wordWithDetails = it) }
             val firstWord = queueItems.firstOrNull()?.wordWithDetails
             val firstPreview = firstWord?.let {
-                SrsScheduler.previewSwipeIntervals(it.srsProgress, now)
+                SrsScheduler.previewSwipeIntervals(it.srsProgress, now, desiredRetention)
             } ?: StudyUiState().swipePreview
+            val firstRatingPreviews = firstWord?.let {
+                SrsScheduler.previewIntervals(it.srsProgress, now, desiredRetention)
+            } ?: StudyUiState().ratingPreviews
             val firstExercise = firstWord?.let {
                 ExerciseEngine.generateExercise(
                     target = it,
@@ -144,6 +155,7 @@ class StudyViewModel(
                 currentStreak = streakPreferences?.streakState?.value?.currentStreak ?: 0,
                 isFlipped = false,
                 swipePreview = firstPreview,
+                ratingPreviews = firstRatingPreviews,
                 canUndo = false,
                 hasSwipedFirstCard = false
             )
@@ -203,7 +215,7 @@ class StudyViewModel(
                         dueQueue = nextQueue,
                         currentExercise = nextExercise,
                         completedCount = state.completedCount + 1,
-                        practiceCorrectCount = if (rating == ReviewRating.GOOD) {
+                        practiceCorrectCount = if (rating != ReviewRating.AGAIN) {
                             state.practiceCorrectCount + 1
                         } else {
                             state.practiceCorrectCount
@@ -238,10 +250,12 @@ class StudyViewModel(
                 )
             )
 
+            val desiredRetention = currentDesiredRetention()
             val updatedProgress = repository.recordReview(
                 progress = wordDetails.srsProgress,
                 rating = rating,
-                now = now
+                now = now,
+                desiredRetention = desiredRetention
             )
             reminderPreferences?.recordReviewedWordToday(
                 wordId = wordDetails.word.id,
@@ -272,8 +286,11 @@ class StudyViewModel(
 
             val nextWord = nextQueue.firstOrNull()?.wordWithDetails
             val nextPreview = nextWord?.let {
-                SrsScheduler.previewSwipeIntervals(it.srsProgress, now)
+                SrsScheduler.previewSwipeIntervals(it.srsProgress, now, desiredRetention)
             } ?: StudyUiState().swipePreview
+            val nextRatingPreviews = nextWord?.let {
+                SrsScheduler.previewIntervals(it.srsProgress, now, desiredRetention)
+            } ?: StudyUiState().ratingPreviews
             val nextExercise = nextWord?.let {
                 ExerciseEngine.generateExercise(
                     target = it,
@@ -291,6 +308,7 @@ class StudyViewModel(
                     currentStreak = updatedStreak,
                     isFlipped = false,
                     swipePreview = nextPreview,
+                    ratingPreviews = nextRatingPreviews,
                     canUndo = undoStack.isNotEmpty(),
                     hasSwipedFirstCard = true,
                     showConjugationSheet = false,
@@ -310,6 +328,7 @@ class StudyViewModel(
         val snapshot = undoStack.removeLastOrNull() ?: return
         viewModelScope.launch {
             val now = clockMillisProvider()
+            val desiredRetention = currentDesiredRetention()
             repository.restoreSrsProgress(snapshot.previousProgress)
             val restoredStreakState = snapshot.previousStreakSnapshot?.let { streakSnap ->
                 streakPreferences?.restoreSnapshot(streakSnap, now)
@@ -321,8 +340,11 @@ class StudyViewModel(
 
             val restoredWord = snapshot.previousQueue.firstOrNull()?.wordWithDetails
             val restoredPreview = restoredWord?.let {
-                SrsScheduler.previewSwipeIntervals(it.srsProgress, now)
+                SrsScheduler.previewSwipeIntervals(it.srsProgress, now, desiredRetention)
             } ?: StudyUiState().swipePreview
+            val restoredRatingPreviews = restoredWord?.let {
+                SrsScheduler.previewIntervals(it.srsProgress, now, desiredRetention)
+            } ?: StudyUiState().ratingPreviews
             val restoredExercise = restoredWord?.let {
                 ExerciseEngine.generateExercise(
                     target = it,
@@ -340,6 +362,7 @@ class StudyViewModel(
                     currentStreak = restoredStreakState?.currentStreak ?: snapshot.previousStreakCount,
                     isFlipped = false,
                     swipePreview = restoredPreview,
+                    ratingPreviews = restoredRatingPreviews,
                     canUndo = undoStack.isNotEmpty(),
                     hasSwipedFirstCard = snapshot.previousHasSwipedFirstCard,
                     showConjugationSheet = false,
@@ -351,6 +374,11 @@ class StudyViewModel(
                 )
             }
         }
+    }
+
+    private fun currentDesiredRetention(): Double {
+        return reminderPreferences?.getDesiredRetention()
+            ?: SrsScheduler.DEFAULT_DESIRED_RETENTION
     }
 
     fun openConjugationSheet() {

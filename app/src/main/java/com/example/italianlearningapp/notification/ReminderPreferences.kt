@@ -3,6 +3,7 @@ package com.example.italianlearningapp.notification
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.practice.StudyMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +21,11 @@ data class ReminderTime(
     fun toMinutesOfDay(): Int = hour.coerceIn(0, 23) * 60 + minute.coerceIn(0, 59)
 }
 
+data class DesiredRetentionPreset(
+    val retention: Double,
+    val label: String
+)
+
 data class ReminderSettings(
     val notificationsEnabled: Boolean = true,
     val liveCountdownEnabled: Boolean = true,
@@ -31,7 +37,8 @@ data class ReminderSettings(
     val dailyReviewLimit: Int = DEFAULT_DAILY_REVIEW_LIMIT,
     val dailyReviewedDate: String = "",
     val dailyReviewedWordIds: Set<Long> = emptySet(),
-    val dailyBonusQuota: Int = 0
+    val dailyBonusQuota: Int = 0,
+    val desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION
 ) {
     val isDailyLimitUnlimited: Boolean
         get() = dailyReviewLimit <= 0
@@ -60,6 +67,12 @@ data class ReminderSettings(
         const val DEFAULT_DAILY_REVIEW_LIMIT = 20
         const val UNLIMITED_DAILY_REVIEW_LIMIT = 0
         val DAILY_LIMIT_PRESETS = listOf(10, 15, 20, 30, 50, UNLIMITED_DAILY_REVIEW_LIMIT)
+        val DESIRED_RETENTION_PRESETS = listOf(
+            DesiredRetentionPreset(0.85, "85% (Nhẹ)"),
+            DesiredRetentionPreset(0.90, "90% (Chuẩn)"),
+            DesiredRetentionPreset(0.92, "92% (Chắc)"),
+            DesiredRetentionPreset(0.95, "95% (Sâu)")
+        )
     }
 }
 
@@ -208,6 +221,21 @@ class ReminderPreferences internal constructor(
     fun setDailyReviewLimit(limit: Int) {
         val sanitized = limit.coerceAtLeast(0)
         storage.edit { putInt(KEY_DAILY_REVIEW_LIMIT, sanitized) }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    // -------------------------------------------------------------------------
+    // FSRS-6 Desired Retention Setting
+    // -------------------------------------------------------------------------
+
+    fun getDesiredRetention(): Double {
+        val raw = storage.getString(KEY_DESIRED_RETENTION, null)?.toDoubleOrNull()
+        return SrsScheduler.clampDesiredRetention(raw ?: SrsScheduler.DEFAULT_DESIRED_RETENTION)
+    }
+
+    fun setDesiredRetention(retention: Double) {
+        val clamped = SrsScheduler.clampDesiredRetention(retention)
+        storage.edit { putString(KEY_DESIRED_RETENTION, clamped.toString()) }
         _settings.value = readSettings(clockMillisProvider())
     }
 
@@ -424,6 +452,7 @@ class ReminderPreferences internal constructor(
         ).coerceAtLeast(0)
         val reviewedIds = readStoredReviewedWordIds()
         val bonusQuota = storage.getInt(KEY_DAILY_BONUS_QUOTA, 0).coerceAtLeast(0)
+        val desiredRetention = getDesiredRetention()
 
         return ReminderSettings(
             notificationsEnabled = enabled,
@@ -436,7 +465,8 @@ class ReminderPreferences internal constructor(
             dailyReviewLimit = dailyLimit,
             dailyReviewedDate = todayKey,
             dailyReviewedWordIds = reviewedIds,
-            dailyBonusQuota = bonusQuota
+            dailyBonusQuota = bonusQuota,
+            desiredRetention = desiredRetention
         )
     }
 
@@ -461,6 +491,7 @@ class ReminderPreferences internal constructor(
         private const val KEY_DAILY_REVIEWED_DATE = "daily_reviewed_date"
         private const val KEY_DAILY_REVIEWED_WORD_IDS = "daily_reviewed_word_ids"
         private const val KEY_DAILY_BONUS_QUOTA = "daily_bonus_quota"
+        private const val KEY_DESIRED_RETENTION = "fsrs_desired_retention"
         private const val KEY_HAS_CLEANED_DUPLICATE_ARTICLES =
             "has_cleaned_duplicate_articles"
         private const val KEY_ARTICLE_CLEANUP_VERSION =

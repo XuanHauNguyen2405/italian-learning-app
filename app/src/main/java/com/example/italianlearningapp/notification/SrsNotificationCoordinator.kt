@@ -708,7 +708,11 @@ object SrsNotificationCoordinator {
                 targetDateKey != todayDateKey -> settings.dailyReviewLimit.coerceAtLeast(1)
                 else -> remainingDailyQuota.coerceAtLeast(1)
             }
-            val prioritizedDue = DailyReviewQueueSelector.selectForToday(dueWords, payloadCap).todayDueWords
+            val prioritizedDue = DailyReviewQueueSelector.selectForToday(
+                dueWords = dueWords,
+                remainingQuota = payloadCap,
+                nowMillis = nowMillis
+            ).todayDueWords
             ReviewNotificationRenderer.buildPayloadForTarget(
                 targetMillis = target,
                 dueWords = prioritizedDue,
@@ -725,7 +729,11 @@ object SrsNotificationCoordinator {
                 targetDateKey != todayDateKey -> settings.dailyReviewLimit.coerceAtLeast(1)
                 else -> remainingDailyQuota.coerceAtLeast(1)
             }
-            val prioritizedDue = DailyReviewQueueSelector.selectForToday(dueWords, payloadCap).todayDueWords
+            val prioritizedDue = DailyReviewQueueSelector.selectForToday(
+                dueWords = dueWords,
+                remainingQuota = payloadCap,
+                nowMillis = nowMillis
+            ).todayDueWords
             ReviewNotificationRenderer.buildPayloadForTarget(
                 targetMillis = target,
                 dueWords = prioritizedDue,

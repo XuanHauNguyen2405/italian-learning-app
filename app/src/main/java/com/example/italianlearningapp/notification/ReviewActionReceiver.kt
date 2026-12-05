@@ -73,6 +73,7 @@ class ReviewActionReceiver : BroadcastReceiver() {
 
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
+                val prefs = ReminderPreferences(appContext)
                 if (wordId > 0L) {
                     val wordDao = AppDatabase.getInstance(appContext).wordDao()
                     val currentProgress = wordDao.getSrsProgress(wordId)
@@ -81,14 +82,15 @@ class ReviewActionReceiver : BroadcastReceiver() {
                         val updated = SrsScheduler.schedule(
                             progress = currentProgress,
                             rating = rating,
-                            now = now
+                            now = now,
+                            desiredRetention = prefs.getDesiredRetention()
                         )
                         wordDao.updateSrsProgress(updated)
                         StudyStreakPreferences(appContext).recordReviewCompleted(now)
-                        ReminderPreferences(appContext).recordReviewedWordToday(wordId, now)
+                        prefs.recordReviewedWordToday(wordId, now)
                     }
                 }
-                ReminderPreferences(appContext).clearSnoozeUntil()
+                prefs.clearSnoozeUntil()
                 ReviewNotificationHelper.cancelReviewNotification(appContext)
                 NotificationManagerCompat.from(appContext).cancel(notificationId)
                 SrsNotificationCoordinator.syncNotificationsAndAlarm(

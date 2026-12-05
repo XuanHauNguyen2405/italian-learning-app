@@ -9,7 +9,9 @@ import com.example.italianlearningapp.data.local.WordDao
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.repository.WordRepository
+import com.example.italianlearningapp.domain.FsrsState
 import com.example.italianlearningapp.domain.ReviewRating
+import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.practice.StudyExercise
 import com.example.italianlearningapp.domain.practice.StudyMode
 import com.example.italianlearningapp.notification.ReminderPreferences
@@ -152,10 +154,21 @@ class StudyViewModelTest {
         }
 
     @Test
-    fun `normal SRS review and undo restores SRS progress, queue requeue state, and streak counters atomically`() =
+    fun `normal SRS review and undo restores full FSRS-6 progress fields, queue requeue state, and streak counters atomically`() =
         runTest(testDispatcher) {
             val today = dayMillis(5)
-            val word1 = sampleWord(1L, "casa", dueAt = today - 20_000L, article = "la")
+            val word1 = sampleWord(1L, "casa", dueAt = today - 20_000L, article = "la").let { item ->
+                item.copy(
+                    srsProgress = item.srsProgress.copy(
+                        intervalDays = 14,
+                        lastReviewedAt = today - 14L * SrsScheduler.ONE_DAY_MS,
+                        fsrsStability = 14.0,
+                        fsrsDifficulty = 5.2,
+                        fsrsState = FsrsState.REVIEW,
+                        lapses = 1
+                    )
+                )
+            }
             val word2 = sampleWord(2L, "strada", dueAt = today - 10_000L, article = "la")
             val dao = FakeWordDao(listOf(word1, word2))
             val streakPrefs = StudyStreakPreferences(storage = InMemoryStreakStorage(), timeZone = tz)
@@ -169,28 +182,57 @@ class StudyViewModelTest {
             viewModel.startSession(isPracticeOnly = false)
             advanceUntilIdle()
 
-            // Rating AGAIN requeues word1 at end of session, updates SRS, and increments streak
+            // Wait: word2 is uninitialized (R=0.0) while word1 is REVIEW (R≈0.90), so check first card
+            val firstCardId = viewModel.uiState.value.currentWord!!.word.id
+            val originalFirstProgress = dao.getSrsProgress(firstCardId)!!
+
+            // Rating AGAIN updates FSRS fields (fsrsState, fsrsStability, fsrsDifficulty, lapses), requeues card, increments streak
             viewModel.rateCurrentCard(ReviewRating.AGAIN)
             advanceUntilIdle()
 
-            assertEquals(listOf(2L, 1L), viewModel.uiState.value.dueQueue.map { it.wordWithDetails.word.id })
+            val afterAgainProgress = dao.getSrsProgress(firstCardId)!!
+            assertNotEquals(originalFirstProgress, afterAgainProgress)
             assertTrue(viewModel.uiState.value.dueQueue.last().isRequeuedInSession)
             assertEquals(1, streakPrefs.streakState.value.currentStreak)
             assertEquals(1, streakPrefs.streakState.value.reviewedTodayCount)
-            assertNotEquals(word1.srsProgress, dao.getSrsProgress(1L))
             assertTrue(viewModel.uiState.value.canUndo)
 
-            // Undo rolls back SRS progress, requeued item, AND streak/daily-review counters
+            // Undo rolls back ALL 4 FSRS fields, requeued item, AND streak/daily-review counters atomically
             viewModel.undoLastSwipe()
             advanceUntilIdle()
 
-            assertEquals(word1.srsProgress, dao.getSrsProgress(1L))
-            assertEquals(listOf(1L, 2L), viewModel.uiState.value.dueQueue.map { it.wordWithDetails.word.id })
+            val restoredProgress = dao.getSrsProgress(firstCardId)!!
+            assertEquals(originalFirstProgress, restoredProgress)
+            assertEquals(originalFirstProgress.fsrsStability, restoredProgress.fsrsStability, 1e-9)
+            assertEquals(originalFirstProgress.fsrsDifficulty, restoredProgress.fsrsDifficulty, 1e-9)
+            assertEquals(originalFirstProgress.fsrsState, restoredProgress.fsrsState)
+            assertEquals(originalFirstProgress.lapses, restoredProgress.lapses)
             assertFalse(viewModel.uiState.value.dueQueue.first().isRequeuedInSession)
             assertEquals(0, viewModel.uiState.value.currentStreak)
             assertEquals(0, streakPrefs.streakState.value.currentStreak)
             assertEquals(0, streakPrefs.streakState.value.reviewedTodayCount)
             assertFalse(viewModel.uiState.value.canUndo)
+
+            // Also verify Undo on the mature REVIEW card (word1) restores lapses, stability, difficulty, and state
+            viewModel.rateCurrentCard(ReviewRating.GOOD)
+            advanceUntilIdle()
+            assertEquals(1L, viewModel.uiState.value.currentWord!!.word.id)
+
+            viewModel.rateCurrentCard(ReviewRating.AGAIN)
+            advanceUntilIdle()
+            val lapsedWord1 = dao.getSrsProgress(1L)!!
+            assertEquals(FsrsState.RELEARNING, lapsedWord1.fsrsState)
+            assertEquals(2, lapsedWord1.lapses)
+            assertTrue(lapsedWord1.fsrsStability < 14.0)
+
+            viewModel.undoLastSwipe()
+            advanceUntilIdle()
+            val restoredWord1 = dao.getSrsProgress(1L)!!
+            assertEquals(word1.srsProgress, restoredWord1)
+            assertEquals(14.0, restoredWord1.fsrsStability, 1e-9)
+            assertEquals(5.2, restoredWord1.fsrsDifficulty, 1e-9)
+            assertEquals(FsrsState.REVIEW, restoredWord1.fsrsState)
+            assertEquals(1, restoredWord1.lapses)
         }
 
     @Test

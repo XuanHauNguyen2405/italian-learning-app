@@ -4,10 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -17,10 +15,8 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,12 +29,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.italianlearningapp.domain.SwipeIntervalPreview
+import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.practice.GradeResult
 import com.example.italianlearningapp.ui.components.ChunkyButton
 import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.OnActionGreen
-import com.example.italianlearningapp.ui.theme.OnCoralAgain
 import com.example.italianlearningapp.ui.theme.OnSkyBlue
 import com.example.italianlearningapp.ui.theme.SoftPurple
 
@@ -226,9 +221,8 @@ private data class ResultBannerStyle(
 internal fun ExercisePostGradeBottomBar(
     result: GradeResult,
     isPracticeOnly: Boolean,
-    swipePreview: SwipeIntervalPreview,
-    onForgot: () -> Unit,
-    onRemembered: () -> Unit,
+    ratingPreviews: Map<ReviewRating, Long>,
+    onRate: (ReviewRating) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = AppTheme.colors
@@ -236,7 +230,7 @@ internal fun ExercisePostGradeBottomBar(
     if (isPracticeOnly) {
         val isPass = result.isPass
         ChunkyButton(
-            onClick = { if (isPass) onRemembered() else onForgot() },
+            onClick = { onRate(if (isPass) ReviewRating.GOOD else ReviewRating.AGAIN) },
             containerColor = if (isPass) colors.primaryGreen else colors.skyBlue,
             depthColor = if (isPass) colors.primaryGreenDepth else colors.skyBlueDepth,
             contentColor = if (isPass) OnActionGreen else OnSkyBlue,
@@ -253,111 +247,11 @@ internal fun ExercisePostGradeBottomBar(
         return
     }
 
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (result.isPass) {
-            // Secondary override button ("Quên / Ôn lại") + Primary highlighted ("Đã nhớ • Tiếp tục")
-            OutlinedButton(
-                onClick = onForgot,
-                border = BorderStroke(1.5.dp, colors.coralRed.copy(alpha = 0.55f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.coralRed),
-                shape = RoundedCornerShape(16.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier
-                    .weight(0.95f)
-                    .height(54.dp)
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "Quên / Ôn lại",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = swipePreview.forgotShort,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            }
-
-            ChunkyButton(
-                onClick = onRemembered,
-                containerColor = colors.primaryGreen,
-                depthColor = colors.primaryGreenDepth,
-                contentColor = OnActionGreen,
-                cornerRadius = 16.dp,
-                minHeight = 54.dp,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1.25f)
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "Đã nhớ • Tiếp tục",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = swipePreview.rememberedShort,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = OnActionGreen.copy(alpha = 0.9f)
-                    )
-                }
-            }
-        } else {
-            // Primary highlighted ("Quên / Ôn lại") + Secondary override ("Đã nhớ • Tiếp tục")
-            ChunkyButton(
-                onClick = onForgot,
-                containerColor = colors.coralRed,
-                depthColor = colors.coralRedDepth,
-                contentColor = OnCoralAgain,
-                cornerRadius = 16.dp,
-                minHeight = 54.dp,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1.25f)
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "Quên / Ôn lại",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = swipePreview.forgotShort,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = OnCoralAgain.copy(alpha = 0.9f)
-                    )
-                }
-            }
-
-            OutlinedButton(
-                onClick = onRemembered,
-                border = BorderStroke(1.5.dp, colors.primaryGreen.copy(alpha = 0.55f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primaryGreen),
-                shape = RoundedCornerShape(16.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier
-                    .weight(0.95f)
-                    .height(54.dp)
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "Đã nhớ • Tiếp tục",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = swipePreview.rememberedShort,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            }
-        }
-    }
+    val recommendedRating = if (result.isPass) ReviewRating.GOOD else ReviewRating.AGAIN
+    FsrsRatingBottomBar(
+        ratingPreviews = ratingPreviews,
+        onRate = onRate,
+        recommendedRating = recommendedRating,
+        modifier = modifier
+    )
 }

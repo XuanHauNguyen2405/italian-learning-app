@@ -638,7 +638,8 @@ object ReviewNotificationHelper {
         } else {
             DailyReviewQueueSelector.selectForToday(
                 dueWords = allDueWords,
-                remainingQuota = remainingQuota
+                remainingQuota = remainingQuota,
+                nowMillis = nowMillis
             ).todayDueWords
         }
 

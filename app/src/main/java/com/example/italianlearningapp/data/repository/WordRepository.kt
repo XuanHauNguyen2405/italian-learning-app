@@ -276,9 +276,15 @@ class WordRepository(
     suspend fun recordReview(
         progress: SrsProgressEntity,
         rating: ReviewRating,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION
     ): SrsProgressEntity {
-        val updated = SrsScheduler.schedule(progress = progress, rating = rating, now = now)
+        val updated = SrsScheduler.schedule(
+            progress = progress,
+            rating = rating,
+            now = now,
+            desiredRetention = desiredRetention
+        )
         wordDao.updateSrsProgress(updated)
         onReviewCompleted?.invoke()
         onWordsChanged?.invoke()

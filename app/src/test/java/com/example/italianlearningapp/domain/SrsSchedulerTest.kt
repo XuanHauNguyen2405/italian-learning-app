@@ -10,171 +10,238 @@ class SrsSchedulerTest {
 
     private val fixedNow = 1_700_000_000_000L
 
-    private fun newProgress(
+    private fun progress(
         repetitions: Int = 0,
         easeFactor: Float = 2.5f,
         intervalDays: Int = 0,
+        nextReviewAt: Long = fixedNow,
+        lastReviewedAt: Long? = null,
         rememberCount: Int = 0,
-        forgetCount: Int = 0
+        forgetCount: Int = 0,
+        fsrsStability: Double = 0.0,
+        fsrsDifficulty: Double = 0.0,
+        fsrsState: Int = FsrsState.NEW,
+        lapses: Int = 0
     ) = SrsProgressEntity(
         wordId = 1L,
         repetitions = repetitions,
         easeFactor = easeFactor,
         intervalDays = intervalDays,
-        nextReviewAt = fixedNow,
-        lastReviewedAt = null,
+        nextReviewAt = nextReviewAt,
+        lastReviewedAt = lastReviewedAt,
         rememberCount = rememberCount,
-        forgetCount = forgetCount
+        forgetCount = forgetCount,
+        fsrsStability = fsrsStability,
+        fsrsDifficulty = fsrsDifficulty,
+        fsrsState = fsrsState,
+        lapses = lapses
     )
 
     @Test
-    fun `forgot shortens reminder delay as forgetCount grows and clamps ease factor`() {
-        val firstForgot = SrsScheduler.schedule(
-            newProgress(repetitions = 3, easeFactor = 2.5f, intervalDays = 10),
-            ReviewRating.AGAIN,
-            fixedNow
-        )
-        assertEquals(1, firstForgot.forgetCount)
-        assertEquals(0, firstForgot.repetitions)
-        assertEquals(2.25f, firstForgot.easeFactor, 0.001f)
-        assertEquals(fixedNow + SrsScheduler.TEN_MINUTES_MS, firstForgot.nextReviewAt)
+    fun `retrievability and nextInterval satisfy FSRS-6 boundary identities`() {
+        assertEquals(0.0, SrsScheduler.retrievability(elapsedDays = 5.0, stability = 0.0), 1e-9)
+        assertEquals(1.0, SrsScheduler.retrievability(elapsedDays = 0.0, stability = 10.0), 1e-9)
+        assertEquals(1.0, SrsScheduler.retrievability(elapsedDays = -2.0, stability = 10.0), 1e-9)
 
-        val secondForgot = SrsScheduler.schedule(firstForgot, ReviewRating.AGAIN, fixedNow)
-        assertEquals(2, secondForgot.forgetCount)
-        assertEquals(2.0f, secondForgot.easeFactor, 0.001f)
-        assertEquals(fixedNow + SrsScheduler.FIVE_MINUTES_MS, secondForgot.nextReviewAt)
-
-        val thirdForgot = SrsScheduler.schedule(
-            secondForgot.copy(easeFactor = 1.4f),
-            ReviewRating.AGAIN,
-            fixedNow
-        )
-        assertEquals(3, thirdForgot.forgetCount)
-        assertEquals(SrsScheduler.MIN_EASE_FACTOR, thirdForgot.easeFactor, 0.001f)
-        assertEquals(fixedNow + SrsScheduler.THREE_MINUTES_MS, thirdForgot.nextReviewAt)
+        val stabilities = listOf(0.5, 2.3065, 10.0, 60.0, 250.0)
+        for (s in stabilities) {
+            assertEquals(
+                "R(S, S) must equal 0.90 for stability $s",
+                0.90,
+                SrsScheduler.retrievability(elapsedDays = s, stability = s),
+                1e-6
+            )
+            assertEquals(
+                "nextInterval(S, 0.90) must equal S for stability $s",
+                s,
+                SrsScheduler.nextInterval(stability = s, desiredRetention = 0.90),
+                1e-6
+            )
+        }
     }
 
     @Test
-    fun `high-remember progression expands intervals faster 1d then 4d then scaled by retentionRatio`() {
-        val first = SrsScheduler.schedule(newProgress(), ReviewRating.GOOD, fixedNow)
-        assertEquals(1, first.rememberCount)
-        assertEquals(1, first.repetitions)
-        assertEquals(1, first.intervalDays)
-        assertEquals(2.6f, first.easeFactor, 0.001f)
-        assertEquals(fixedNow + SrsScheduler.ONE_DAY_MS, first.nextReviewAt)
+    fun `monotonic rating ordering holds across NEW, LEARNING, REVIEW, and RELEARNING states`() {
+        val states = listOf(
+            "NEW" to progress(),
+            "LEARNING" to SrsScheduler.schedule(progress(), ReviewRating.AGAIN, fixedNow),
+            "REVIEW" to progress(
+                repetitions = 3,
+                intervalDays = 10,
+                lastReviewedAt = fixedNow - 10L * SrsScheduler.ONE_DAY_MS,
+                rememberCount = 3,
+                fsrsStability = 10.0,
+                fsrsDifficulty = 5.0,
+                fsrsState = FsrsState.REVIEW
+            ),
+            "RELEARNING" to progress(
+                repetitions = 0,
+                intervalDays = 0,
+                lastReviewedAt = fixedNow - SrsScheduler.TEN_MINUTES_MS,
+                rememberCount = 4,
+                forgetCount = 1,
+                fsrsStability = 3.2,
+                fsrsDifficulty = 6.8,
+                fsrsState = FsrsState.RELEARNING,
+                lapses = 1
+            )
+        )
 
-        val t2 = fixedNow + SrsScheduler.ONE_DAY_MS
-        val second = SrsScheduler.schedule(first, ReviewRating.GOOD, t2)
-        assertEquals(2, second.rememberCount)
-        assertEquals(2, second.repetitions)
-        assertEquals(4, second.intervalDays)
-        assertEquals(2.7f, second.easeFactor, 0.001f)
-        assertEquals(t2 + 4 * SrsScheduler.ONE_DAY_MS, second.nextReviewAt)
+        for ((label, state) in states) {
+            val previews = SrsScheduler.previewIntervals(state, fixedNow, 0.90)
+            val againMs = previews.getValue(ReviewRating.AGAIN)
+            val hardMs = previews.getValue(ReviewRating.HARD)
+            val goodMs = previews.getValue(ReviewRating.GOOD)
+            val easyMs = previews.getValue(ReviewRating.EASY)
 
-        val t3 = t2 + 4 * SrsScheduler.ONE_DAY_MS
-        val third = SrsScheduler.schedule(second, ReviewRating.GOOD, t3)
-        assertEquals(3, third.rememberCount)
-        assertEquals(3, third.repetitions)
-        assertEquals(2.8f, third.easeFactor, 0.001f)
-        // ratio = (3+1)/(0+1) -> coerced 1.4f; 4 * 2.8 * 1.4 = 15.68 -> 16 days
-        assertEquals(16, third.intervalDays)
-        assertEquals(t3 + 16 * SrsScheduler.ONE_DAY_MS, third.nextReviewAt)
+            assertTrue("$label: AGAIN ($againMs) < HARD ($hardMs)", againMs < hardMs)
+            assertTrue("$label: HARD ($hardMs) <= GOOD ($goodMs)", hardMs <= goodMs)
+            assertTrue("$label: GOOD ($goodMs) <= EASY ($easyMs)", goodMs <= easyMs)
+
+            // previewIntervals must match schedule() exactly for all 4 ratings
+            for (rating in ReviewRating.entries) {
+                val scheduled = SrsScheduler.schedule(state, rating, fixedNow, 0.90)
+                assertEquals(
+                    "$label/$rating preview must match schedule()",
+                    scheduled.nextReviewAt - fixedNow,
+                    previews.getValue(rating)
+                )
+            }
+        }
     }
 
     @Test
-    fun `high-forget word gets short intraday reinforcement on remembered before scaling up`() {
-        val heavilyForgotten = newProgress(
-            repetitions = 0,
-            easeFactor = 1.75f,
-            intervalDays = 0,
-            rememberCount = 0,
-            forgetCount = 3
+    fun `mature 60-day card preserves post-lapse stability through RELEARNING and graduates above 1 day`() {
+        val matureCard = progress(
+            repetitions = 6,
+            intervalDays = 60,
+            lastReviewedAt = fixedNow - 60L * SrsScheduler.ONE_DAY_MS,
+            rememberCount = 6,
+            forgetCount = 0,
+            fsrsStability = 60.0,
+            fsrsDifficulty = 5.0,
+            fsrsState = FsrsState.REVIEW,
+            lapses = 0
         )
 
-        // First remember on forgetCount == 3 -> 4 hours
-        val firstRemember = SrsScheduler.schedule(heavilyForgotten, ReviewRating.GOOD, fixedNow)
-        assertEquals(1, firstRemember.rememberCount)
-        assertEquals(1, firstRemember.repetitions)
-        assertEquals(0, firstRemember.intervalDays)
-        assertEquals(fixedNow + SrsScheduler.FOUR_HOURS_MS, firstRemember.nextReviewAt)
-
-        // Second remember (forgetCount 3 > rememberCount 2) -> short 1-day reinforcement
-        val t2 = fixedNow + SrsScheduler.FOUR_HOURS_MS
-        val secondRemember = SrsScheduler.schedule(firstRemember, ReviewRating.GOOD, t2)
-        assertEquals(2, secondRemember.rememberCount)
-        assertEquals(2, secondRemember.repetitions)
-        assertEquals(1, secondRemember.intervalDays)
-        assertEquals(t2 + SrsScheduler.ONE_DAY_MS, secondRemember.nextReviewAt)
-
-        // Mildly forgotten (forgetCount == 2, rememberCount == 0) -> 12 hours on first remember
-        val mildlyForgotten = newProgress(
-            repetitions = 0,
-            easeFactor = 2.0f,
-            intervalDays = 0,
-            rememberCount = 0,
-            forgetCount = 2
+        // Step 1: Forget mature card -> enters 10-minute RELEARNING with preserved post-lapse stability
+        val lapsed = SrsScheduler.schedule(matureCard, ReviewRating.AGAIN, fixedNow, 0.90)
+        assertEquals(FsrsState.RELEARNING, lapsed.fsrsState)
+        assertEquals(1, lapsed.lapses)
+        assertEquals(1, lapsed.forgetCount)
+        assertEquals(0, lapsed.intervalDays)
+        assertEquals(fixedNow + SrsScheduler.TEN_MINUTES_MS, lapsed.nextReviewAt)
+        assertTrue(
+            "Expected post-lapse stability > 1.5 days for 60d card, got ${lapsed.fsrsStability}",
+            lapsed.fsrsStability > 1.5 && lapsed.fsrsStability < 60.0
         )
-        val recoverMild = SrsScheduler.schedule(mildlyForgotten, ReviewRating.GOOD, fixedNow)
-        assertEquals(fixedNow + SrsScheduler.TWELVE_HOURS_MS, recoverMild.nextReviewAt)
+
+        // Step 2: Forget again inside RELEARNING -> stays RELEARNING, does NOT double-count lapses
+        val tRelearnMiss = fixedNow + SrsScheduler.TEN_MINUTES_MS
+        val lapsedAgain = SrsScheduler.schedule(lapsed, ReviewRating.AGAIN, tRelearnMiss, 0.90)
+        assertEquals(FsrsState.RELEARNING, lapsedAgain.fsrsState)
+        assertEquals(1, lapsedAgain.lapses)
+        assertEquals(2, lapsedAgain.forgetCount)
+        assertEquals(tRelearnMiss + SrsScheduler.TEN_MINUTES_MS, lapsedAgain.nextReviewAt)
+
+        // Step 3: Recall in RELEARNING -> graduates back to REVIEW well above 1 day and < 60 days
+        val tGraduate = tRelearnMiss + SrsScheduler.TEN_MINUTES_MS
+        val graduated = SrsScheduler.schedule(lapsedAgain, ReviewRating.GOOD, tGraduate, 0.90)
+        assertEquals(FsrsState.REVIEW, graduated.fsrsState)
+        assertTrue(
+            "Expected graduated interval > 1 day and < 60 days, got ${graduated.intervalDays}",
+            graduated.intervalDays in 2..59
+        )
+        assertEquals(tGraduate + graduated.intervalDays * SrsScheduler.ONE_DAY_MS, graduated.nextReviewAt)
     }
 
     @Test
-    fun `high-remember word gets much longer interval than high-forget word at same repetition`() {
-        val strongWord = newProgress(
-            repetitions = 2,
-            easeFactor = 2.6f,
-            intervalDays = 4,
-            rememberCount = 5,
-            forgetCount = 0
-        )
-        val weakWord = newProgress(
-            repetitions = 2,
-            easeFactor = 1.8f,
-            intervalDays = 4,
-            rememberCount = 1,
-            forgetCount = 4
+    fun `desiredRetention sensitivity yields shorter intervals at 0_95 than at 0_85 and clamps extremes`() {
+        val reviewCard = progress(
+            repetitions = 3,
+            intervalDays = 10,
+            lastReviewedAt = fixedNow - 10L * SrsScheduler.ONE_DAY_MS,
+            rememberCount = 3,
+            fsrsStability = 10.0,
+            fsrsDifficulty = 5.0,
+            fsrsState = FsrsState.REVIEW
         )
 
-        val strongNext = SrsScheduler.schedule(strongWord, ReviewRating.GOOD, fixedNow)
-        val weakNext = SrsScheduler.schedule(weakWord, ReviewRating.GOOD, fixedNow)
+        val highRetention = SrsScheduler.schedule(reviewCard, ReviewRating.GOOD, fixedNow, 0.95)
+        val defaultRetention = SrsScheduler.schedule(reviewCard, ReviewRating.GOOD, fixedNow, 0.90)
+        val lightRetention = SrsScheduler.schedule(reviewCard, ReviewRating.GOOD, fixedNow, 0.85)
 
-        assertTrue(strongNext.intervalDays > weakNext.intervalDays * 2)
+        assertTrue(
+            "Expected 0.95 (${highRetention.intervalDays}d) < 0.90 (${defaultRetention.intervalDays}d)",
+            highRetention.intervalDays < defaultRetention.intervalDays
+        )
+        assertTrue(
+            "Expected 0.90 (${defaultRetention.intervalDays}d) < 0.85 (${lightRetention.intervalDays}d)",
+            defaultRetention.intervalDays < lightRetention.intervalDays
+        )
+
+        // Clamping checks outside [0.70, 0.97]
+        assertEquals(
+            SrsScheduler.nextInterval(20.0, 0.70),
+            SrsScheduler.nextInterval(20.0, 0.20),
+            1e-9
+        )
+        assertEquals(
+            SrsScheduler.nextInterval(20.0, 0.97),
+            SrsScheduler.nextInterval(20.0, 0.999),
+            1e-9
+        )
     }
 
     @Test
-    fun `previewSwipeIntervals returns Vietnamese short and stamp labels`() {
-        val struggling = newProgress(
-            repetitions = 0,
-            easeFactor = 1.75f,
-            intervalDays = 0,
-            rememberCount = 0,
-            forgetCount = 3
-        )
-        val strugglingPreview = SrsScheduler.previewSwipeIntervals(struggling, fixedNow)
-        assertEquals("3p", strugglingPreview.forgotShort)
-        assertEquals("+3 phút", strugglingPreview.forgotLong)
-        assertEquals("4g", strugglingPreview.rememberedShort)
-        assertEquals("+4 giờ", strugglingPreview.rememberedLong)
+    fun `difficulty mean-reverts toward D0(EASY) on GOOD and stays clamped within 1 to 10`() {
+        val d0Easy = SrsScheduler.initialDifficulty(ReviewRating.EASY)
+        assertEquals(SrsScheduler.MIN_DIFFICULTY, d0Easy, 1e-6)
 
-        val strongSecondReview = newProgress(
-            repetitions = 1,
-            easeFactor = 2.6f,
-            intervalDays = 1,
-            rememberCount = 2,
-            forgetCount = 0
+        // On GOOD (grade 3), deltaD == 0 so difficulty mean-reverts slightly toward D0(4)
+        val startHigh = 9.0
+        val afterGood = SrsScheduler.nextDifficulty(startHigh, ReviewRating.GOOD)
+        assertTrue(
+            "Expected slight mean reversion downward from $startHigh, got $afterGood",
+            afterGood < startHigh && afterGood > 8.9
         )
-        val strongPreview = SrsScheduler.previewSwipeIntervals(strongSecondReview, fixedNow)
-        assertEquals("10p", strongPreview.forgotShort)
-        assertEquals("+10 phút", strongPreview.forgotLong)
-        assertEquals("4n", strongPreview.rememberedShort)
-        assertEquals("+4 ngày", strongPreview.rememberedLong)
+
+        // Extreme repeated AGAIN stays clamped <= 10.0
+        var dUp = 5.0
+        repeat(20) { dUp = SrsScheduler.nextDifficulty(dUp, ReviewRating.AGAIN) }
+        assertTrue(dUp in SrsScheduler.MIN_DIFFICULTY..SrsScheduler.MAX_DIFFICULTY)
+
+        // Extreme repeated EASY stays clamped >= 1.0
+        var dDown = 5.0
+        repeat(20) { dDown = SrsScheduler.nextDifficulty(dDown, ReviewRating.EASY) }
+        assertTrue(dDown in SrsScheduler.MIN_DIFFICULTY..SrsScheduler.MAX_DIFFICULTY)
     }
 
     @Test
-    fun `isStruggling flags words with forgetCount at least 2 and greater than rememberCount`() {
-        assertFalse(SrsScheduler.isStruggling(newProgress(rememberCount = 0, forgetCount = 1)))
-        assertFalse(SrsScheduler.isStruggling(newProgress(rememberCount = 2, forgetCount = 2)))
-        assertTrue(SrsScheduler.isStruggling(newProgress(rememberCount = 1, forgetCount = 2)))
-        assertTrue(SrsScheduler.isStruggling(newProgress(rememberCount = 2, forgetCount = 5)))
+    fun `isLeech and isStruggling flag persistently difficult words accurately`() {
+        assertFalse(SrsScheduler.isLeech(progress(lapses = 3, forgetCount = 3, fsrsDifficulty = 7.5)))
+        assertTrue(SrsScheduler.isLeech(progress(lapses = 4, forgetCount = 4, fsrsDifficulty = 6.0)))
+        assertTrue(SrsScheduler.isLeech(progress(lapses = 2, forgetCount = 4, fsrsDifficulty = 8.0)))
+        assertFalse(SrsScheduler.isLeech(progress(lapses = 2, forgetCount = 4, fsrsDifficulty = 7.9)))
+
+        assertFalse(SrsScheduler.isStruggling(progress(rememberCount = 0, forgetCount = 1)))
+        assertFalse(SrsScheduler.isStruggling(progress(rememberCount = 2, forgetCount = 2)))
+        assertTrue(SrsScheduler.isStruggling(progress(rememberCount = 1, forgetCount = 2)))
+        assertTrue(SrsScheduler.isStruggling(progress(lapses = 4, rememberCount = 10, forgetCount = 4)))
+    }
+
+    @Test
+    fun `Vietnamese interval and stability formatting produces concise readable labels`() {
+        assertEquals("10p", SrsScheduler.formatRatingIntervalLabel(SrsScheduler.TEN_MINUTES_MS))
+        assertEquals("12g", SrsScheduler.formatRatingIntervalLabel(SrsScheduler.TWELVE_HOURS_MS))
+        assertEquals("1 ngày", SrsScheduler.formatRatingIntervalLabel(SrsScheduler.ONE_DAY_MS))
+        assertEquals("5 ngày", SrsScheduler.formatRatingIntervalLabel(5L * SrsScheduler.ONE_DAY_MS))
+        assertEquals("2 tháng", SrsScheduler.formatRatingIntervalLabel(60L * SrsScheduler.ONE_DAY_MS))
+        assertEquals("1 năm", SrsScheduler.formatRatingIntervalLabel(365L * SrsScheduler.ONE_DAY_MS))
+
+        assertEquals("< 1 ngày", SrsScheduler.formatStabilityLabel(0.5))
+        assertEquals("4.5 ngày", SrsScheduler.formatStabilityLabel(4.5))
+        assertEquals("14 ngày", SrsScheduler.formatStabilityLabel(14.2))
+        assertEquals("2.0 tháng", SrsScheduler.formatStabilityLabel(60.0))
     }
 }

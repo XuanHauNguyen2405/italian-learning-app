@@ -10,26 +10,37 @@ data class DailyReviewSelection(
 
 /**
  * Pure domain selector that caps today's due review batch to the remaining daily quota while
- * prioritizing words most vulnerable to forgetting first.
+ * prioritizing FSRS-6 learning/relearning cards and words with the lowest current retrievability.
  */
 object DailyReviewQueueSelector {
 
     /**
-     * Prioritizes due words most likely to be forgotten:
-     * 1. Lower `intervalDays` (newer & weaker words first)
-     * 2. Lower SRS `repetitions`
-     * 3. Earlier `nextReviewAt` (oldest overdue words next)
-     * 4. Deterministic tie-breaker on `word.id`
+     * Builds a deterministic priority comparator evaluated at [nowMillis]:
+     * 1. `LEARNING` / `RELEARNING` cards first (`fsrsState == 1 || fsrsState == 3`)
+     * 2. Lowest current FSRS-6 retrievability `currentRetrievability(progress, nowMillis)`
+     * 3. Lower FSRS-6 stability `fsrsStability` (falling back to `intervalDays` for legacy rows)
+     * 4. Earlier `nextReviewAt` (oldest overdue words first)
+     * 5. Deterministic tie-breaker on `word.id`
      */
-    val priorityComparator: Comparator<WordWithDetails> =
-        compareBy<WordWithDetails> { it.srsProgress.intervalDays }
-            .thenBy { it.srsProgress.repetitions }
+    fun comparatorFor(nowMillis: Long): Comparator<WordWithDetails> =
+        compareBy<WordWithDetails> { item ->
+            val state = item.srsProgress.fsrsState
+            if (state == FsrsState.LEARNING || state == FsrsState.RELEARNING) 0 else 1
+        }
+            .thenBy { item ->
+                SrsScheduler.currentRetrievability(item.srsProgress, nowMillis)
+            }
+            .thenBy { item ->
+                val stability = item.srsProgress.fsrsStability
+                if (stability > 0.0) stability else item.srsProgress.intervalDays.toDouble()
+            }
             .thenBy { it.srsProgress.nextReviewAt }
             .thenBy { it.word.id }
 
     fun selectForToday(
         dueWords: List<WordWithDetails>,
-        remainingQuota: Int
+        remainingQuota: Int,
+        nowMillis: Long = System.currentTimeMillis()
     ): DailyReviewSelection {
         val totalDue = dueWords.size
         if (totalDue == 0 || remainingQuota <= 0) {
@@ -40,7 +51,7 @@ object DailyReviewQueueSelector {
             )
         }
 
-        val prioritized = dueWords.sortedWith(priorityComparator)
+        val prioritized = dueWords.sortedWith(comparatorFor(nowMillis))
         val capped = if (remainingQuota >= prioritized.size) {
             prioritized
         } else {

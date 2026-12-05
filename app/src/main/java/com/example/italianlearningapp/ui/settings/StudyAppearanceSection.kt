@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,7 +31,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.practice.StudyMode
+import kotlin.math.abs
 import com.example.italianlearningapp.notification.ReminderSettings
 import com.example.italianlearningapp.ui.study.StudyModeSegmentedBar
 import com.example.italianlearningapp.ui.theme.AppTheme
@@ -44,9 +47,11 @@ internal fun StudyAppearanceSection(
     isDarkTheme: Boolean,
     studyMode: StudyMode,
     dailyReviewLimit: Int,
+    desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectStudyMode: (StudyMode) -> Unit,
-    onSelectDailyReviewLimit: (Int) -> Unit
+    onSelectDailyReviewLimit: (Int) -> Unit,
+    onSelectDesiredRetention: (Double) -> Unit = {}
 ) {
     val colors = AppTheme.colors
 
@@ -183,6 +188,59 @@ internal fun StudyAppearanceSection(
 
         Text(
             text = "Các từ đến hạn vượt quá giới hạn trong ngày sẽ được giữ an toàn để ôn vào ngày mai.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary
+        )
+    }
+
+    // 1d. FSRS-6 Desired Retention Selector Card
+    SettingsSectionCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Psychology,
+                contentDescription = null,
+                tint = colors.primaryGreen
+            )
+            Text(
+                text = "Mục tiêu tỷ lệ nhớ (FSRS-6)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ReminderSettings.DESIRED_RETENTION_PRESETS.forEach { preset ->
+                val isSelected = abs(desiredRetention - preset.retention) < 0.005
+                Surface(
+                    onClick = { onSelectDesiredRetention(preset.retention) },
+                    color = if (isSelected) colors.primaryGreen else colors.elevatedSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isSelected) colors.primaryGreen else colors.cardBorder
+                    )
+                ) {
+                    Text(
+                        text = preset.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                        color = if (isSelected) OnActionGreen else colors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "Tỷ lệ nhớ cao hơn sẽ giúp nhớ chắc hơn nhưng tăng tần suất ôn tập mỗi ngày.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary
         )
