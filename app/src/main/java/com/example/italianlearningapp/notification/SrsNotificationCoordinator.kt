@@ -3,6 +3,7 @@ package com.example.italianlearningapp.notification
 import android.content.Context
 import com.example.italianlearningapp.data.local.AppDatabase
 import com.example.italianlearningapp.data.local.WordWithDetails
+import com.example.italianlearningapp.domain.DailyReviewQueueSelector
 import com.example.italianlearningapp.domain.SrsScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -290,10 +291,110 @@ object SrsNotificationCoordinator {
         isDueAlertActive: Boolean,
         isReviewingInForeground: Boolean,
         isAlarmTrigger: Boolean,
+        remainingDailyQuota: Int = Int.MAX_VALUE,
         timeZone: TimeZone = TimeZone.getDefault()
     ): NotificationSyncPlan {
+        val isDailyLimitExhausted = !settings.isDailyLimitUnlimited && remainingDailyQuota <= 0
+
+        // Case 0: Daily review goal reached — suppress Channel B due alerts & "keng" chimes even
+        // when Room still has overdue words; schedule next wakeup for next eligible daily reset.
+        if (isDailyLimitExhausted) {
+            val nextEligibleResetAt = normalizeToSecondBoundary(
+                ReminderPreferences.nextEligibleDailyResetMillis(
+                    nowMillis = nowMillis,
+                    settings = settings,
+                    timeZone = timeZone
+                )
+            )
+            if (dueCount > 0) {
+                val tomorrowBatchCount = minOf(
+                    dueCount,
+                    settings.dailyReviewLimit.coerceAtLeast(1)
+                )
+                val countdownAction = if (settings.liveCountdownEnabled) {
+                    CountdownNotificationAction.ShowUpcomingCountdown(
+                        targetMillis = nextEligibleResetAt,
+                        batchCount = tomorrowBatchCount
+                    )
+                } else {
+                    CountdownNotificationAction.Cancel
+                }
+                val alertAlarmAt = if (settings.notificationsEnabled) nextEligibleResetAt else null
+                val countdownAlarmAt = if (settings.liveCountdownEnabled) nextEligibleResetAt else null
+                return NotificationSyncPlan(
+                    alertAction = AlertNotificationAction.CANCEL,
+                    countdownAction = countdownAction,
+                    nextAlertAlarmTargetMillis = alertAlarmAt,
+                    nextCountdownAlarmTargetMillis = countdownAlarmAt,
+                    shouldClearSnooze = snoozeUntilMillis > 0L,
+                    shouldResetAlertCooldown = lastAlertTimestamp > 0L
+                )
+            }
+
+            val batchedUpcoming = computeSmartBatchedUpcomingTarget(
+                nowMillis = nowMillis,
+                earliestNextReviewAt = earliestNextReviewAt,
+                upcomingReviewTimestamps = upcomingReviewTimestamps
+            )
+            if (batchedUpcoming != null) {
+                val eligibleTarget = maxOf(batchedUpcoming, nextEligibleResetAt)
+                val alertAlarmAt = if (settings.notificationsEnabled) {
+                    if (settings.quietHoursEnabled) {
+                        normalizeToSecondBoundary(
+                            deferOutsideQuietHours(
+                                timestampMillis = eligibleTarget,
+                                quietStart = settings.quietHoursStart,
+                                quietEnd = settings.quietHoursEnd,
+                                timeZone = timeZone
+                            )
+                        )
+                    } else {
+                        eligibleTarget
+                    }
+                } else {
+                    null
+                }
+                val countdownAction = if (settings.liveCountdownEnabled) {
+                    CountdownNotificationAction.ShowUpcomingCountdown(
+                        targetMillis = eligibleTarget,
+                        batchCount = minOf(
+                            upcomingBatchCount.coerceAtLeast(1),
+                            settings.dailyReviewLimit.coerceAtLeast(1)
+                        )
+                    )
+                } else {
+                    CountdownNotificationAction.Cancel
+                }
+                val countdownAlarmAt = if (settings.liveCountdownEnabled) eligibleTarget else null
+                return NotificationSyncPlan(
+                    alertAction = AlertNotificationAction.CANCEL,
+                    countdownAction = countdownAction,
+                    nextAlertAlarmTargetMillis = alertAlarmAt,
+                    nextCountdownAlarmTargetMillis = countdownAlarmAt,
+                    shouldClearSnooze = snoozeUntilMillis > 0L,
+                    shouldResetAlertCooldown = lastAlertTimestamp > 0L
+                )
+            }
+
+            val emptyCountdownAction = if (settings.liveCountdownEnabled && totalWordCount <= 0) {
+                CountdownNotificationAction.ShowEmptyState
+            } else {
+                CountdownNotificationAction.Cancel
+            }
+            return NotificationSyncPlan(
+                alertAction = AlertNotificationAction.CANCEL,
+                countdownAction = emptyCountdownAction,
+                nextAlertAlarmTargetMillis = null,
+                nextCountdownAlarmTargetMillis = null,
+                shouldClearSnooze = snoozeUntilMillis > 0L,
+                shouldResetAlertCooldown = lastAlertTimestamp > 0L
+            )
+        }
+
+        val cappedDueCount = minOf(dueCount, remainingDailyQuota)
+
         // Case A-Snoozed: Due words exist, but user explicitly snoozed ("Nhắc sau 30p")
-        if (dueCount > 0 && snoozeUntilMillis > nowMillis) {
+        if (cappedDueCount > 0 && snoozeUntilMillis > nowMillis) {
             val normalizedSnoozeAt = normalizeToSecondBoundary(snoozeUntilMillis)
             val alertAlarmAt = if (settings.notificationsEnabled) {
                 if (settings.quietHoursEnabled) {
@@ -314,7 +415,7 @@ object SrsNotificationCoordinator {
             val countdownAction = if (settings.liveCountdownEnabled) {
                 CountdownNotificationAction.ShowSnoozeCountdown(
                     snoozeUntilMillis = normalizedSnoozeAt,
-                    dueCount = dueCount
+                    dueCount = cappedDueCount
                 )
             } else {
                 CountdownNotificationAction.Cancel
@@ -330,10 +431,10 @@ object SrsNotificationCoordinator {
             )
         }
 
-        // Case A: Unfinished review batch exists (dueCount > 0)
+        // Case A: Unfinished review batch exists (cappedDueCount > 0)
         // Strict rule: cancel any countdown notification and NEVER schedule another chime alarm
         // for future words until the user finishes the current batch.
-        if (dueCount > 0) {
+        if (cappedDueCount > 0) {
             val shouldClearExpiredSnooze = snoozeUntilMillis > 0L
             val inQuietHours = settings.quietHoursEnabled && isWithinQuietHours(
                 timestampMillis = nowMillis,
@@ -396,7 +497,7 @@ object SrsNotificationCoordinator {
             val countdownAction = if (settings.liveCountdownEnabled) {
                 CountdownNotificationAction.ShowUpcomingCountdown(
                     targetMillis = batchedTargetMillis,
-                    batchCount = upcomingBatchCount.coerceAtLeast(1)
+                    batchCount = minOf(upcomingBatchCount.coerceAtLeast(1), remainingDailyQuota)
                 )
             } else {
                 CountdownNotificationAction.Cancel
@@ -456,6 +557,7 @@ object SrsNotificationCoordinator {
         snoozeUntilMillis: Long,
         isDueAlertActive: Boolean,
         isReviewingInForeground: Boolean,
+        remainingDailyQuota: Int = Int.MAX_VALUE,
         timeZone: TimeZone = TimeZone.getDefault()
     ): FastPathAlarmDecision {
         // Active foreground study session ALWAYS suppresses due alerts and the "keng" chime
@@ -464,6 +566,16 @@ object SrsNotificationCoordinator {
                 alertAction = AlertNotificationAction.CANCEL,
                 shouldCancelCountdown = true,
                 shouldClearSnooze = snoozeUntilMillis in 1L..nowMillis + COINCIDENT_ALARM_TOLERANCE_MS,
+                shouldRunAlarmTriggerSync = false
+            )
+        }
+
+        // Daily review goal reached ALWAYS suppresses due alerts and the "keng" chime
+        if (!settings.isDailyLimitUnlimited && remainingDailyQuota <= 0) {
+            return FastPathAlarmDecision(
+                alertAction = AlertNotificationAction.CANCEL,
+                shouldCancelCountdown = true,
+                shouldClearSnooze = snoozeUntilMillis > 0L,
                 shouldRunAlarmTriggerSync = false
             )
         }
@@ -537,7 +649,8 @@ object SrsNotificationCoordinator {
         ReviewNotificationRenderer.ensureChannels(appContext)
 
         val prefs = ReminderPreferences(appContext)
-        val settings = prefs.getSettings()
+        val settings = prefs.refreshDailyQuota(nowMillis)
+        val remainingDailyQuota = settings.remainingDailyQuota()
         val wordDao = AppDatabase.getInstance(appContext).wordDao()
 
         val totalWordCount = wordDao.getTotalWordCount()
@@ -566,7 +679,8 @@ object SrsNotificationCoordinator {
             snoozeUntilMillis = prefs.getSnoozeUntilMillis(),
             isDueAlertActive = ReviewNotificationRenderer.isDueAlertActive(appContext),
             isReviewingInForeground = StudySessionState.isReviewingInForeground,
-            isAlarmTrigger = isAlarmTrigger
+            isAlarmTrigger = isAlarmTrigger,
+            remainingDailyQuota = remainingDailyQuota
         )
 
         if (plan.shouldClearSnooze) {
@@ -586,21 +700,38 @@ object SrsNotificationCoordinator {
 
         // Step 3: Schedule or cancel exact alarms strictly according to plan
         val normalizedEarliest = rawEarliestNextReviewAt?.let { normalizeToSecondBoundary(it) }
+        val todayDateKey = ReminderPreferences.localDateKey(nowMillis)
         val alertPayload = plan.nextAlertAlarmTargetMillis?.let { target ->
+            val targetDateKey = ReminderPreferences.localDateKey(target)
+            val payloadCap = when {
+                settings.isDailyLimitUnlimited -> Int.MAX_VALUE
+                targetDateKey != todayDateKey -> settings.dailyReviewLimit.coerceAtLeast(1)
+                else -> remainingDailyQuota.coerceAtLeast(1)
+            }
+            val prioritizedDue = DailyReviewQueueSelector.selectForToday(dueWords, payloadCap).todayDueWords
             ReviewNotificationRenderer.buildPayloadForTarget(
                 targetMillis = target,
-                dueWords = dueWords,
+                dueWords = prioritizedDue,
                 upcomingBatchWords = upcomingBatchWords,
                 normalizedEarliestNextReviewAt = normalizedEarliest,
+                dailyCap = payloadCap,
                 priorityWordSelector = ::selectPriorityDueWord
             )
         }
         val countdownPayload = plan.nextCountdownAlarmTargetMillis?.let { target ->
+            val targetDateKey = ReminderPreferences.localDateKey(target)
+            val payloadCap = when {
+                settings.isDailyLimitUnlimited -> Int.MAX_VALUE
+                targetDateKey != todayDateKey -> settings.dailyReviewLimit.coerceAtLeast(1)
+                else -> remainingDailyQuota.coerceAtLeast(1)
+            }
+            val prioritizedDue = DailyReviewQueueSelector.selectForToday(dueWords, payloadCap).todayDueWords
             ReviewNotificationRenderer.buildPayloadForTarget(
                 targetMillis = target,
-                dueWords = dueWords,
+                dueWords = prioritizedDue,
                 upcomingBatchWords = upcomingBatchWords,
                 normalizedEarliestNextReviewAt = normalizedEarliest,
+                dailyCap = payloadCap,
                 priorityWordSelector = ::selectPriorityDueWord
             )
         }

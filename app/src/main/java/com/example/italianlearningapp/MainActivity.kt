@@ -134,7 +134,11 @@ class MainActivity : ComponentActivity() {
         val viewModelFactory = AppViewModelFactory(
             repository = repository,
             streakPreferences = streakPreferences,
+            reminderPreferences = reminderPreferences,
             autoAddLemmaProvider = { aiConfigPreferences.isAutoAddLemmaEnabled() },
+            onDailyQuotaChanged = {
+                SrsNotificationCoordinator.syncAsync(applicationContext, isAlarmTrigger = false)
+            },
             studyModeProvider = { reminderPreferences.getStudyMode() },
             onStudyModeChanged = { mode -> reminderPreferences.setStudyMode(mode) }
         )
@@ -167,6 +171,7 @@ class MainActivity : ComponentActivity() {
                     viewModelFactory = viewModelFactory,
                     aiConfigPreferences = aiConfigPreferences,
                     streakPreferences = streakPreferences,
+                    reminderPreferences = reminderPreferences,
                     isDarkTheme = isDarkTheme,
                     openStudyRequest = openStudyRequest,
                     onConsumeOpenStudyRequest = { _openStudyRequest.value = false },
@@ -197,6 +202,7 @@ private fun ItalianLearningAppRoot(
     viewModelFactory: AppViewModelFactory,
     aiConfigPreferences: AiConfigPreferences,
     streakPreferences: StudyStreakPreferences,
+    reminderPreferences: ReminderPreferences,
     isDarkTheme: Boolean,
     openStudyRequest: StateFlow<Boolean>,
     onConsumeOpenStudyRequest: () -> Unit,
@@ -209,7 +215,6 @@ private fun ItalianLearningAppRoot(
     val homeViewModel: HomeViewModel = viewModel(factory = viewModelFactory)
     val studyViewModel: StudyViewModel = viewModel(factory = viewModelFactory)
     val ttsManager = rememberItalianTtsManager()
-    val reminderPreferences = remember(context) { ReminderPreferences(context) }
 
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val streakState by streakPreferences.streakState.collectAsStateWithLifecycle()
@@ -413,6 +418,9 @@ private fun ItalianLearningAppRoot(
                                 isPracticeOnlySession = true
                                 isStudying = true
                             },
+                            onAddDailyBonusQuota = {
+                                homeViewModel.addDailyBonusQuota(ReminderPreferences.DEFAULT_BONUS_QUOTA)
+                            },
                             onSelectMemoryLevel = { level ->
                                 homeViewModel.filterByMemoryLevel(level)
                                 selectedTab = MainTab.NOTEBOOK
@@ -446,7 +454,8 @@ private fun ItalianLearningAppRoot(
                         SettingsScreen(
                             totalWordsCount = homeUiState.totalCount,
                             dueWordsCount = homeUiState.dueCount,
-                            earliestUpcomingReviewAt = homeUiState.earliestUpcomingReviewAt,
+                            earliestUpcomingReviewAt = homeUiState.nextDailyResetAt
+                                ?: homeUiState.earliestUpcomingReviewAt,
                             isTtsReady = isTtsReady,
                             isDarkTheme = isDarkTheme,
                             onToggleDarkTheme = onToggleDarkTheme,

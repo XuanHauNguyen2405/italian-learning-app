@@ -11,9 +11,12 @@ import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.data.repository.AddAiWordResult
 import com.example.italianlearningapp.data.repository.WordRepository
+import com.example.italianlearningapp.domain.DailyReviewQueueSelector
 import com.example.italianlearningapp.domain.MemoryLevel
 import com.example.italianlearningapp.domain.isFullyEnriched
 import com.example.italianlearningapp.domain.toMemoryLevel
+import com.example.italianlearningapp.notification.ReminderPreferences
+import com.example.italianlearningapp.notification.ReminderSettings
 import com.example.italianlearningapp.ui.dashboard.formatLiveCountdownDuration
 import com.example.italianlearningapp.ui.preview.SampleData
 import com.example.italianlearningapp.util.ItalianWordFormatter
@@ -36,6 +39,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.TimeZone
 
 enum class NotebookFilter(val label: String) {
     ALL("Tất cả"),
@@ -109,7 +113,8 @@ data class CountdownTickerUiState(
     val targetReviewAt: Long? = null,
     val remainingMillis: Long = 0L,
     val formattedCountdown: String = "",
-    val nextBatchCount: Int = 0
+    val nextBatchCount: Int = 0,
+    val isDailyGoalCountdown: Boolean = false
 )
 
 data class HomeUiState(
@@ -123,6 +128,14 @@ data class HomeUiState(
     val wordsByNormalizedKey: Map<String, WordWithDetails> = emptyMap(),
     val totalCount: Int = 0,
     val dueCount: Int = 0,
+    val totalDueCount: Int = 0,
+    val deferredBacklogCount: Int = 0,
+    val dailyReviewLimit: Int = ReminderSettings.DEFAULT_DAILY_REVIEW_LIMIT,
+    val effectiveDailyLimit: Int = ReminderSettings.DEFAULT_DAILY_REVIEW_LIMIT,
+    val reviewedTodayCount: Int = 0,
+    val remainingDailyQuota: Int = ReminderSettings.DEFAULT_DAILY_REVIEW_LIMIT,
+    val isDailyGoalReached: Boolean = false,
+    val nextDailyResetAt: Long? = null,
     val masteredCount: Int = 0,
     val incompleteCount: Int = 0,
     val completeCount: Int = 0,
@@ -139,8 +152,11 @@ data class HomeUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel(
     private val repository: WordRepository,
+    private val reminderPreferences: ReminderPreferences? = null,
     private val autoAddLemmaProvider: () -> Boolean = { true },
+    private val onDailyQuotaChanged: () -> Unit = {},
     private val clockMillisProvider: () -> Long = { System.currentTimeMillis() },
+    private val timeZone: TimeZone = TimeZone.getDefault(),
     private val tickerIntervalMs: Long = 1_000L
 ) : ViewModel() {
 
@@ -174,6 +190,16 @@ class HomeViewModel(
         private set
 
     fun refreshNow() {
+        reminderPreferences?.refreshDailyQuota(clockMillisProvider())
+        _manualNowRefresh.value += 1L
+    }
+
+    fun addDailyBonusQuota(extra: Int = ReminderPreferences.DEFAULT_BONUS_QUOTA) {
+        reminderPreferences?.addDailyBonusQuota(
+            extra = extra,
+            nowMillis = clockMillisProvider()
+        )
+        onDailyQuotaChanged()
         _manualNowRefresh.value += 1L
     }
 
@@ -183,28 +209,42 @@ class HomeViewModel(
 
     private val allWordsFlow = repository.getAllWords()
 
+    private val reminderSettingsFlow: Flow<ReminderSettings> =
+        reminderPreferences?.settings ?: MutableStateFlow(ReminderSettings())
+
     /**
-     * Zero-tick due-boundary clock for [uiState]: emits immediately on DB change or [refreshNow]
-     * (`ON_RESUME`), then sleeps cleanly until the exact earliest upcoming `nextReviewAt` so
-     * `dueCount` transitions from `0` to `> 0` at `00:00` without recomputing vocabulary lists
-     * every second.
+     * Zero-tick due-boundary clock for [uiState]: emits immediately on DB change, quota change,
+     * or [refreshNow] (`ON_RESUME`), then sleeps cleanly until the exact earliest boundary
+     * (`nextReviewAt` or next daily reset rollover) so `dueCount` flips at `00:00` without
+     * recomputing vocabulary lists every second.
      */
-    private val scheduleEvaluationTimeFlow: Flow<Long> = combine(
+    private val scheduleEvaluationFlow: Flow<Pair<Long, ReminderSettings>> = combine(
         allWordsFlow,
+        reminderSettingsFlow,
         _manualNowRefresh
-    ) { allWords, _ -> allWords }
-        .flatMapLatest { allWords ->
+    ) { allWords, settings, _ -> allWords to settings }
+        .flatMapLatest { (allWords, settings) ->
             flow {
                 while (true) {
                     val now = clockMillisProvider()
-                    emit(now)
+                    val freshSettings = reminderPreferences?.refreshDailyQuota(now) ?: settings
+                    emit(now to freshSettings)
+
                     val nextReviewAt = allWords
                         .asSequence()
                         .map { it.srsProgress.nextReviewAt }
                         .filter { it > now }
                         .minOrNull()
+                    val isQuotaExhausted = !freshSettings.isDailyLimitUnlimited &&
+                        freshSettings.remainingDailyQuota() == 0
+                    val nextRolloverAt = if (isQuotaExhausted) {
+                        ReminderPreferences.nextLocalMidnightMillis(now, timeZone)
+                    } else {
+                        null
+                    }
+                    val nextBoundary = listOfNotNull(nextReviewAt, nextRolloverAt).minOrNull()
                         ?: break
-                    val waitMs = (nextReviewAt - now).coerceAtLeast(1L)
+                    val waitMs = (nextBoundary - now).coerceAtLeast(1L)
                     delay(waitMs)
                 }
             }
@@ -235,7 +275,7 @@ class HomeViewModel(
         allWordsFlow,
         relatedUiFlow,
         enrichmentUiFlow,
-        scheduleEvaluationTimeFlow
+        scheduleEvaluationFlow
     ) { values ->
         aggregationRunCount++
         val searchQuery = values[0] as String
@@ -251,11 +291,29 @@ class HomeViewModel(
         val relatedTriple = values[7] as Triple<RelatedSuggestionsPrompt?, RelatedQueueProgress?, Set<String>>
         @Suppress("UNCHECKED_CAST")
         val enrichmentPair = values[8] as Pair<BatchEnrichmentState, Set<Long>>
-        val now = values[9] as Long
+        @Suppress("UNCHECKED_CAST")
+        val evaluationPair = values[9] as Pair<Long, ReminderSettings>
+        val now = evaluationPair.first
+        val reminderSettings = evaluationPair.second
 
         val levelCounts = MemoryLevel.countByLevel(allWords)
         val filteredWords = applyFilter(searchedWords, selectedFilter, now)
         val dueSchedule = computeDueSchedule(allWords = allWords, nowMillis = now)
+        val remainingQuota = reminderSettings.remainingDailyQuota()
+        val dailySelection = DailyReviewQueueSelector.selectForToday(
+            dueWords = dueSchedule.dueWords,
+            remainingQuota = remainingQuota
+        )
+        val isDailyGoalReached = !reminderSettings.isDailyLimitUnlimited && remainingQuota == 0
+        val nextDailyResetAt = if (isDailyGoalReached) {
+            ReminderPreferences.nextEligibleDailyResetMillis(
+                nowMillis = now,
+                settings = reminderSettings,
+                timeZone = timeZone
+            )
+        } else {
+            null
+        }
         val completeCount = allWords.count { it.word.isFullyEnriched() }
         val incompleteCount = allWords.size - completeCount
         val normalizedMap = LinkedHashMap<String, WordWithDetails>(allWords.size)
@@ -273,10 +331,18 @@ class HomeViewModel(
             isGeneratingWord = isGenerating,
             showMissingApiKeyDialog = showMissingApiKey,
             words = filteredWords,
-            dueWords = dueSchedule.dueWords,
+            dueWords = dailySelection.todayDueWords,
             wordsByNormalizedKey = normalizedMap,
             totalCount = allWords.size,
-            dueCount = dueSchedule.dueCount,
+            dueCount = dailySelection.todayDueWords.size,
+            totalDueCount = dailySelection.totalDueCount,
+            deferredBacklogCount = dailySelection.deferredBacklogCount,
+            dailyReviewLimit = reminderSettings.dailyReviewLimit,
+            effectiveDailyLimit = reminderSettings.effectiveDailyLimit(),
+            reviewedTodayCount = reminderSettings.reviewedCountToday(),
+            remainingDailyQuota = remainingQuota,
+            isDailyGoalReached = isDailyGoalReached,
+            nextDailyResetAt = nextDailyResetAt,
             masteredCount = levelCounts[MemoryLevel.LEVEL_5] ?: 0,
             incompleteCount = incompleteCount,
             completeCount = completeCount,
@@ -301,15 +367,25 @@ class HomeViewModel(
      */
     val countdownState: StateFlow<CountdownTickerUiState> = combine(
         uiState.map { state ->
-            if (state.dueCount == 0 && state.totalCount > 0 && state.earliestUpcomingReviewAt != null) {
-                state.earliestUpcomingReviewAt to state.nextBatchCount
-            } else {
-                null to 0
+            when {
+                state.isDailyGoalReached && state.totalCount > 0 && state.nextDailyResetAt != null -> {
+                    val tomorrowCount = if (state.deferredBacklogCount > 0) {
+                        val cap = state.dailyReviewLimit.takeIf { it > 0 } ?: Int.MAX_VALUE
+                        minOf(state.deferredBacklogCount, cap)
+                    } else {
+                        state.nextBatchCount
+                    }
+                    Triple(state.nextDailyResetAt, tomorrowCount, true)
+                }
+                state.dueCount == 0 && state.totalCount > 0 && state.earliestUpcomingReviewAt != null -> {
+                    Triple(state.earliestUpcomingReviewAt, state.nextBatchCount, false)
+                }
+                else -> Triple(null, 0, false)
             }
         }.distinctUntilChanged(),
         _manualNowRefresh
-    ) { targetPair, _ -> targetPair }
-        .flatMapLatest { (targetReviewAt, nextBatchCount) ->
+    ) { targetTriple, _ -> targetTriple }
+        .flatMapLatest { (targetReviewAt, nextBatchCount, isDailyGoalCountdown) ->
             if (targetReviewAt == null) {
                 flowOf(CountdownTickerUiState())
             } else {
@@ -322,7 +398,8 @@ class HomeViewModel(
                                 targetReviewAt = targetReviewAt,
                                 remainingMillis = remaining,
                                 formattedCountdown = formatLiveCountdownDuration(remaining),
-                                nextBatchCount = nextBatchCount
+                                nextBatchCount = nextBatchCount,
+                                isDailyGoalCountdown = isDailyGoalCountdown
                             )
                         )
                         if (remaining <= 0L) {

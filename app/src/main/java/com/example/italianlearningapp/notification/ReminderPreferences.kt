@@ -1,12 +1,15 @@
 package com.example.italianlearningapp.notification
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.example.italianlearningapp.domain.practice.StudyMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 
 data class ReminderTime(
     val hour: Int,
@@ -24,78 +27,289 @@ data class ReminderSettings(
     val quietHoursEnabled: Boolean = false,
     val quietHoursStart: ReminderTime = DEFAULT_QUIET_START,
     val quietHoursEnd: ReminderTime = DEFAULT_QUIET_END,
-    val studyMode: StudyMode = StudyMode.MIXED
+    val studyMode: StudyMode = StudyMode.MIXED,
+    val dailyReviewLimit: Int = DEFAULT_DAILY_REVIEW_LIMIT,
+    val dailyReviewedDate: String = "",
+    val dailyReviewedWordIds: Set<Long> = emptySet(),
+    val dailyBonusQuota: Int = 0
 ) {
+    val isDailyLimitUnlimited: Boolean
+        get() = dailyReviewLimit <= 0
+
+    fun effectiveDailyLimit(): Int {
+        return if (dailyReviewLimit <= 0) {
+            0
+        } else {
+            (dailyReviewLimit + dailyBonusQuota.coerceAtLeast(0)).coerceAtLeast(1)
+        }
+    }
+
+    fun reviewedCountToday(): Int = dailyReviewedWordIds.size
+
+    fun remainingDailyQuota(): Int {
+        return if (dailyReviewLimit <= 0) {
+            Int.MAX_VALUE
+        } else {
+            (effectiveDailyLimit() - dailyReviewedWordIds.size).coerceAtLeast(0)
+        }
+    }
+
     companion object {
         val DEFAULT_QUIET_START = ReminderTime(hour = 23, minute = 0)
         val DEFAULT_QUIET_END = ReminderTime(hour = 7, minute = 30)
+        const val DEFAULT_DAILY_REVIEW_LIMIT = 20
+        const val UNLIMITED_DAILY_REVIEW_LIMIT = 0
+        val DAILY_LIMIT_PRESETS = listOf(10, 15, 20, 30, 50, UNLIMITED_DAILY_REVIEW_LIMIT)
     }
 }
 
-class ReminderPreferences(context: Context) {
+/**
+ * Raw persisted snapshot of today's daily quota state captured before rating a card so Undo can
+ * restore the exact pre-review `dailyReviewedWordIds`, date, and `dailyBonusQuota` atomically.
+ */
+data class DailyQuotaSnapshot(
+    val date: String,
+    val reviewedWordIds: Set<Long>,
+    val bonusQuota: Int
+)
 
-    private val prefs = context.applicationContext.getSharedPreferences(
-        PREFS_NAME,
-        Context.MODE_PRIVATE
+internal interface ReminderStorage {
+    fun getBoolean(key: String, defaultValue: Boolean): Boolean
+    fun getInt(key: String, defaultValue: Int): Int
+    fun getLong(key: String, defaultValue: Long): Long
+    fun getString(key: String, defaultValue: String?): String?
+    fun edit(block: ReminderStorageEditor.() -> Unit)
+}
+
+internal interface ReminderStorageEditor {
+    fun putBoolean(key: String, value: Boolean)
+    fun putInt(key: String, value: Int)
+    fun putLong(key: String, value: Long)
+    fun putString(key: String, value: String?)
+    fun remove(key: String)
+}
+
+private class SharedPreferencesReminderStorage(
+    private val prefs: SharedPreferences
+) : ReminderStorage {
+    override fun getBoolean(key: String, defaultValue: Boolean): Boolean =
+        prefs.getBoolean(key, defaultValue)
+
+    override fun getInt(key: String, defaultValue: Int): Int =
+        prefs.getInt(key, defaultValue)
+
+    override fun getLong(key: String, defaultValue: Long): Long =
+        prefs.getLong(key, defaultValue)
+
+    override fun getString(key: String, defaultValue: String?): String? =
+        prefs.getString(key, defaultValue)
+
+    override fun edit(block: ReminderStorageEditor.() -> Unit) {
+        prefs.edit {
+            val editor = object : ReminderStorageEditor {
+                override fun putBoolean(key: String, value: Boolean) {
+                    this@edit.putBoolean(key, value)
+                }
+
+                override fun putInt(key: String, value: Int) {
+                    this@edit.putInt(key, value)
+                }
+
+                override fun putLong(key: String, value: Long) {
+                    this@edit.putLong(key, value)
+                }
+
+                override fun putString(key: String, value: String?) {
+                    this@edit.putString(key, value)
+                }
+
+                override fun remove(key: String) {
+                    this@edit.remove(key)
+                }
+            }
+            editor.block()
+        }
+    }
+}
+
+class ReminderPreferences internal constructor(
+    private val storage: ReminderStorage,
+    private val timeZone: TimeZone = TimeZone.getDefault(),
+    private val clockMillisProvider: () -> Long = { System.currentTimeMillis() }
+) {
+
+    constructor(context: Context) : this(
+        storage = SharedPreferencesReminderStorage(
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        )
     )
 
-    private val _settings = MutableStateFlow(readSettings())
+    private val _settings = MutableStateFlow(readSettings(clockMillisProvider()))
     val settings: StateFlow<ReminderSettings> = _settings.asStateFlow()
 
-    fun getSettings(): ReminderSettings {
-        val current = readSettings()
+    fun getSettings(nowMillis: Long = clockMillisProvider()): ReminderSettings {
+        val current = readSettings(nowMillis)
         _settings.value = current
         return current
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_ENABLED, enabled) }
-        _settings.value = readSettings()
+        storage.edit { putBoolean(KEY_ENABLED, enabled) }
+        _settings.value = readSettings(clockMillisProvider())
     }
 
     fun setLiveCountdownEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_LIVE_COUNTDOWN_ENABLED, enabled) }
-        _settings.value = readSettings()
+        storage.edit { putBoolean(KEY_LIVE_COUNTDOWN_ENABLED, enabled) }
+        _settings.value = readSettings(clockMillisProvider())
     }
 
     fun setKengSoundEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_KENG_SOUND_ENABLED, enabled) }
-        _settings.value = readSettings()
+        storage.edit { putBoolean(KEY_KENG_SOUND_ENABLED, enabled) }
+        _settings.value = readSettings(clockMillisProvider())
     }
 
     fun setQuietHoursEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_QUIET_HOURS_ENABLED, enabled) }
-        _settings.value = readSettings()
+        storage.edit { putBoolean(KEY_QUIET_HOURS_ENABLED, enabled) }
+        _settings.value = readSettings(clockMillisProvider())
     }
 
     fun setQuietHoursStart(hour: Int, minute: Int) {
-        prefs.edit {
+        storage.edit {
             putInt(KEY_QUIET_START_HOUR, hour.coerceIn(0, 23))
             putInt(KEY_QUIET_START_MINUTE, minute.coerceIn(0, 59))
         }
-        _settings.value = readSettings()
+        _settings.value = readSettings(clockMillisProvider())
     }
 
     fun setQuietHoursEnd(hour: Int, minute: Int) {
-        prefs.edit {
+        storage.edit {
             putInt(KEY_QUIET_END_HOUR, hour.coerceIn(0, 23))
             putInt(KEY_QUIET_END_MINUTE, minute.coerceIn(0, 59))
         }
-        _settings.value = readSettings()
+        _settings.value = readSettings(clockMillisProvider())
     }
 
     fun getStudyMode(): StudyMode =
-        StudyMode.fromKey(prefs.getString(KEY_STUDY_MODE, StudyMode.MIXED.key))
+        StudyMode.fromKey(storage.getString(KEY_STUDY_MODE, StudyMode.MIXED.key))
 
     fun setStudyMode(mode: StudyMode) {
-        prefs.edit { putString(KEY_STUDY_MODE, mode.key) }
-        _settings.value = readSettings()
+        storage.edit { putString(KEY_STUDY_MODE, mode.key) }
+        _settings.value = readSettings(clockMillisProvider())
     }
 
-    fun getLastAlertTimestamp(): Long = prefs.getLong(KEY_LAST_NOTIFIED_AT, 0L)
+    // -------------------------------------------------------------------------
+    // Configurable Daily Review Limit & Daily Quota State
+    // -------------------------------------------------------------------------
+
+    fun getDailyReviewLimit(): Int =
+        storage.getInt(KEY_DAILY_REVIEW_LIMIT, ReminderSettings.DEFAULT_DAILY_REVIEW_LIMIT)
+            .coerceAtLeast(0)
+
+    fun setDailyReviewLimit(limit: Int) {
+        val sanitized = limit.coerceAtLeast(0)
+        storage.edit { putInt(KEY_DAILY_REVIEW_LIMIT, sanitized) }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    /**
+     * Checks local date rollover, resets daily reviewed IDs and temporary bonus quota if a new
+     * day has started, and refreshes [settings].
+     */
+    fun refreshDailyQuota(nowMillis: Long = clockMillisProvider()): ReminderSettings {
+        val current = readSettings(nowMillis)
+        _settings.value = current
+        return current
+    }
+
+    fun effectiveDailyLimitToday(nowMillis: Long = clockMillisProvider()): Int {
+        return readSettings(nowMillis).effectiveDailyLimit()
+    }
+
+    fun reviewedCountToday(nowMillis: Long = clockMillisProvider()): Int {
+        return readSettings(nowMillis).reviewedCountToday()
+    }
+
+    fun remainingDailyQuota(nowMillis: Long = clockMillisProvider()): Int {
+        return readSettings(nowMillis).remainingDailyQuota()
+    }
+
+    fun recordReviewedWordToday(
+        wordId: Long,
+        nowMillis: Long = clockMillisProvider()
+    ): ReminderSettings {
+        if (wordId <= 0L) return refreshDailyQuota(nowMillis)
+        val todayKey = ensureCurrentDateState(nowMillis)
+        val updatedIds = readStoredReviewedWordIds() + wordId
+        storage.edit {
+            putString(KEY_DAILY_REVIEWED_DATE, todayKey)
+            putString(KEY_DAILY_REVIEWED_WORD_IDS, encodeWordIds(updatedIds))
+        }
+        val updated = readSettings(nowMillis)
+        _settings.value = updated
+        return updated
+    }
+
+    fun removeReviewedWordToday(
+        wordId: Long,
+        nowMillis: Long = clockMillisProvider()
+    ): ReminderSettings {
+        if (wordId <= 0L) return refreshDailyQuota(nowMillis)
+        val todayKey = ensureCurrentDateState(nowMillis)
+        val updatedIds = readStoredReviewedWordIds() - wordId
+        storage.edit {
+            putString(KEY_DAILY_REVIEWED_DATE, todayKey)
+            putString(KEY_DAILY_REVIEWED_WORD_IDS, encodeWordIds(updatedIds))
+        }
+        val updated = readSettings(nowMillis)
+        _settings.value = updated
+        return updated
+    }
+
+    fun addDailyBonusQuota(
+        extra: Int = DEFAULT_BONUS_QUOTA,
+        nowMillis: Long = clockMillisProvider()
+    ): ReminderSettings {
+        val safeExtra = extra.coerceAtLeast(0)
+        val todayKey = ensureCurrentDateState(nowMillis)
+        if (safeExtra > 0) {
+            val currentBonus = storage.getInt(KEY_DAILY_BONUS_QUOTA, 0).coerceAtLeast(0)
+            storage.edit {
+                putString(KEY_DAILY_REVIEWED_DATE, todayKey)
+                putInt(KEY_DAILY_BONUS_QUOTA, currentBonus + safeExtra)
+            }
+        }
+        val updated = readSettings(nowMillis)
+        _settings.value = updated
+        return updated
+    }
+
+    fun captureDailyQuotaSnapshot(nowMillis: Long = clockMillisProvider()): DailyQuotaSnapshot {
+        val todayKey = ensureCurrentDateState(nowMillis)
+        return DailyQuotaSnapshot(
+            date = todayKey,
+            reviewedWordIds = readStoredReviewedWordIds(),
+            bonusQuota = storage.getInt(KEY_DAILY_BONUS_QUOTA, 0).coerceAtLeast(0)
+        )
+    }
+
+    fun restoreDailyQuotaSnapshot(
+        snapshot: DailyQuotaSnapshot,
+        nowMillis: Long = clockMillisProvider()
+    ): ReminderSettings {
+        storage.edit {
+            putString(KEY_DAILY_REVIEWED_DATE, snapshot.date)
+            putString(KEY_DAILY_REVIEWED_WORD_IDS, encodeWordIds(snapshot.reviewedWordIds))
+            putInt(KEY_DAILY_BONUS_QUOTA, snapshot.bonusQuota.coerceAtLeast(0))
+        }
+        val restored = readSettings(nowMillis)
+        _settings.value = restored
+        return restored
+    }
+
+    fun getLastAlertTimestamp(): Long = storage.getLong(KEY_LAST_NOTIFIED_AT, 0L)
 
     fun setLastAlertTimestamp(timestampMillis: Long) {
-        prefs.edit { putLong(KEY_LAST_NOTIFIED_AT, timestampMillis) }
+        storage.edit { putLong(KEY_LAST_NOTIFIED_AT, timestampMillis) }
     }
 
     fun clearLastAlertTimestamp() {
@@ -104,14 +318,14 @@ class ReminderPreferences(context: Context) {
 
     fun getLastNotifiedAt(): Long = getLastAlertTimestamp()
 
-    fun markNotifiedNow(now: Long = System.currentTimeMillis()) {
+    fun markNotifiedNow(now: Long = clockMillisProvider()) {
         setLastAlertTimestamp(now)
     }
 
-    fun getSnoozeUntilMillis(): Long = prefs.getLong(KEY_SNOOZE_UNTIL_MILLIS, 0L)
+    fun getSnoozeUntilMillis(): Long = storage.getLong(KEY_SNOOZE_UNTIL_MILLIS, 0L)
 
     fun setSnoozeUntilMillis(timestampMillis: Long) {
-        prefs.edit { putLong(KEY_SNOOZE_UNTIL_MILLIS, timestampMillis) }
+        storage.edit { putLong(KEY_SNOOZE_UNTIL_MILLIS, timestampMillis) }
     }
 
     fun clearSnoozeUntil() {
@@ -119,34 +333,34 @@ class ReminderPreferences(context: Context) {
     }
 
     fun getExpectedAlarmTargetMillis(): Long =
-        prefs.getLong(KEY_EXPECTED_ALARM_TARGET_MILLIS, 0L)
+        storage.getLong(KEY_EXPECTED_ALARM_TARGET_MILLIS, 0L)
 
     fun setExpectedAlarmTargetMillis(targetMillis: Long) {
-        prefs.edit { putLong(KEY_EXPECTED_ALARM_TARGET_MILLIS, targetMillis) }
+        storage.edit { putLong(KEY_EXPECTED_ALARM_TARGET_MILLIS, targetMillis) }
     }
 
     fun getExpectedCountdownTargetMillis(): Long =
-        prefs.getLong(KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS, 0L)
+        storage.getLong(KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS, 0L)
 
     fun setExpectedCountdownTargetMillis(targetMillis: Long) {
-        prefs.edit { putLong(KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS, targetMillis) }
+        storage.edit { putLong(KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS, targetMillis) }
     }
 
     fun hasCompletedPermissionOnboarding(): Boolean =
-        prefs.getBoolean(KEY_HAS_COMPLETED_PERMISSION_ONBOARDING, false)
+        storage.getBoolean(KEY_HAS_COMPLETED_PERMISSION_ONBOARDING, false)
 
     fun setHasCompletedPermissionOnboarding(completed: Boolean) {
-        prefs.edit { putBoolean(KEY_HAS_COMPLETED_PERMISSION_ONBOARDING, completed) }
+        storage.edit { putBoolean(KEY_HAS_COMPLETED_PERMISSION_ONBOARDING, completed) }
     }
 
     fun hasCleanedDuplicateArticles(): Boolean =
-        prefs.getBoolean(KEY_HAS_CLEANED_DUPLICATE_ARTICLES, false)
+        storage.getBoolean(KEY_HAS_CLEANED_DUPLICATE_ARTICLES, false)
 
     fun setHasCleanedDuplicateArticles(cleaned: Boolean) {
-        prefs.edit { putBoolean(KEY_HAS_CLEANED_DUPLICATE_ARTICLES, cleaned) }
+        storage.edit { putBoolean(KEY_HAS_CLEANED_DUPLICATE_ARTICLES, cleaned) }
     }
 
-    fun getArticleCleanupVersion(): Int = prefs.getInt(
+    fun getArticleCleanupVersion(): Int = storage.getInt(
         KEY_ARTICLE_CLEANUP_VERSION,
         if (hasCleanedDuplicateArticles()) 1 else 0
     )
@@ -155,35 +369,61 @@ class ReminderPreferences(context: Context) {
         getArticleCleanupVersion() < CURRENT_ARTICLE_CLEANUP_VERSION
 
     fun markArticleCleanupCompleted(version: Int = CURRENT_ARTICLE_CLEANUP_VERSION) {
-        prefs.edit {
+        storage.edit {
             putInt(KEY_ARTICLE_CLEANUP_VERSION, version)
             putBoolean(KEY_HAS_CLEANED_DUPLICATE_ARTICLES, true)
         }
     }
 
-    private fun readSettings(): ReminderSettings {
-        val enabled = prefs.getBoolean(KEY_ENABLED, true)
-        val liveCountdown = prefs.getBoolean(KEY_LIVE_COUNTDOWN_ENABLED, true)
-        val kengSound = prefs.getBoolean(KEY_KENG_SOUND_ENABLED, true)
-        val quietHoursEnabled = prefs.getBoolean(KEY_QUIET_HOURS_ENABLED, false)
-        val startHour = prefs.getInt(
+    private fun ensureCurrentDateState(nowMillis: Long): String {
+        val todayKey = localDateKey(nowMillis, timeZone)
+        val storedDate = storage.getString(KEY_DAILY_REVIEWED_DATE, null)
+        if (storedDate != todayKey) {
+            storage.edit {
+                putString(KEY_DAILY_REVIEWED_DATE, todayKey)
+                putString(KEY_DAILY_REVIEWED_WORD_IDS, "")
+                putInt(KEY_DAILY_BONUS_QUOTA, 0)
+            }
+        }
+        return todayKey
+    }
+
+    private fun readStoredReviewedWordIds(): Set<Long> {
+        val raw = storage.getString(KEY_DAILY_REVIEWED_WORD_IDS, "").orEmpty()
+        return decodeWordIds(raw)
+    }
+
+    private fun readSettings(nowMillis: Long): ReminderSettings {
+        val todayKey = ensureCurrentDateState(nowMillis)
+
+        val enabled = storage.getBoolean(KEY_ENABLED, true)
+        val liveCountdown = storage.getBoolean(KEY_LIVE_COUNTDOWN_ENABLED, true)
+        val kengSound = storage.getBoolean(KEY_KENG_SOUND_ENABLED, true)
+        val quietHoursEnabled = storage.getBoolean(KEY_QUIET_HOURS_ENABLED, false)
+        val startHour = storage.getInt(
             KEY_QUIET_START_HOUR,
             ReminderSettings.DEFAULT_QUIET_START.hour
         ).coerceIn(0, 23)
-        val startMinute = prefs.getInt(
+        val startMinute = storage.getInt(
             KEY_QUIET_START_MINUTE,
             ReminderSettings.DEFAULT_QUIET_START.minute
         ).coerceIn(0, 59)
-        val endHour = prefs.getInt(
+        val endHour = storage.getInt(
             KEY_QUIET_END_HOUR,
             ReminderSettings.DEFAULT_QUIET_END.hour
         ).coerceIn(0, 23)
-        val endMinute = prefs.getInt(
+        val endMinute = storage.getInt(
             KEY_QUIET_END_MINUTE,
             ReminderSettings.DEFAULT_QUIET_END.minute
         ).coerceIn(0, 59)
 
-        val studyMode = StudyMode.fromKey(prefs.getString(KEY_STUDY_MODE, StudyMode.MIXED.key))
+        val studyMode = StudyMode.fromKey(storage.getString(KEY_STUDY_MODE, StudyMode.MIXED.key))
+        val dailyLimit = storage.getInt(
+            KEY_DAILY_REVIEW_LIMIT,
+            ReminderSettings.DEFAULT_DAILY_REVIEW_LIMIT
+        ).coerceAtLeast(0)
+        val reviewedIds = readStoredReviewedWordIds()
+        val bonusQuota = storage.getInt(KEY_DAILY_BONUS_QUOTA, 0).coerceAtLeast(0)
 
         return ReminderSettings(
             notificationsEnabled = enabled,
@@ -192,7 +432,11 @@ class ReminderPreferences(context: Context) {
             quietHoursEnabled = quietHoursEnabled,
             quietHoursStart = ReminderTime(hour = startHour, minute = startMinute),
             quietHoursEnd = ReminderTime(hour = endHour, minute = endMinute),
-            studyMode = studyMode
+            studyMode = studyMode,
+            dailyReviewLimit = dailyLimit,
+            dailyReviewedDate = todayKey,
+            dailyReviewedWordIds = reviewedIds,
+            dailyBonusQuota = bonusQuota
         )
     }
 
@@ -213,10 +457,81 @@ class ReminderPreferences(context: Context) {
         private const val KEY_HAS_COMPLETED_PERMISSION_ONBOARDING =
             "has_completed_permission_onboarding"
         private const val KEY_STUDY_MODE = "study_mode"
+        private const val KEY_DAILY_REVIEW_LIMIT = "daily_review_limit"
+        private const val KEY_DAILY_REVIEWED_DATE = "daily_reviewed_date"
+        private const val KEY_DAILY_REVIEWED_WORD_IDS = "daily_reviewed_word_ids"
+        private const val KEY_DAILY_BONUS_QUOTA = "daily_bonus_quota"
         private const val KEY_HAS_CLEANED_DUPLICATE_ARTICLES =
             "has_cleaned_duplicate_articles"
         private const val KEY_ARTICLE_CLEANUP_VERSION =
             "article_cleanup_version"
         const val CURRENT_ARTICLE_CLEANUP_VERSION = 2
+        const val DEFAULT_BONUS_QUOTA = 10
+
+        internal fun encodeWordIds(ids: Set<Long>): String {
+            if (ids.isEmpty()) return ""
+            return ids.asSequence().filter { it > 0L }.sorted().joinToString(",")
+        }
+
+        internal fun decodeWordIds(raw: String): Set<Long> {
+            if (raw.isBlank()) return emptySet()
+            return raw.split(',')
+                .mapNotNull { token -> token.trim().toLongOrNull()?.takeIf { it > 0L } }
+                .toSet()
+        }
+
+        /**
+         * Returns the system-local calendar date key formatted as `YYYY-MM-DD` (API 24+ safe).
+         */
+        fun localDateKey(
+            nowMillis: Long,
+            timeZone: TimeZone = TimeZone.getDefault()
+        ): String {
+            val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMillis }
+            val year = cal.get(Calendar.YEAR)
+            val month = cal.get(Calendar.MONTH) + 1
+            val day = cal.get(Calendar.DAY_OF_MONTH)
+            return String.format(Locale.US, "%04d-%02d-%02d", year, month, day)
+        }
+
+        /**
+         * Returns the exact timestamp of the next local midnight (`00:00:00.000` tomorrow).
+         */
+        fun nextLocalMidnightMillis(
+            nowMillis: Long,
+            timeZone: TimeZone = TimeZone.getDefault()
+        ): Long {
+            val cal = Calendar.getInstance(timeZone).apply {
+                timeInMillis = nowMillis
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+            return cal.timeInMillis
+        }
+
+        /**
+         * Returns the next eligible review timestamp after today's daily quota is exhausted:
+         * next local midnight, deferred past Quiet Hours end if Quiet Hours are enabled.
+         */
+        fun nextEligibleDailyResetMillis(
+            nowMillis: Long,
+            settings: ReminderSettings,
+            timeZone: TimeZone = TimeZone.getDefault()
+        ): Long {
+            val nextMidnight = nextLocalMidnightMillis(nowMillis, timeZone)
+            return if (settings.quietHoursEnabled) {
+                SrsNotificationCoordinator.deferOutsideQuietHours(
+                    timestampMillis = nextMidnight,
+                    quietStart = settings.quietHoursStart,
+                    quietEnd = settings.quietHoursEnd,
+                    timeZone = timeZone
+                )
+            } else {
+                nextMidnight
+            }
+        }
     }
 }

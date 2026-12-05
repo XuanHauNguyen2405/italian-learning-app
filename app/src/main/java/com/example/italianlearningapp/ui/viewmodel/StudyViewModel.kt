@@ -7,12 +7,15 @@ import com.example.italianlearningapp.data.local.StudyStreakPreferences
 import com.example.italianlearningapp.data.local.StudyStreakSnapshot
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.repository.WordRepository
+import com.example.italianlearningapp.domain.DailyReviewQueueSelector
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.SwipeIntervalPreview
 import com.example.italianlearningapp.domain.practice.ExerciseEngine
 import com.example.italianlearningapp.domain.practice.StudyExercise
 import com.example.italianlearningapp.domain.practice.StudyMode
+import com.example.italianlearningapp.notification.DailyQuotaSnapshot
+import com.example.italianlearningapp.notification.ReminderPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,6 +64,7 @@ data class StudyUiState(
 private data class StudyUndoSnapshot(
     val previousProgress: SrsProgressEntity,
     val previousStreakSnapshot: StudyStreakSnapshot?,
+    val previousQuotaSnapshot: DailyQuotaSnapshot?,
     val previousStreakCount: Int,
     val previousQueue: List<StudyCardItem>,
     val previousRequeuedWordIds: Set<Long>,
@@ -71,6 +75,7 @@ private data class StudyUndoSnapshot(
 class StudyViewModel(
     private val repository: WordRepository,
     private val streakPreferences: StudyStreakPreferences? = null,
+    private val reminderPreferences: ReminderPreferences? = null,
     private val studyModeProvider: () -> StudyMode = { StudyMode.MIXED },
     private val onStudyModeChanged: (StudyMode) -> Unit = {},
     private val clockMillisProvider: () -> Long = { System.currentTimeMillis() }
@@ -89,6 +94,7 @@ class StudyViewModel(
             val now = clockMillisProvider()
             if (!isPracticeOnly) {
                 streakPreferences?.refresh(now)
+                reminderPreferences?.refreshDailyQuota(now)
             }
 
             allWordsCache = repository.getAllWordsOnce()
@@ -102,13 +108,11 @@ class StudyViewModel(
             val sessionWords = if (isPracticeOnly) {
                 ExerciseEngine.selectQuickPracticeWords(allWordsCache, limit = 5)
             } else {
-                // Prioritize struggling words first within due session as well
-                repository.getDueWordsOnce(now)
-                    .sortedWith(
-                        compareByDescending<WordWithDetails> {
-                            it.srsProgress.forgetCount - it.srsProgress.rememberCount
-                        }.thenBy { it.srsProgress.nextReviewAt }
-                    )
+                val remainingQuota = reminderPreferences?.remainingDailyQuota(now) ?: Int.MAX_VALUE
+                DailyReviewQueueSelector.selectForToday(
+                    dueWords = repository.getDueWordsOnce(now),
+                    remainingQuota = remainingQuota
+                ).todayDueWords
             }
 
             undoStack.clear()
@@ -218,12 +222,14 @@ class StudyViewModel(
                 return@launch
             }
 
-            // Capture both SRS progress and raw streak snapshot before mutating state
+            // Capture SRS progress, streak, and daily quota snapshots before mutating state
             val preReviewStreakSnapshot = streakPreferences?.captureSnapshot()
+            val preReviewQuotaSnapshot = reminderPreferences?.captureDailyQuotaSnapshot(now)
             undoStack.addLast(
                 StudyUndoSnapshot(
                     previousProgress = wordDetails.srsProgress,
                     previousStreakSnapshot = preReviewStreakSnapshot,
+                    previousQuotaSnapshot = preReviewQuotaSnapshot,
                     previousStreakCount = currentState.currentStreak,
                     previousQueue = currentState.dueQueue,
                     previousRequeuedWordIds = requeuedWordIds,
@@ -236,6 +242,10 @@ class StudyViewModel(
                 progress = wordDetails.srsProgress,
                 rating = rating,
                 now = now
+            )
+            reminderPreferences?.recordReviewedWordToday(
+                wordId = wordDetails.word.id,
+                nowMillis = now
             )
             val updatedStreak = streakPreferences?.recordReviewCompleted(now)?.currentStreak
                 ?: currentState.currentStreak
@@ -303,6 +313,9 @@ class StudyViewModel(
             repository.restoreSrsProgress(snapshot.previousProgress)
             val restoredStreakState = snapshot.previousStreakSnapshot?.let { streakSnap ->
                 streakPreferences?.restoreSnapshot(streakSnap, now)
+            }
+            snapshot.previousQuotaSnapshot?.let { quotaSnap ->
+                reminderPreferences?.restoreDailyQuotaSnapshot(quotaSnap, now)
             }
             requeuedWordIds = snapshot.previousRequeuedWordIds
 

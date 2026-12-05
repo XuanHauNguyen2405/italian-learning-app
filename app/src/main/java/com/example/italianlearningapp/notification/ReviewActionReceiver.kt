@@ -85,6 +85,7 @@ class ReviewActionReceiver : BroadcastReceiver() {
                         )
                         wordDao.updateSrsProgress(updated)
                         StudyStreakPreferences(appContext).recordReviewCompleted(now)
+                        ReminderPreferences(appContext).recordReviewedWordToday(wordId, now)
                     }
                 }
                 ReminderPreferences(appContext).clearSnoozeUntil()

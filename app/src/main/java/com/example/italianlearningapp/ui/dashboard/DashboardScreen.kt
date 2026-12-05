@@ -15,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
@@ -82,6 +85,7 @@ fun DashboardScreen(
     streakDays: Int,
     onStartStudy: () -> Unit,
     onStartQuickPractice: () -> Unit = {},
+    onAddDailyBonusQuota: () -> Unit = {},
     onSelectMemoryLevel: (MemoryLevel) -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit,
@@ -90,6 +94,11 @@ fun DashboardScreen(
     DashboardScreenContent(
         totalCount = uiState.totalCount,
         dueCount = uiState.dueCount,
+        deferredBacklogCount = uiState.deferredBacklogCount,
+        effectiveDailyLimit = uiState.effectiveDailyLimit,
+        reviewedTodayCount = uiState.reviewedTodayCount,
+        isDailyGoalReached = uiState.isDailyGoalReached,
+        nextDailyResetAt = uiState.nextDailyResetAt,
         masteredCount = uiState.masteredCount,
         streakDays = streakDays,
         levelCounts = uiState.levelCounts,
@@ -98,6 +107,7 @@ fun DashboardScreen(
         countdownStateFlow = countdownStateFlow,
         onStartStudy = onStartStudy,
         onStartQuickPractice = onStartQuickPractice,
+        onAddDailyBonusQuota = onAddDailyBonusQuota,
         onSelectMemoryLevel = onSelectMemoryLevel,
         onGoToNotebook = onGoToNotebook,
         onSeedSampleWords = onSeedSampleWords,
@@ -119,7 +129,13 @@ fun DashboardScreenContent(
     onSelectMemoryLevel: (MemoryLevel) -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit,
+    deferredBacklogCount: Int = 0,
+    effectiveDailyLimit: Int = 20,
+    reviewedTodayCount: Int = 0,
+    isDailyGoalReached: Boolean = false,
+    nextDailyResetAt: Long? = null,
     onStartQuickPractice: () -> Unit = {},
+    onAddDailyBonusQuota: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = AppTheme.colors
@@ -133,11 +149,14 @@ fun DashboardScreenContent(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Friendly Greeting Header with Italian Mascot Badge & Streak / Mastered Pills
+        // Friendly Greeting Header with Italian Mascot Badge & Streak / Mastered / Daily Quota Pills
         DashboardHeader(
             streakDays = streakDays,
             masteredCount = masteredCount,
-            totalCount = totalCount
+            totalCount = totalCount,
+            reviewedTodayCount = reviewedTodayCount,
+            effectiveDailyLimit = effectiveDailyLimit,
+            isDailyGoalReached = isDailyGoalReached
         )
 
         // 5-Level Memory Bar Chart Card
@@ -151,11 +170,17 @@ fun DashboardScreenContent(
         GoldenTimeCalloutCard(
             totalCount = totalCount,
             dueCount = dueCount,
+            deferredBacklogCount = deferredBacklogCount,
+            effectiveDailyLimit = effectiveDailyLimit,
+            reviewedTodayCount = reviewedTodayCount,
+            isDailyGoalReached = isDailyGoalReached,
+            nextDailyResetAt = nextDailyResetAt,
             earliestUpcomingReviewAt = earliestUpcomingReviewAt,
             nextBatchCount = nextBatchCount,
             countdownStateFlow = countdownStateFlow,
             onStartStudy = onStartStudy,
             onStartQuickPractice = onStartQuickPractice,
+            onAddDailyBonusQuota = onAddDailyBonusQuota,
             onGoToNotebook = onGoToNotebook,
             onSeedSampleWords = onSeedSampleWords
         )
@@ -164,11 +189,15 @@ fun DashboardScreenContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DashboardHeader(
     streakDays: Int,
     masteredCount: Int,
-    totalCount: Int
+    totalCount: Int,
+    reviewedTodayCount: Int,
+    effectiveDailyLimit: Int,
+    isDailyGoalReached: Boolean
 ) {
     val colors = AppTheme.colors
 
@@ -198,10 +227,11 @@ private fun DashboardHeader(
             }
         }
 
-        // Streak & Mastered pill badges
-        Row(
+        // Streak, Mastered, and Daily Quota pill badges
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
                 color = colors.cardSurface,
@@ -252,6 +282,39 @@ private fun DashboardHeader(
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary
                     )
+                }
+            }
+
+            if (effectiveDailyLimit > 0) {
+                val dailyAccent = if (isDailyGoalReached) colors.primaryGreen else colors.skyBlue
+                Surface(
+                    color = colors.cardSurface,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.5.dp, dailyAccent.copy(alpha = 0.45f)),
+                    shadowElevation = 2.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isDailyGoalReached) {
+                                Icons.Rounded.CheckCircle
+                            } else {
+                                Icons.Rounded.Flag
+                            },
+                            contentDescription = null,
+                            tint = dailyAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Hôm nay: $reviewedTodayCount/$effectiveDailyLimit từ",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary
+                        )
+                    }
                 }
             }
         }
@@ -452,6 +515,7 @@ private fun MemoryLevelsBarChartCard(
 
 private enum class GoldenTimeCardState {
     DUE_READY,
+    DAILY_GOAL_REACHED,
     COMPLETED_COUNTDOWN,
     EMPTY_DECK
 }
@@ -460,16 +524,23 @@ private enum class GoldenTimeCardState {
 private fun GoldenTimeCalloutCard(
     totalCount: Int,
     dueCount: Int,
+    deferredBacklogCount: Int,
+    effectiveDailyLimit: Int,
+    reviewedTodayCount: Int,
+    isDailyGoalReached: Boolean,
+    nextDailyResetAt: Long?,
     earliestUpcomingReviewAt: Long?,
     nextBatchCount: Int,
     countdownStateFlow: StateFlow<CountdownTickerUiState>,
     onStartStudy: () -> Unit,
     onStartQuickPractice: () -> Unit,
+    onAddDailyBonusQuota: () -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit
 ) {
     val colors = AppTheme.colors
     val cardState = when {
+        isDailyGoalReached && totalCount > 0 -> GoldenTimeCardState.DAILY_GOAL_REACHED
         dueCount > 0 -> GoldenTimeCardState.DUE_READY
         totalCount > 0 && earliestUpcomingReviewAt != null -> GoldenTimeCardState.COMPLETED_COUNTDOWN
         else -> GoldenTimeCardState.EMPTY_DECK
@@ -531,7 +602,11 @@ private fun GoldenTimeCalloutCard(
                         )
 
                         Text(
-                            text = "Bạn có $dueCount từ đang chuẩn bị quên. Ôn ngay bây giờ giúp ghi nhớ dài lâu gấp nhiều lần!",
+                            text = if (deferredBacklogCount > 0) {
+                                "Hôm nay có $dueCount từ ưu tiên cần ôn (+$deferredBacklogCount từ chờ ngày mai). Ôn đều mỗi ngày giúp nhớ sâu mà không bị quá tải!"
+                            } else {
+                                "Bạn có $dueCount từ đang chuẩn bị quên. Ôn ngay bây giờ giúp ghi nhớ dài lâu gấp nhiều lần!"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary
                         )
@@ -557,6 +632,151 @@ private fun GoldenTimeCalloutCard(
                                 text = "Ôn tập ngay! ($dueCount từ)",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+
+                        if (deferredBacklogCount > 0) {
+                            Text(
+                                text = "+$deferredBacklogCount từ chờ ngày mai • Các từ dễ quên nhất được ưu tiên trước",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+
+            GoldenTimeCardState.DAILY_GOAL_REACHED -> {
+                Surface(
+                    color = colors.mintBannerBg,
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.5.dp, colors.mintBannerBorder),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(CircleShape)
+                                .background(colors.primaryGreen.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = colors.primaryGreen,
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+
+                        Text(
+                            text = "Bạn đã hoàn thành mục tiêu hôm nay!",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = colors.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Surface(
+                            color = colors.primaryGreen.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = "$reviewedTodayCount/$effectiveDailyLimit từ đã ôn hôm nay",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.primaryGreen,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+
+                        if (deferredBacklogCount > 0) {
+                            Text(
+                                text = "Còn $deferredBacklogCount từ để dành cho ngày mai",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+
+                        // Isolated composable scope so 1-second countdown ticks recompose ONLY this pill
+                        LiveCountdownPill(
+                            countdownStateFlow = countdownStateFlow,
+                            fallbackTargetReviewAt = nextDailyResetAt ?: earliestUpcomingReviewAt,
+                            fallbackNextBatchCount = deferredBacklogCount.takeIf { it > 0 } ?: nextBatchCount,
+                            fallbackIsDailyGoal = true
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        OutlinedButton(
+                            onClick = onAddDailyBonusQuota,
+                            border = BorderStroke(1.8.dp, colors.primaryGreen.copy(alpha = 0.7f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = colors.cardSurface.copy(alpha = 0.92f),
+                                contentColor = colors.primaryGreen
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                        ) {
+                            Text(
+                                text = "+ Ôn thêm 10 từ",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+
+                        if (totalCount >= 3) {
+                            OutlinedButton(
+                                onClick = onStartQuickPractice,
+                                border = BorderStroke(1.8.dp, colors.skyBlue.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colors.cardSurface.copy(alpha = 0.9f),
+                                    contentColor = colors.skyBlue
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                            ) {
+                                Text(
+                                    text = "🎯 Luyện nhanh 5 câu",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+
+                        ChunkyButton(
+                            onClick = onGoToNotebook,
+                            containerColor = colors.sunnyYellow,
+                            depthColor = colors.sunnyYellowDepth,
+                            contentColor = OnSunnyYellow,
+                            minHeight = 50.dp,
+                            cornerRadius = 16.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Thêm từ mới vào Sổ từ",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -605,7 +825,8 @@ private fun GoldenTimeCalloutCard(
                         LiveCountdownPill(
                             countdownStateFlow = countdownStateFlow,
                             fallbackTargetReviewAt = earliestUpcomingReviewAt,
-                            fallbackNextBatchCount = nextBatchCount
+                            fallbackNextBatchCount = nextBatchCount,
+                            fallbackIsDailyGoal = false
                         )
 
                         Spacer(modifier = Modifier.height(4.dp))
@@ -731,7 +952,8 @@ private fun GoldenTimeCalloutCard(
 private fun LiveCountdownPill(
     countdownStateFlow: StateFlow<CountdownTickerUiState>,
     fallbackTargetReviewAt: Long?,
-    fallbackNextBatchCount: Int
+    fallbackNextBatchCount: Int,
+    fallbackIsDailyGoal: Boolean = false
 ) {
     val colors = AppTheme.colors
     val ticker by countdownStateFlow.collectAsStateWithLifecycle()
@@ -741,6 +963,7 @@ private fun LiveCountdownPill(
         formatLiveCountdownDuration(remaining)
     }
     val batchCount = if (ticker.targetReviewAt != null) ticker.nextBatchCount else fallbackNextBatchCount
+    val isDailyGoal = if (ticker.targetReviewAt != null) ticker.isDailyGoalCountdown else fallbackIsDailyGoal
     val formattedTimeHHmm = targetReviewAt?.let { ReviewNotificationHelper.formatTimeHHmm(it) }.orEmpty()
 
     Surface(
@@ -764,7 +987,11 @@ private fun LiveCountdownPill(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "Đợt ôn sau: $formattedCountdown",
+                    text = if (isDailyGoal) {
+                        "Mở đợt ôn mới sau: $formattedCountdown"
+                    } else {
+                        "Đợt ôn sau: $formattedCountdown"
+                    },
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontFeatureSettings = "tnum"
                     ),
@@ -772,9 +999,14 @@ private fun LiveCountdownPill(
                     color = colors.textPrimary
                 )
             }
-            if (batchCount > 0 && formattedTimeHHmm.isNotEmpty()) {
+            if (formattedTimeHHmm.isNotEmpty()) {
+                val subText = if (batchCount > 0) {
+                    "$batchCount từ lúc $formattedTimeHHmm"
+                } else {
+                    "Bắt đầu lúc $formattedTimeHHmm"
+                }
                 Text(
-                    text = "$batchCount từ lúc $formattedTimeHHmm",
+                    text = subText,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFeatureSettings = "tnum"
                     ),

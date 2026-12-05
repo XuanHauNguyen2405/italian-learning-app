@@ -12,6 +12,8 @@ import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.practice.StudyExercise
 import com.example.italianlearningapp.domain.practice.StudyMode
+import com.example.italianlearningapp.notification.ReminderPreferences
+import com.example.italianlearningapp.notification.ReminderPreferencesDailyQuotaTest.InMemoryReminderStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -236,6 +238,73 @@ class StudyViewModelTest {
             for ((id, originalProgress) in initialProgressById) {
                 assertEquals(originalProgress, dao.getSrsProgress(id))
             }
+        }
+
+    @Test
+    fun `daily review quota caps session queue, deduplicates AGAIN requeue, rolls back on Undo, and ignores Quick Practice`() =
+        runTest(testDispatcher) {
+            val today = dayMillis(5)
+            val words = listOf(
+                sampleWord(1L, "casa", dueAt = today - 30_000L, repetitions = 4, intervalDays = 14),
+                sampleWord(2L, "pane", dueAt = today - 20_000L, repetitions = 0, intervalDays = 0),
+                sampleWord(3L, "vino", dueAt = today - 10_000L, repetitions = 1, intervalDays = 2),
+                sampleWord(4L, "sole", dueAt = today - 5_000L, repetitions = 2, intervalDays = 6)
+            )
+            val dao = FakeWordDao(words)
+            val streakPrefs = StudyStreakPreferences(storage = InMemoryStreakStorage(), timeZone = tz)
+            val reminderPrefs = ReminderPreferences(
+                storage = InMemoryReminderStorage(),
+                timeZone = tz,
+                clockMillisProvider = { today }
+            )
+            reminderPrefs.setDailyReviewLimit(2)
+
+            val viewModel = StudyViewModel(
+                repository = WordRepository(wordDao = dao),
+                streakPreferences = streakPrefs,
+                reminderPreferences = reminderPrefs,
+                clockMillisProvider = { today }
+            )
+
+            // 1. Quick Practice must NOT consume daily quota
+            viewModel.startSession(isPracticeOnly = true)
+            advanceUntilIdle()
+            viewModel.rateCurrentCard(ReviewRating.GOOD)
+            advanceUntilIdle()
+            assertEquals(0, reminderPrefs.reviewedCountToday(today))
+            assertEquals(2, reminderPrefs.remainingDailyQuota(today))
+
+            // 2. Normal SRS session caps queue to 2 prioritized words (intervalDays 0 -> id 2, intervalDays 2 -> id 3)
+            viewModel.startSession(isPracticeOnly = false)
+            advanceUntilIdle()
+            assertEquals(listOf(2L, 3L), viewModel.uiState.value.dueQueue.map { it.wordWithDetails.word.id })
+
+            // Rate id 2 as AGAIN -> consumes slot 1 (unique id 2) and requeues id 2 at end
+            viewModel.rateCurrentCard(ReviewRating.AGAIN)
+            advanceUntilIdle()
+            assertEquals(setOf(2L), reminderPrefs.settings.value.dailyReviewedWordIds)
+            assertEquals(1, reminderPrefs.remainingDailyQuota(today))
+
+            // Undo id 2 -> atomically restores dailyReviewedWordIds back to empty!
+            viewModel.undoLastSwipe()
+            advanceUntilIdle()
+            assertTrue(reminderPrefs.settings.value.dailyReviewedWordIds.isEmpty())
+            assertEquals(2, reminderPrefs.remainingDailyQuota(today))
+            assertEquals(0, streakPrefs.streakState.value.reviewedTodayCount)
+
+            // Rate id 2 AGAIN, then id 3 GOOD, then requeued id 2 GOOD -> total unique reviewed == 2 (no double count)
+            viewModel.rateCurrentCard(ReviewRating.AGAIN)
+            advanceUntilIdle()
+            viewModel.rateCurrentCard(ReviewRating.GOOD)
+            advanceUntilIdle()
+            assertEquals(setOf(2L, 3L), reminderPrefs.settings.value.dailyReviewedWordIds)
+            assertEquals(0, reminderPrefs.remainingDailyQuota(today))
+
+            viewModel.rateCurrentCard(ReviewRating.GOOD)
+            advanceUntilIdle()
+            assertEquals(setOf(2L, 3L), reminderPrefs.settings.value.dailyReviewedWordIds)
+            assertEquals(2, reminderPrefs.reviewedCountToday(today))
+            assertEquals(0, reminderPrefs.remainingDailyQuota(today))
         }
 
     private class InMemoryStreakStorage : StreakStorage {

@@ -20,8 +20,9 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         val isTest = intent.getBooleanExtra(SrsNotificationCoordinator.EXTRA_IS_TEST, false)
 
         val prefs = ReminderPreferences(appContext)
-        val settings = prefs.getSettings()
         val nowMillis = System.currentTimeMillis()
+        val settings = prefs.refreshDailyQuota(nowMillis)
+        val remainingDailyQuota = settings.remainingDailyQuota()
 
         // Dedicated 10-second test countdown path (SettingsScreen test button)
         if (isTest) {
@@ -62,7 +63,8 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             lastAlertTimestamp = prefs.getLastAlertTimestamp(),
             snoozeUntilMillis = prefs.getSnoozeUntilMillis(),
             isDueAlertActive = ReviewNotificationHelper.isDueAlertNotificationActive(appContext),
-            isReviewingInForeground = StudySessionState.isReviewingInForeground
+            isReviewingInForeground = StudySessionState.isReviewingInForeground,
+            remainingDailyQuota = remainingDailyQuota
         )
 
         if (decision.shouldClearSnooze) {

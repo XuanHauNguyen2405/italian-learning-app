@@ -170,6 +170,10 @@ fun SettingsScreen(
         onSelectStudyMode = { mode ->
             reminderPreferences.setStudyMode(mode)
         },
+        onSelectDailyReviewLimit = { limit ->
+            reminderPreferences.setDailyReviewLimit(limit)
+            SrsNotificationCoordinator.syncAsync(context)
+        },
         onToggleNotifications = { enabled ->
             reminderPreferences.setNotificationsEnabled(enabled)
             SrsNotificationCoordinator.syncAsync(context)
@@ -435,6 +439,7 @@ fun SettingsScreenContent(
     snackbarHostState: SnackbarHostState,
     showBackButton: Boolean,
     onSelectStudyMode: (StudyMode) -> Unit = {},
+    onSelectDailyReviewLimit: (Int) -> Unit = {},
     onToggleNotifications: (Boolean) -> Unit,
     onToggleLiveCountdown: (Boolean) -> Unit,
     onToggleKengSound: (Boolean) -> Unit,
@@ -512,8 +517,10 @@ fun SettingsScreenContent(
                 StudyAppearanceSection(
                     isDarkTheme = isDarkTheme,
                     studyMode = reminderSettings.studyMode,
+                    dailyReviewLimit = reminderSettings.dailyReviewLimit,
                     onToggleDarkTheme = onToggleDarkTheme,
-                    onSelectStudyMode = onSelectStudyMode
+                    onSelectStudyMode = onSelectStudyMode,
+                    onSelectDailyReviewLimit = onSelectDailyReviewLimit
                 )
 
                 AiConfigSection(

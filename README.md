@@ -1,11 +1,17 @@
-# Italiano SRS (v1.2.2)
+# Italiano SRS (v1.2.3)
 
 [![Android CI](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml/badge.svg)](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **Room** (non-destructive migrations up to v7), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
 
-## What's New in v1.2.2
+## What's New in v1.2.3
+- **Configurable Daily Review Limit (Default 20/day):** Choose your daily cap (`10`, `15`, `20`, `30`, `50`, or `Không giới hạn`) in **Settings** ([`StudyAppearanceSection.kt`](app/src/main/java/com/example/italianlearningapp/ui/settings/StudyAppearanceSection.kt)) backed by date-aware persistence in [`ReminderPreferences.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReminderPreferences.kt) that auto-resets at local midnight.
+- **Prioritized Due Queue Selection & Backlog Safety:** [`DailyReviewQueueSelector.kt`](app/src/main/java/com/example/italianlearningapp/domain/DailyReviewQueueSelector.kt) prioritizes due words most vulnerable to forgetting (shortest `intervalDays`, lowest repetitions, oldest `nextReviewAt`) while keeping deferred backlog words safely queued for tomorrow.
+- **Calm Daily Goal Completion & `+10 Extra` Bonus:** Once the daily target is met, the Home Dashboard ([`DashboardScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/dashboard/DashboardScreen.kt)) displays daily progress (`Hôm nay: X/Y từ`), switches to `"Bạn đã hoàn thành mục tiêu hôm nay!"` with a live rollover countdown (respecting Quiet Hours if enabled), and offers a temporary **`+ Ôn thêm 10 từ`** button alongside **`🎯 Luyện nhanh 5 câu`**.
+- **Atomic Undo Quota Rollback & Notification Alignment:** Tracks unique reviewed word IDs per day (re-queued `AGAIN` cards never double-count; Quick Practice stays excluded), rolls back daily quota on Undo in [`StudyViewModel.kt`](app/src/main/java/com/example/italianlearningapp/ui/viewmodel/StudyViewModel.kt), and aligns [`SrsNotificationCoordinator.kt`](app/src/main/java/com/example/italianlearningapp/notification/SrsNotificationCoordinator.kt) to cap notification counts and suppress due chimes once the daily goal is reached.
+
+## Highlights from v1.2.2
 - **UI & Notification Architecture Modularization:** Split oversized Compose screens and notification logic into focused, single-responsibility modules under `ui/study/`, `ui/settings/`, `ui/notebook/detail/`, and `notification/` (`SrsNotificationCoordinator`, `ReviewNotificationRenderer`, `ReviewAlarmScheduler`) while preserving all existing UX behavior.
 - **Provider-Neutral AI Service Naming:** Renamed `GeminiService` → [`AiDictionaryService`](app/src/main/java/com/example/italianlearningapp/data/remote/AiDictionaryService.kt) across source, ProGuard rules, tests, and documentation (keeping all `SharedPreferences` keys unchanged for seamless in-place upgrades).
 - **Atomic Undo & Streak Consistency:** Undoing a review card in normal SRS mode now rolls back both `SrsProgressEntity` and any daily review/streak increment via a pre-review snapshot ([`StudyStreakPreferences.kt`](app/src/main/java/com/example/italianlearningapp/data/local/StudyStreakPreferences.kt), [`StudyViewModel.kt`](app/src/main/java/com/example/italianlearningapp/ui/viewmodel/StudyViewModel.kt)), while Quick Practice (`isPracticeOnly = true`) remains fully isolated.

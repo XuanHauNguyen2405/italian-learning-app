@@ -21,6 +21,7 @@ import com.example.italianlearningapp.data.local.AppDatabase
 import com.example.italianlearningapp.data.local.BilingualExample
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.AiDictionaryService
+import com.example.italianlearningapp.domain.DailyReviewQueueSelector
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.ui.home.formatItalianDisplayWord
@@ -622,9 +623,24 @@ object ReviewNotificationHelper {
         }
 
         val prefs = ReminderPreferences(appContext)
-        val kengSoundEnabled = prefs.getSettings().kengSoundEnabled
+        val settings = prefs.refreshDailyQuota(nowMillis)
+        val kengSoundEnabled = settings.kengSoundEnabled
+        val remainingQuota = settings.remainingDailyQuota()
+        if (!forceDemoIfEmpty && !settings.isDailyLimitUnlimited && remainingQuota <= 0) {
+            cancelReviewNotification(appContext)
+            return false
+        }
+
         val wordDao = AppDatabase.getInstance(appContext).wordDao()
-        val dueWords = wordDao.getDueWordsOnce(nowMillis)
+        val allDueWords = wordDao.getDueWordsOnce(nowMillis)
+        val dueWords = if (forceDemoIfEmpty && remainingQuota <= 0) {
+            allDueWords
+        } else {
+            DailyReviewQueueSelector.selectForToday(
+                dueWords = allDueWords,
+                remainingQuota = remainingQuota
+            ).todayDueWords
+        }
 
         val targetDetails = SrsNotificationCoordinator.selectPriorityDueWord(dueWords)
         if (targetDetails == null && !forceDemoIfEmpty) {

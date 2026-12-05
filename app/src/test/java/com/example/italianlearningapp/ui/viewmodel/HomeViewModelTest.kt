@@ -7,6 +7,8 @@ import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.domain.MemoryLevel
+import com.example.italianlearningapp.notification.ReminderPreferences
+import com.example.italianlearningapp.notification.ReminderPreferencesDailyQuotaTest.InMemoryReminderStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -22,10 +24,13 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModelTest {
@@ -224,6 +229,102 @@ class HomeViewModelTest {
             runCurrent()
             assertEquals(2, viewModel.uiState.value.dueCount)
             assertNull(viewModel.uiState.value.earliestUpcomingReviewAt)
+
+            tickerJob.cancel()
+            uiJob.cancel()
+        }
+
+    @Test
+    fun `daily limit reached shows backlog, unlocks 10 more via bonus quota, and rolls over at midnight`() =
+        runTest(testDispatcher) {
+            val tz = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+            var now = Calendar.getInstance(tz).apply {
+                set(2026, Calendar.DECEMBER, 5, 23, 59, 55)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val expectedMidnight = Calendar.getInstance(tz).apply {
+                set(2026, Calendar.DECEMBER, 6, 0, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+
+            val reminderPrefs = ReminderPreferences(
+                storage = InMemoryReminderStorage(),
+                timeZone = tz,
+                clockMillisProvider = { now }
+            )
+            reminderPrefs.setDailyReviewLimit(2)
+            reminderPrefs.recordReviewedWordToday(100L, now)
+            reminderPrefs.recordReviewedWordToday(101L, now)
+
+            val overdueWords = (1L..15L).map { id ->
+                wordItem(
+                    id = id,
+                    italian = "parola_$id",
+                    nextReviewAt = now - 60_000L,
+                    repetitions = (id % 3).toInt(),
+                    intervalDays = id.toInt()
+                )
+            }
+
+            var syncTriggeredCount = 0
+            val viewModel = HomeViewModel(
+                repository = WordRepository(wordDao = FakeWordDao(overdueWords)),
+                reminderPreferences = reminderPrefs,
+                onDailyQuotaChanged = { syncTriggeredCount++ },
+                clockMillisProvider = { now },
+                timeZone = tz,
+                tickerIntervalMs = 1_000L
+            )
+
+            val uiJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                viewModel.uiState.collect {}
+            }
+            val tickerJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                viewModel.countdownState.collect {}
+            }
+            runCurrent()
+
+            // Daily goal reached: 2/2 reviewed, 0 due today, 15 deferred backlog, countdown to midnight
+            val reachedState = viewModel.uiState.value
+            assertTrue(reachedState.isDailyGoalReached)
+            assertEquals(0, reachedState.dueCount)
+            assertEquals(15, reachedState.totalDueCount)
+            assertEquals(15, reachedState.deferredBacklogCount)
+            assertEquals(2, reachedState.reviewedTodayCount)
+            assertEquals(2, reachedState.effectiveDailyLimit)
+            assertEquals(expectedMidnight, reachedState.nextDailyResetAt)
+            assertTrue(viewModel.countdownState.value.isDailyGoalCountdown)
+            assertEquals(expectedMidnight, viewModel.countdownState.value.targetReviewAt)
+
+            // Tap "+ Ôn thêm 10 từ" -> immediately unlocks 10 prioritized words, 5 left in backlog
+            viewModel.addDailyBonusQuota(10)
+            runCurrent()
+            val bonusState = viewModel.uiState.value
+            assertFalse(bonusState.isDailyGoalReached)
+            assertEquals(10, bonusState.dueCount)
+            assertEquals(15, bonusState.totalDueCount)
+            assertEquals(5, bonusState.deferredBacklogCount)
+            assertEquals(12, bonusState.effectiveDailyLimit)
+            assertEquals(10, bonusState.remainingDailyQuota)
+            assertEquals(1, syncTriggeredCount)
+
+            // Exhaust the extra 10 slots, then cross local midnight -> quota resets cleanly to base limit (2)
+            for (wordId in 201L..210L) {
+                reminderPrefs.recordReviewedWordToday(wordId, now)
+            }
+            runCurrent()
+            assertTrue(viewModel.uiState.value.isDailyGoalReached)
+
+            now = expectedMidnight
+            advanceTimeBy(5_000L)
+            runCurrent()
+
+            val nextDayState = viewModel.uiState.value
+            assertFalse(nextDayState.isDailyGoalReached)
+            assertEquals(0, nextDayState.reviewedTodayCount)
+            assertEquals(2, nextDayState.effectiveDailyLimit)
+            assertEquals(2, nextDayState.dueCount)
+            assertEquals(13, nextDayState.deferredBacklogCount)
 
             tickerJob.cancel()
             uiJob.cancel()

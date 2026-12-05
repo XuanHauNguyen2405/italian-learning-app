@@ -1,7 +1,10 @@
 package com.example.italianlearningapp.ui.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.Icon
@@ -27,17 +31,22 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.italianlearningapp.domain.practice.StudyMode
+import com.example.italianlearningapp.notification.ReminderSettings
 import com.example.italianlearningapp.ui.study.StudyModeSegmentedBar
 import com.example.italianlearningapp.ui.theme.AppTheme
+import com.example.italianlearningapp.ui.theme.OnActionGreen
 import com.example.italianlearningapp.ui.theme.OnSkyBlue
 import com.example.italianlearningapp.ui.theme.OnSunnyYellow
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StudyAppearanceSection(
     isDarkTheme: Boolean,
     studyMode: StudyMode,
+    dailyReviewLimit: Int,
     onToggleDarkTheme: (Boolean) -> Unit,
-    onSelectStudyMode: (StudyMode) -> Unit
+    onSelectStudyMode: (StudyMode) -> Unit,
+    onSelectDailyReviewLimit: (Int) -> Unit
 ) {
     val colors = AppTheme.colors
 
@@ -116,6 +125,64 @@ internal fun StudyAppearanceSection(
 
         Text(
             text = studyMode.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary
+        )
+    }
+
+    // 1c. Daily Review Limit Selector Card
+    SettingsSectionCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Flag,
+                contentDescription = null,
+                tint = colors.skyBlue
+            )
+            Text(
+                text = "Giới hạn ôn mỗi ngày",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ReminderSettings.DAILY_LIMIT_PRESETS.forEach { preset ->
+                val isSelected = dailyReviewLimit == preset
+                val label = if (preset == ReminderSettings.UNLIMITED_DAILY_REVIEW_LIMIT) {
+                    "Không giới hạn"
+                } else {
+                    "$preset từ"
+                }
+                Surface(
+                    onClick = { onSelectDailyReviewLimit(preset) },
+                    color = if (isSelected) colors.primaryGreen else colors.elevatedSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isSelected) colors.primaryGreen else colors.cardBorder
+                    )
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                        color = if (isSelected) OnActionGreen else colors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "Các từ đến hạn vượt quá giới hạn trong ngày sẽ được giữ an toàn để ôn vào ngày mai.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary
         )

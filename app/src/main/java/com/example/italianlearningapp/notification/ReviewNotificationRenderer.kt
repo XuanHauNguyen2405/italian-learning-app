@@ -82,6 +82,7 @@ object ReviewNotificationRenderer {
         dueWords: List<WordWithDetails>,
         upcomingBatchWords: List<WordWithDetails>,
         normalizedEarliestNextReviewAt: Long?,
+        dailyCap: Int = Int.MAX_VALUE,
         priorityWordSelector: (List<WordWithDetails>) -> WordWithDetails?
     ): AlarmNotificationPayload {
         val includesUpcomingBatch = normalizedEarliestNextReviewAt != null &&
@@ -91,7 +92,7 @@ object ReviewNotificationRenderer {
             dueWords.isNotEmpty() -> dueWords
             else -> upcomingBatchWords
         }
-        val projectedCount = projectedWords.size.coerceAtLeast(1)
+        val projectedCount = minOf(projectedWords.size, dailyCap).coerceAtLeast(1)
         val topWord = priorityWordSelector(projectedWords)
 
         val (title, body) = if (topWord != null) {

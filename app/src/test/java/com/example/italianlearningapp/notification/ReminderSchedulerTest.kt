@@ -779,4 +779,135 @@ class ReminderSchedulerTest {
             assertTrue("Trailing coalesced pass must preserve isAlarmTrigger = true", executedRuns.contains("coalesced:true"))
             assertTrue(executedRuns.contains("exclusive"))
         }
+
+    // -------------------------------------------------------------------------
+    // Daily Review Limit alignment (suppress chimes when quota == 0 & cap counts)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `daily quota exhausted suppresses due chime and schedules wakeup at next local midnight`() {
+        val now = timeAt(day = 26, hour = 19, minute = 15)
+        val expectedMidnight = timeAt(day = 27, hour = 0, minute = 0)
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true,
+            quietHoursEnabled = false,
+            dailyReviewLimit = 20
+        )
+
+        val plan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = now,
+            totalWordCount = 60,
+            dueCount = 35,
+            earliestNextReviewAt = timeAt(day = 26, hour = 20, minute = 0),
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = true,
+            isReviewingInForeground = false,
+            isAlarmTrigger = true,
+            remainingDailyQuota = 0,
+            timeZone = tz
+        )
+
+        assertEquals(AlertNotificationAction.CANCEL, plan.alertAction)
+        assertEquals(expectedMidnight, plan.nextAlertAlarmTargetMillis)
+        assertEquals(expectedMidnight, plan.nextCountdownAlarmTargetMillis)
+        assertEquals(
+            CountdownNotificationAction.ShowUpcomingCountdown(
+                targetMillis = expectedMidnight,
+                batchCount = 20
+            ),
+            plan.countdownAction
+        )
+
+        val fastPath = SrsNotificationCoordinator.evaluateFastPathAlarmDecision(
+            nowMillis = now,
+            isCountdownOnlyAlarm = false,
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            remainingDailyQuota = 0,
+            timeZone = tz
+        )
+        assertEquals(AlertNotificationAction.CANCEL, fastPath.alertAction)
+        assertTrue(fastPath.shouldCancelCountdown)
+        assertFalse(fastPath.shouldRunAlarmTriggerSync)
+    }
+
+    @Test
+    fun `daily quota exhausted defers next-day wakeup past Quiet Hours end when enabled`() {
+        val now = timeAt(day = 26, hour = 21, minute = 0)
+        val expectedQuietEnd = timeAt(day = 27, hour = 7, minute = 30)
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true,
+            quietHoursEnabled = true,
+            quietHoursStart = ReminderTime(23, 0),
+            quietHoursEnd = ReminderTime(7, 30),
+            dailyReviewLimit = 15
+        )
+
+        val plan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = now,
+            totalWordCount = 40,
+            dueCount = 8,
+            earliestNextReviewAt = null,
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = 0L,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = true,
+            remainingDailyQuota = 0,
+            timeZone = tz
+        )
+
+        assertEquals(AlertNotificationAction.CANCEL, plan.alertAction)
+        assertEquals(expectedQuietEnd, plan.nextAlertAlarmTargetMillis)
+        assertEquals(expectedQuietEnd, plan.nextCountdownAlarmTargetMillis)
+        assertEquals(
+            CountdownNotificationAction.ShowUpcomingCountdown(
+                targetMillis = expectedQuietEnd,
+                batchCount = 8
+            ),
+            plan.countdownAction
+        )
+    }
+
+    @Test
+    fun `snooze countdown caps displayed dueCount by remainingDailyQuota`() {
+        val now = timeAt(day = 26, hour = 10, minute = 0)
+        val snoozeUntil = timeAt(day = 26, hour = 10, minute = 30)
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            liveCountdownEnabled = true,
+            dailyReviewLimit = 20
+        )
+
+        val plan = SrsNotificationCoordinator.computeSyncPlan(
+            nowMillis = now,
+            totalWordCount = 50,
+            dueCount = 30,
+            earliestNextReviewAt = null,
+            settings = settings,
+            lastAlertTimestamp = 0L,
+            snoozeUntilMillis = snoozeUntil,
+            isDueAlertActive = false,
+            isReviewingInForeground = false,
+            isAlarmTrigger = false,
+            remainingDailyQuota = 7,
+            timeZone = tz
+        )
+
+        assertEquals(
+            CountdownNotificationAction.ShowSnoozeCountdown(
+                snoozeUntilMillis = snoozeUntil,
+                dueCount = 7
+            ),
+            plan.countdownAction
+        )
+    }
 }
