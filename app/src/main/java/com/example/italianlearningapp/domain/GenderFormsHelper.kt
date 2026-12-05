@@ -1,7 +1,7 @@
 package com.example.italianlearningapp.domain
 
 import com.example.italianlearningapp.data.local.WordEntity
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.GenderForms
 import com.example.italianlearningapp.util.ItalianWordFormatter
 import java.util.Locale
@@ -11,7 +11,7 @@ enum class GrammaticalGender {
     FEMININE
 }
 
-private val genderJson = GeminiService.defaultJson()
+private val genderJson = AiDictionaryService.defaultJson()
 
 /**
  * Safely decodes [WordEntity.genderFormsJson] into [GenderForms] when both

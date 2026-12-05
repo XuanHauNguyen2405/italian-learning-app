@@ -1,4 +1,4 @@
-package com.example.italianlearningapp.ui.components
+package com.example.italianlearningapp.ui.notebook.detail
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -19,11 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,7 +38,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,21 +53,23 @@ import androidx.compose.ui.unit.dp
 import com.example.italianlearningapp.data.local.BilingualExample
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.data.remote.WordSense
-import com.example.italianlearningapp.domain.availableTenseCount
 import com.example.italianlearningapp.domain.conjugationVerbTitle
 import com.example.italianlearningapp.domain.hasConjugation
 import com.example.italianlearningapp.domain.resolveGenderForms
+import com.example.italianlearningapp.ui.components.ChunkyButton
+import com.example.italianlearningapp.ui.components.ConjugationBottomSheet
+import com.example.italianlearningapp.ui.components.GenderFormsDetailCard
+import com.example.italianlearningapp.ui.components.decodePrepositionGuideOrNull
 import com.example.italianlearningapp.ui.preview.SampleData
 import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
 import com.example.italianlearningapp.ui.theme.OnActionGreen
-import com.example.italianlearningapp.ui.theme.SoftPurple
 import com.example.italianlearningapp.util.ItalianWordFormatter
 
-private val PART_OF_SPEECH_OPTIONS = listOf(
+internal val PART_OF_SPEECH_OPTIONS = listOf(
     "verbo",
     "sostantivo",
     "aggettivo",
@@ -154,19 +153,19 @@ fun WordDetailEditSheetContent(
     val initialWord = existingWord?.word
     val initialExamples = remember(initialWord?.examplesJson) {
         runCatching {
-            GeminiService.defaultJson()
+            AiDictionaryService.defaultJson()
                 .decodeFromString<List<BilingualExample>>(initialWord?.examplesJson ?: "[]")
         }.getOrDefault(emptyList())
     }
     val initialSenses = remember(initialWord?.sensesJson) {
         runCatching {
-            GeminiService.defaultJson()
+            AiDictionaryService.defaultJson()
                 .decodeFromString<List<WordSense>>(initialWord?.sensesJson ?: "[]")
         }.getOrDefault(emptyList())
     }
     val initialRelatedWords = remember(initialWord?.relatedWordsJson) {
         runCatching {
-            GeminiService.defaultJson()
+            AiDictionaryService.defaultJson()
                 .decodeFromString<List<RelatedWordSuggestion>>(initialWord?.relatedWordsJson ?: "[]")
         }.getOrDefault(emptyList())
     }
@@ -433,114 +432,15 @@ fun WordDetailEditSheetContent(
             )
         }
 
-        // Verb Conjugation Section (shown whenever word has conjugation data or POS is "verbo")
-        val hasValidConjugation = remember(existingWord) {
-            existingWord?.hasConjugation() == true
-        }
-        val showConjugationSection = hasValidConjugation ||
-            partOfSpeech.equals("verbo", ignoreCase = true)
-        if (showConjugationSection) {
-            val verbTitle = lemma.trim()
-                .takeIf { it.isNotEmpty() && !it.equals(italianWord.trim(), ignoreCase = true) }
-                ?: italianWord.trim().ifEmpty { "động từ" }
-            val tenseCount = remember(existingWord?.verbConjugation) {
-                existingWord?.verbConjugation?.availableTenseCount() ?: 0
-            }
-            val cardBg = if (colors.isDark) {
-                colors.skyBlue.copy(alpha = 0.14f)
-            } else {
-                Color(0xFFE8F7FE)
-            }
-
-            Surface(
-                color = cardBg,
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.2.dp, colors.skyBlue.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "📖 Bảng chia động từ ($verbTitle)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = colors.textPrimary
-                    )
-                    if (hasValidConjugation) {
-                        val aux = existingWord?.verbConjugation?.auxiliaryVerb?.trim().orEmpty()
-                        val summary = if (aux.isNotEmpty()) {
-                            "$tenseCount thì • 6 ngôi • trợ ĐT: $aux"
-                        } else {
-                            "$tenseCount thì • 6 ngôi"
-                        }
-                        Text(
-                            text = summary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
-                        )
-                        ChunkyButton(
-                            onClick = onOpenConjugation,
-                            containerColor = colors.skyBlue,
-                            depthColor = colors.skyBlueDepth,
-                            contentColor = Color.White,
-                            minHeight = 44.dp,
-                            cornerRadius = 14.dp,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Xem bảng chia động từ",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = "Chưa có bảng chia động từ",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
-                        )
-                        if (initialWord != null && onEnrichWithAi != null) {
-                            ChunkyButton(
-                                onClick = onEnrichWithAi,
-                                enabled = !isEnrichingWithAi,
-                                containerColor = colors.skyBlue,
-                                depthColor = colors.skyBlueDepth,
-                                contentColor = Color.White,
-                                minHeight = 44.dp,
-                                cornerRadius = 14.dp,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                if (isEnrichingWithAi) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Đang tạo bằng AI...",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                } else {
-                                    Text(
-                                        text = "✨ Tạo bằng AI",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        VerbConjugationSection(
+            existingWord = existingWord,
+            italianWord = italianWord,
+            lemma = lemma,
+            partOfSpeech = partOfSpeech,
+            onOpenConjugation = onOpenConjugation,
+            onEnrichWithAi = onEnrichWithAi,
+            isEnrichingWithAi = isEnrichingWithAi
+        )
 
         OutlinedTextField(
             value = nuanceNote,
@@ -590,125 +490,28 @@ fun WordDetailEditSheetContent(
 
         HorizontalDivider(color = colors.cardBorder)
 
-        // Full Dictionary Multi-Sense section (View grouped by POS + toggleable Editor)
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "📚 Các trường nghĩa từ điển (${senses.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = colors.textPrimary
-                    )
-                    if (lemma.isNotBlank() && !lemma.equals(italianWord, ignoreCase = true)) {
-                        Text(
-                            text = "Bao gồm cả nghĩa của từ gốc \"$lemma\"",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SoftPurple
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = { isEditingSenses = !isEditingSenses }
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (isEditingSenses) "Xem gọn" else "Chỉnh sửa",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
+        WordSensesSection(
+            senses = senses,
+            isEditingSenses = isEditingSenses,
+            hasExistingWord = initialWord != null,
+            italianWord = italianWord,
+            lemma = lemma,
+            partOfSpeech = partOfSpeech,
+            textFieldColors = textFieldColors,
+            onToggleEditing = { isEditingSenses = !isEditingSenses },
+            onSensesChange = { senses = it },
+            onSpeakSentence = onSpeakSentence
+        )
 
-            if (senses.isEmpty() && !isEditingSenses) {
-                Surface(
-                    color = colors.elevatedSurface,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, colors.cardBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = if (initialWord != null) {
-                            "Chưa có dữ liệu đa trường nghĩa. Bấm nút \"✨ Cập nhật đủ trường nghĩa (Từ điển + AI)\" ở trên để tự động bổ sung từ Wiktionary + AI mà không mất tiến độ SRS."
-                        } else {
-                            "Chưa có trường nghĩa chi tiết. Bấm \"Chỉnh sửa\" để tự thêm hoặc tạo từ bằng AI."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                        modifier = Modifier.padding(14.dp)
-                    )
-                }
-            } else if (!isEditingSenses) {
-                GroupedWordSensesSection(
-                    senses = senses,
-                    onSpeakSentence = onSpeakSentence
-                )
-            } else {
-                senses.forEachIndexed { index, sense ->
-                    EditableWordSenseCard(
-                        index = index,
-                        sense = sense,
-                        textFieldColors = textFieldColors,
-                        onUpdate = { updatedSense ->
-                            senses = senses.toMutableList().apply { set(index, updatedSense) }
-                        },
-                        onRemove = {
-                            senses = senses.toMutableList().apply { removeAt(index) }
-                        }
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        senses = senses + WordSense(
-                            partOfSpeech = partOfSpeech,
-                            meaningVi = ""
-                        )
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, colors.skyBlue.copy(alpha = 0.6f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.skyBlue),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Thêm trường nghĩa mới", fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        if (initialPrepositionGuide != null) {
-            HorizontalDivider(color = colors.cardBorder)
-            PrepositionGuideSection(
-                guide = initialPrepositionGuide,
-                onSpeakSentence = onSpeakSentence
-            )
-        }
-
-        if (initialRelatedWords.isNotEmpty() &&
-            (onOpenRelatedWord != null || onEnqueueRelatedWord != null)
-        ) {
-            HorizontalDivider(color = colors.cardBorder)
-            RelatedWordsChipsSection(
-                relatedWords = initialRelatedWords,
-                existingWordsByNormalizedKey = existingWordsByNormalizedKey,
-                queuedNormalizedKeys = queuedRelatedNormalizedKeys,
-                onOpenExistingWord = { existing -> onOpenRelatedWord?.invoke(existing) },
-                onEnqueueRelatedWord = { suggestion -> onEnqueueRelatedWord?.invoke(suggestion) }
-            )
-        }
+        PrepositionAndRelatedSection(
+            prepositionGuide = initialPrepositionGuide,
+            relatedWords = initialRelatedWords,
+            existingWordsByNormalizedKey = existingWordsByNormalizedKey,
+            queuedRelatedNormalizedKeys = queuedRelatedNormalizedKeys,
+            onSpeakSentence = onSpeakSentence,
+            onOpenRelatedWord = onOpenRelatedWord,
+            onEnqueueRelatedWord = onEnqueueRelatedWord
+        )
 
         Spacer(modifier = Modifier.height(4.dp))
 
@@ -763,7 +566,7 @@ fun WordDetailEditSheetContent(
                             exampleVi = sense.exampleVi.trim()
                         )
                     }
-                    val json = GeminiService.defaultJson()
+                    val json = AiDictionaryService.defaultJson()
                     val (cleanArticle, normalizedItalian) = ItalianWordFormatter.normalizeWordAndArticle(
                         rawWord = italianWord,
                         rawArticle = article
@@ -810,137 +613,6 @@ fun WordDetailEditSheetContent(
                     fontWeight = FontWeight.Bold
                 )
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun EditableWordSenseCard(
-    index: Int,
-    sense: WordSense,
-    textFieldColors: androidx.compose.material3.TextFieldColors,
-    onUpdate: (WordSense) -> Unit,
-    onRemove: () -> Unit
-) {
-    val colors = AppTheme.colors
-    var collocationsText by remember(index, sense.collocations) {
-        mutableStateOf(sense.collocations.joinToString(", "))
-    }
-    var synonymsText by remember(index, sense.synonyms) {
-        mutableStateOf(sense.synonyms.joinToString(", "))
-    }
-
-    Surface(
-        color = colors.elevatedSurface,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, colors.cardBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Trường nghĩa #${index + 1}",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary
-                )
-                IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Xóa trường nghĩa",
-                        tint = colors.coralRed,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                PART_OF_SPEECH_OPTIONS.forEach { pos ->
-                    val selected = sense.partOfSpeech.equals(pos, ignoreCase = true)
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onUpdate(sense.copy(partOfSpeech = pos)) },
-                        label = { Text(pos, style = MaterialTheme.typography.labelSmall) },
-                        shape = RoundedCornerShape(10.dp)
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = sense.meaningVi,
-                onValueChange = { onUpdate(sense.copy(meaningVi = it)) },
-                label = { Text("Nghĩa tiếng Việt *") },
-                shape = RoundedCornerShape(14.dp),
-                colors = textFieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = sense.usageContext,
-                onValueChange = { onUpdate(sense.copy(usageContext = it)) },
-                label = { Text("Ngữ cảnh sử dụng") },
-                placeholder = { Text("VD: Địa điểm đông người, Học tập...") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = textFieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = collocationsText,
-                onValueChange = { text ->
-                    collocationsText = text
-                    onUpdate(
-                        sense.copy(
-                            collocations = text.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                        )
-                    )
-                },
-                label = { Text("Cụm từ đi kèm (ngăn cách dấu phẩy)") },
-                shape = RoundedCornerShape(14.dp),
-                colors = textFieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = synonymsText,
-                onValueChange = { text ->
-                    synonymsText = text
-                    onUpdate(
-                        sense.copy(
-                            synonyms = text.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                        )
-                    )
-                },
-                label = { Text("Từ đồng nghĩa (ngăn cách dấu phẩy)") },
-                shape = RoundedCornerShape(14.dp),
-                colors = textFieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = sense.exampleIt,
-                onValueChange = { onUpdate(sense.copy(exampleIt = it)) },
-                label = { Text("Ví dụ tiếng Ý") },
-                shape = RoundedCornerShape(14.dp),
-                colors = textFieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = sense.exampleVi,
-                onValueChange = { onUpdate(sense.copy(exampleVi = it)) },
-                label = { Text("Dịch ví dụ tiếng Việt") },
-                shape = RoundedCornerShape(14.dp),
-                colors = textFieldColors,
-                modifier = Modifier.fillMaxWidth()
-            )
         }
     }
 }

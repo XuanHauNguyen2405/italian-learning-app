@@ -50,7 +50,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.italianlearningapp.data.local.AppDatabase
 import com.example.italianlearningapp.data.local.StudyStreakPreferences
 import com.example.italianlearningapp.data.remote.AiConfigPreferences
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.notification.ReminderPreferences
 import com.example.italianlearningapp.notification.ReviewNotificationHelper
@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
         val reminderPreferences = ReminderPreferences(applicationContext)
         val repository = WordRepository(
             wordDao = AppDatabase.getInstance(applicationContext).wordDao(),
-            geminiService = GeminiService(
+            aiDictionaryService = AiDictionaryService(
                 apiKeyProvider = { aiConfigPreferences.getEffectiveApiKey() },
                 baseUrlProvider = { aiConfigPreferences.getEffectiveBaseUrl() },
                 modelIdProvider = { aiConfigPreferences.getEffectiveModelId() }

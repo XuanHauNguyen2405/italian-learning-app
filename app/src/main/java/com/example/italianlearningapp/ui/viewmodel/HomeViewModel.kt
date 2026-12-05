@@ -6,7 +6,7 @@ import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.AiRateLimitStatus
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.data.repository.AddAiWordResult
@@ -599,7 +599,7 @@ class HomeViewModel(
                 val result = repository.enrichExistingWordWithAi(existing)
                 result.onSuccess { enriched ->
                     val count = runCatching {
-                        GeminiService.defaultJson()
+                        AiDictionaryService.defaultJson()
                             .decodeFromString<List<WordSense>>(enriched.word.sensesJson)
                             .size
                     }.getOrDefault(0)

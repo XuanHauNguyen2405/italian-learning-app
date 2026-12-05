@@ -45,7 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.italianlearningapp.data.local.VerbConjugationEntity
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.GeminiTensePersonsDto
 import com.example.italianlearningapp.data.remote.GeminiTensesDto
 import com.example.italianlearningapp.ui.preview.SampleData
@@ -103,7 +103,7 @@ fun ConjugationSheetContent(
     var selectedTab by remember { mutableStateOf(ConjugationTab.BASIC) }
     val parsedTenses = remember(conjugation.tensesJson) {
         runCatching {
-            GeminiService.defaultJson().decodeFromString<GeminiTensesDto>(conjugation.tensesJson)
+            AiDictionaryService.defaultJson().decodeFromString<GeminiTensesDto>(conjugation.tensesJson)
         }.getOrNull()
     }
 

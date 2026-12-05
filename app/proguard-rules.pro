@@ -54,7 +54,7 @@
 
 # --- OkHttp / Okio / Wiktionary & AI Clients ---
 -keep class com.example.italianlearningapp.data.remote.WiktionaryService { *; }
--keep class com.example.italianlearningapp.data.remote.GeminiService { *; }
+-keep class com.example.italianlearningapp.data.remote.AiDictionaryService { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**

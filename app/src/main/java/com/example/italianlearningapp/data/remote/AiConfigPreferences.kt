@@ -21,8 +21,8 @@ import javax.crypto.spec.GCMParameterSpec
 
 data class AiConfigSettings(
     val userApiKey: String = "",
-    val modelId: String = GeminiService.MODEL_ID,
-    val baseUrl: String = GeminiService.BASE_URL,
+    val modelId: String = AiDictionaryService.MODEL_ID,
+    val baseUrl: String = AiDictionaryService.BASE_URL,
     val autoAddLemmaEnabled: Boolean = true
 )
 
@@ -188,7 +188,7 @@ class AiConfigPreferences internal constructor(
     }
 
     fun saveModelId(modelId: String) {
-        val cleaned = modelId.trim().ifBlank { GeminiService.MODEL_ID }
+        val cleaned = modelId.trim().ifBlank { AiDictionaryService.MODEL_ID }
         storage.edit { putString(KEY_MODEL_ID, cleaned) }
         _settings.value = readSettings()
     }
@@ -208,7 +208,7 @@ class AiConfigPreferences internal constructor(
     fun saveAll(apiKey: String, modelId: String, baseUrl: String): Result<Unit> {
         val validatedUrl = validateBaseUrl(baseUrl).getOrElse { return Result.failure(it) }
         val cleanedKey = apiKey.trim()
-        val cleanedModel = modelId.trim().ifBlank { GeminiService.MODEL_ID }
+        val cleanedModel = modelId.trim().ifBlank { AiDictionaryService.MODEL_ID }
         persistApiKey(cleanedKey)
         storage.edit {
             putString(KEY_MODEL_ID, cleanedModel)
@@ -224,12 +224,12 @@ class AiConfigPreferences internal constructor(
     }
 
     fun getEffectiveModelId(): String {
-        return _settings.value.modelId.trim().ifBlank { GeminiService.MODEL_ID }
+        return _settings.value.modelId.trim().ifBlank { AiDictionaryService.MODEL_ID }
     }
 
     fun getEffectiveBaseUrl(): String {
         val raw = _settings.value.baseUrl.trim()
-        return validateBaseUrl(raw).getOrElse { GeminiService.BASE_URL }
+        return validateBaseUrl(raw).getOrElse { AiDictionaryService.BASE_URL }
     }
 
     fun setAutoAddLemmaEnabled(enabled: Boolean) {
@@ -301,12 +301,12 @@ class AiConfigPreferences internal constructor(
         val modelId = storage.getString(KEY_MODEL_ID)
             .orEmpty()
             .trim()
-            .ifBlank { GeminiService.MODEL_ID }
+            .ifBlank { AiDictionaryService.MODEL_ID }
         val storedBaseUrl = storage.getString(KEY_BASE_URL).orEmpty().trim()
         val baseUrl = if (storedBaseUrl.isBlank()) {
-            GeminiService.BASE_URL
+            AiDictionaryService.BASE_URL
         } else {
-            validateBaseUrl(storedBaseUrl).getOrElse { GeminiService.BASE_URL }
+            validateBaseUrl(storedBaseUrl).getOrElse { AiDictionaryService.BASE_URL }
         }
         val autoAddLemmaEnabled = storage.getBoolean(KEY_AUTO_ADD_LEMMA, true)
         return AiConfigSettings(
@@ -328,12 +328,12 @@ class AiConfigPreferences internal constructor(
         /**
          * Validates a user-configured OpenAI-compatible AI Base URL.
          * Only valid `https://` URLs without embedded credentials are permitted so API keys
-         * are never transmitted over unencrypted HTTP. Blank input defaults to [GeminiService.BASE_URL].
+         * are never transmitted over unencrypted HTTP. Blank input defaults to [AiDictionaryService.BASE_URL].
          */
         fun validateBaseUrl(rawUrl: String): Result<String> {
             val trimmed = rawUrl.trim()
             if (trimmed.isEmpty()) {
-                return Result.success(GeminiService.BASE_URL)
+                return Result.success(AiDictionaryService.BASE_URL)
             }
             val lower = trimmed.lowercase()
             if (lower.startsWith("http://")) {

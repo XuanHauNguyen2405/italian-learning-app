@@ -1,0 +1,263 @@
+package com.example.italianlearningapp.ui.viewmodel
+
+import com.example.italianlearningapp.data.local.SrsProgressEntity
+import com.example.italianlearningapp.data.local.VerbConjugationEntity
+import com.example.italianlearningapp.data.local.WordDao
+import com.example.italianlearningapp.data.local.WordEntity
+import com.example.italianlearningapp.data.local.WordWithDetails
+import com.example.italianlearningapp.data.repository.WordRepository
+import com.example.italianlearningapp.domain.MemoryLevel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class HomeViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun wordItem(
+        id: Long,
+        italian: String,
+        partOfSpeech: String = "sostantivo",
+        nextReviewAt: Long,
+        repetitions: Int = 0,
+        intervalDays: Int = 0,
+        enrichmentVersion: Int = 0,
+        sensesJson: String = "[]"
+    ): WordWithDetails {
+        return WordWithDetails(
+            word = WordEntity(
+                id = id,
+                italianWord = italian,
+                partOfSpeech = partOfSpeech,
+                meaningVi = "nghĩa $id",
+                sensesJson = sensesJson,
+                enrichmentVersion = enrichmentVersion
+            ),
+            verbConjugation = null,
+            srsProgress = SrsProgressEntity(
+                wordId = id,
+                repetitions = repetitions,
+                easeFactor = 2.5f,
+                intervalDays = intervalDays,
+                nextReviewAt = nextReviewAt
+            )
+        )
+    }
+
+    @Test
+    fun `dashboard computes memory level counts, enrichment counts, due words, and notebook filters accurately`() =
+        runTest(testDispatcher) {
+            val now = 1_700_000_000_000L
+            val enrichedSense = """[{"partOfSpeech":"verbo","meaningVi":"nói"}]"""
+            val words = listOf(
+                // Level 1, due, incomplete
+                wordItem(
+                    id = 1L,
+                    italian = "casa",
+                    nextReviewAt = now - 60_000L,
+                    repetitions = 0,
+                    intervalDays = 0
+                ),
+                // Level 2, due, verb, complete
+                wordItem(
+                    id = 2L,
+                    italian = "parlare",
+                    partOfSpeech = "verbo",
+                    nextReviewAt = now - 5_000L,
+                    repetitions = 1,
+                    intervalDays = 2,
+                    enrichmentVersion = WordEntity.CURRENT_ENRICHMENT_VERSION,
+                    sensesJson = enrichedSense
+                ),
+                // Level 3, upcoming
+                wordItem(
+                    id = 3L,
+                    italian = "strada",
+                    nextReviewAt = now + 30_000L,
+                    repetitions = 3,
+                    intervalDays = 5
+                ),
+                // Level 5 (mastered), upcoming, complete
+                wordItem(
+                    id = 4L,
+                    italian = "tempo",
+                    nextReviewAt = now + 300_000L,
+                    repetitions = 6,
+                    intervalDays = 45,
+                    enrichmentVersion = WordEntity.CURRENT_ENRICHMENT_VERSION,
+                    sensesJson = enrichedSense
+                )
+            )
+            val viewModel = HomeViewModel(
+                repository = WordRepository(wordDao = FakeWordDao(words)),
+                clockMillisProvider = { now }
+            )
+
+            val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                viewModel.uiState.collect {}
+            }
+            runCurrent()
+
+            val state = viewModel.uiState.value
+            assertEquals(4, state.totalCount)
+            assertEquals(2, state.dueCount)
+            assertEquals(listOf(1L, 2L), state.dueWords.map { it.word.id })
+            assertEquals(1, state.masteredCount)
+            assertEquals(2, state.completeCount)
+            assertEquals(2, state.incompleteCount)
+            assertEquals(1, state.levelCounts[MemoryLevel.LEVEL_1])
+            assertEquals(1, state.levelCounts[MemoryLevel.LEVEL_2])
+            assertEquals(1, state.levelCounts[MemoryLevel.LEVEL_3])
+            assertEquals(0, state.levelCounts[MemoryLevel.LEVEL_4])
+            assertEquals(1, state.levelCounts[MemoryLevel.LEVEL_5])
+            assertEquals(now + 30_000L, state.earliestUpcomingReviewAt)
+
+            // Verify Notebook filters
+            viewModel.onFilterChange(NotebookFilter.DUE)
+            runCurrent()
+            assertEquals(listOf(1L, 2L), viewModel.uiState.value.words.map { it.word.id })
+
+            viewModel.onFilterChange(NotebookFilter.VERBS)
+            runCurrent()
+            assertEquals(listOf(2L), viewModel.uiState.value.words.map { it.word.id })
+
+            viewModel.onFilterChange(NotebookFilter.LEVEL_5)
+            runCurrent()
+            assertEquals(listOf(4L), viewModel.uiState.value.words.map { it.word.id })
+
+            viewModel.onFilterChange(NotebookFilter.COMPLETE)
+            runCurrent()
+            assertEquals(listOf(2L, 4L), viewModel.uiState.value.words.map { it.word.id })
+
+            viewModel.onFilterChange(NotebookFilter.INCOMPLETE)
+            runCurrent()
+            assertEquals(listOf(1L, 3L), viewModel.uiState.value.words.map { it.word.id })
+
+            job.cancel()
+        }
+
+    @Test
+    fun `isolated 1-second countdown ticker avoids full vocabulary re-aggregation while flipping dueCount at 00_00`() =
+        runTest(testDispatcher) {
+            val baseNow = 1_700_000_000_000L
+            val firstDueAt = baseNow + 4_000L
+            val secondDueAt = firstDueAt + 20_000L
+            val words = listOf(
+                wordItem(id = 1L, italian = "pane", nextReviewAt = firstDueAt, repetitions = 2, intervalDays = 3),
+                wordItem(id = 2L, italian = "vino", nextReviewAt = secondDueAt, repetitions = 4, intervalDays = 15)
+            )
+            var now = baseNow
+
+            val viewModel = HomeViewModel(
+                repository = WordRepository(wordDao = FakeWordDao(words)),
+                clockMillisProvider = { now },
+                tickerIntervalMs = 1_000L
+            )
+
+            val uiJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                viewModel.uiState.collect {}
+            }
+            val tickerJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                viewModel.countdownState.collect {}
+            }
+            runCurrent()
+
+            assertEquals(0, viewModel.uiState.value.dueCount)
+            assertEquals("00:04", viewModel.countdownState.value.formattedCountdown)
+            assertEquals(2, viewModel.countdownState.value.nextBatchCount)
+            val baselineAggregations = viewModel.aggregationRunCount
+            assertTrue(baselineAggregations >= 1)
+
+            // Advance 3 consecutive 1-second ticks: countdown ticks down, full aggregation count stays flat
+            for (elapsedSec in 1..3) {
+                now = baseNow + elapsedSec * 1_000L
+                advanceTimeBy(1_000L)
+                runCurrent()
+                assertEquals(0, viewModel.uiState.value.dueCount)
+                assertEquals("00:0${4 - elapsedSec}", viewModel.countdownState.value.formattedCountdown)
+                assertEquals(
+                    "1-second ticker must not trigger full vocabulary re-aggregation on tick $elapsedSec",
+                    baselineAggregations,
+                    viewModel.aggregationRunCount
+                )
+            }
+
+            // Cross exact nextReviewAt at 4s -> dueCount flips from 0 to 1 automatically
+            now = firstDueAt
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals(1, viewModel.uiState.value.dueCount)
+            assertEquals(listOf(1L), viewModel.uiState.value.dueWords.map { it.word.id })
+            assertEquals(baselineAggregations + 1, viewModel.aggregationRunCount)
+
+            // Calling refreshNow() after jumping past the second word updates dueCount immediately
+            now = secondDueAt + 5_000L
+            viewModel.refreshNow()
+            runCurrent()
+            assertEquals(2, viewModel.uiState.value.dueCount)
+            assertNull(viewModel.uiState.value.earliestUpcomingReviewAt)
+
+            tickerJob.cancel()
+            uiJob.cancel()
+        }
+
+    private class FakeWordDao(initialWords: List<WordWithDetails>) : WordDao {
+        private val wordsFlow = MutableStateFlow(initialWords)
+
+        override fun getDueWords(now: Long): Flow<List<WordWithDetails>> =
+            wordsFlow.map { list -> list.filter { it.srsProgress.nextReviewAt <= now } }
+
+        override suspend fun getDueWordsOnce(now: Long): List<WordWithDetails> =
+            wordsFlow.value.filter { it.srsProgress.nextReviewAt <= now }
+
+        override fun observeDueCount(now: Long): Flow<Int> = getDueWords(now).map { it.size }
+        override suspend fun getDueCount(now: Long): Int = getDueWordsOnce(now).size
+        override suspend fun getTotalWordCount(): Int = wordsFlow.value.size
+        override suspend fun getEarliestUpcomingReviewAt(now: Long): Long? =
+            wordsFlow.value.map { it.srsProgress.nextReviewAt }.filter { it > now }.minOrNull()
+        override suspend fun getUpcomingBatchCount(targetTime: Long, windowMillis: Long): Int = 0
+        override suspend fun getUpcomingBatchWordsOnce(targetTime: Long, windowMillis: Long): List<WordWithDetails> = emptyList()
+        override fun searchWords(query: String): Flow<List<WordWithDetails>> = wordsFlow
+        override fun getAllWords(): Flow<List<WordWithDetails>> = wordsFlow
+        override suspend fun getAllWordsOnce(): List<WordWithDetails> = wordsFlow.value
+        override fun getWordById(wordId: Long): Flow<WordWithDetails?> =
+            wordsFlow.map { list -> list.firstOrNull { it.word.id == wordId } }
+        override suspend fun insertWord(word: WordEntity): Long = word.id
+        override suspend fun updateWord(word: WordEntity) = Unit
+        override suspend fun deleteWordById(wordId: Long) = Unit
+        override suspend fun insertVerbConjugation(conjugation: VerbConjugationEntity) = Unit
+        override suspend fun deleteVerbConjugationByWordId(wordId: Long) = Unit
+        override suspend fun insertSrsProgress(progress: SrsProgressEntity) = Unit
+        override suspend fun updateSrsProgress(progress: SrsProgressEntity) = Unit
+        override suspend fun getSrsProgress(wordId: Long): SrsProgressEntity? =
+            wordsFlow.value.firstOrNull { it.word.id == wordId }?.srsProgress
+    }
+}

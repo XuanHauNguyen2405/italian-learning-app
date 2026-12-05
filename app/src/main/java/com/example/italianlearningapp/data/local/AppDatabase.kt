@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SrsProgressEntity::class
     ],
     version = AppDatabase.CURRENT_VERSION,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
 

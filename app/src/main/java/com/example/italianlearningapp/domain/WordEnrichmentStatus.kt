@@ -3,12 +3,12 @@ package com.example.italianlearningapp.domain
 import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.GeminiTensesDto
 import com.example.italianlearningapp.data.remote.PrepositionGuide
 import com.example.italianlearningapp.data.remote.WordSense
 
-private val enrichmentJson = GeminiService.defaultJson()
+private val enrichmentJson = AiDictionaryService.defaultJson()
 
 /**
  * Safely counts the parsed dictionary senses stored in [WordEntity.sensesJson].

@@ -9,9 +9,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class GeminiServiceTest {
+class AiDictionaryServiceTest {
 
-    private val service = GeminiService(apiKey = "")
+    private val service = AiDictionaryService(apiKey = "")
 
     @Test
     fun `parseFlashcardJson parses verb with full 8 tenses`() {
@@ -273,44 +273,44 @@ class GeminiServiceTest {
     @Test
     fun `parseRetryAfterSeconds handles header, regex body, buffer, and 2s-30s clamping`() {
         // Retry-After header takes precedence
-        assertEquals(8, GeminiService.parseRetryAfterSeconds("7", "Please try again in 20s"))
+        assertEquals(8, AiDictionaryService.parseRetryAfterSeconds("7", "Please try again in 20s"))
 
         // Groq body format: "Please try again in 14.23s." -> ceil(14.23) + 1 = 16
         assertEquals(
             16,
-            GeminiService.parseRetryAfterSeconds(
+            AiDictionaryService.parseRetryAfterSeconds(
                 retryAfterHeader = null,
                 errorBody = "Rate limit reached for model openai/gpt-oss-120b: Limit 8000, Used 6904, Requested 3366. Please try again in 14.23s."
             )
         )
 
         // Sub-second clamped to minimum 2s
-        assertEquals(2, GeminiService.parseRetryAfterSeconds("0.2", null))
-        assertEquals(2, GeminiService.parseRetryAfterSeconds(null, "Please try again in 400ms."))
+        assertEquals(2, AiDictionaryService.parseRetryAfterSeconds("0.2", null))
+        assertEquals(2, AiDictionaryService.parseRetryAfterSeconds(null, "Please try again in 400ms."))
 
         // Excessive wait clamped to maximum 30s
-        assertEquals(30, GeminiService.parseRetryAfterSeconds("65", null))
-        assertEquals(30, GeminiService.parseRetryAfterSeconds(null, "Please try again in 45.8s."))
+        assertEquals(30, AiDictionaryService.parseRetryAfterSeconds("65", null))
+        assertEquals(30, AiDictionaryService.parseRetryAfterSeconds(null, "Please try again in 45.8s."))
     }
 
     @Test
     fun `parseResetDurationSeconds parses Groq duration formats`() {
-        assertEquals(13, GeminiService.parseResetDurationSeconds("12.4s"))
-        assertEquals(66, GeminiService.parseResetDurationSeconds("1m5.2s"))
-        assertEquals(1, GeminiService.parseResetDurationSeconds("500ms"))
-        assertEquals(18, GeminiService.parseResetDurationSeconds("18"))
-        assertNull(GeminiService.parseResetDurationSeconds(null))
-        assertNull(GeminiService.parseResetDurationSeconds(""))
+        assertEquals(13, AiDictionaryService.parseResetDurationSeconds("12.4s"))
+        assertEquals(66, AiDictionaryService.parseResetDurationSeconds("1m5.2s"))
+        assertEquals(1, AiDictionaryService.parseResetDurationSeconds("500ms"))
+        assertEquals(18, AiDictionaryService.parseResetDurationSeconds("18"))
+        assertNull(AiDictionaryService.parseResetDurationSeconds(null))
+        assertNull(AiDictionaryService.parseResetDurationSeconds(""))
     }
 
     @Test
     fun `shouldFallbackToFastModel only triggers for default 120b model when wait exceeds 10s`() {
-        assertTrue(GeminiService.shouldFallbackToFastModel("openai/gpt-oss-120b", 11))
-        assertTrue(GeminiService.shouldFallbackToFastModel("openai/gpt-oss-120b", 25))
-        assertEquals(false, GeminiService.shouldFallbackToFastModel("openai/gpt-oss-120b", 10))
-        assertEquals(false, GeminiService.shouldFallbackToFastModel("openai/gpt-oss-120b", 4))
-        assertEquals(false, GeminiService.shouldFallbackToFastModel("openai/gpt-oss-20b", 25))
-        assertEquals(false, GeminiService.shouldFallbackToFastModel("qwen/qwen3.8-27b", 25))
+        assertTrue(AiDictionaryService.shouldFallbackToFastModel("openai/gpt-oss-120b", 11))
+        assertTrue(AiDictionaryService.shouldFallbackToFastModel("openai/gpt-oss-120b", 25))
+        assertEquals(false, AiDictionaryService.shouldFallbackToFastModel("openai/gpt-oss-120b", 10))
+        assertEquals(false, AiDictionaryService.shouldFallbackToFastModel("openai/gpt-oss-120b", 4))
+        assertEquals(false, AiDictionaryService.shouldFallbackToFastModel("openai/gpt-oss-20b", 25))
+        assertEquals(false, AiDictionaryService.shouldFallbackToFastModel("qwen/qwen3.8-27b", 25))
     }
 
     @Test
@@ -359,9 +359,9 @@ class GeminiServiceTest {
             }
             .build()
 
-        val testService = GeminiService(
+        val testService = AiDictionaryService(
             apiKeyProvider = { "gsk_test_key" },
-            modelIdProvider = { GeminiService.MODEL_ID },
+            modelIdProvider = { AiDictionaryService.MODEL_ID },
             client = mockClient,
             delayFn = { ms -> recordedDelays += ms }
         )
@@ -418,9 +418,9 @@ class GeminiServiceTest {
             }
             .build()
 
-        val testService = GeminiService(
+        val testService = AiDictionaryService(
             apiKeyProvider = { "gsk_test_key" },
-            modelIdProvider = { GeminiService.MODEL_ID },
+            modelIdProvider = { AiDictionaryService.MODEL_ID },
             client = mockClient,
             delayFn = { ms -> recordedDelays += ms }
         )
@@ -451,7 +451,7 @@ class GeminiServiceTest {
             }
             .build()
 
-        val testService = GeminiService(
+        val testService = AiDictionaryService(
             apiKeyProvider = { "gsk_test_key" },
             modelIdProvider = { "openai/gpt-oss-20b" },
             client = mockClient,
@@ -816,7 +816,7 @@ class GeminiServiceTest {
                 }
                 .build()
 
-            val insecureService = GeminiService(
+            val insecureService = AiDictionaryService(
                 apiKeyProvider = { "gsk_super_secret_999999" },
                 baseUrlProvider = { "http://insecure.example.com/v1/" },
                 client = mockClient
@@ -832,7 +832,7 @@ class GeminiServiceTest {
             assertEquals("No HTTP request may be sent for insecure http:// base URL", 0, httpCalls)
 
             // Verify error sanitization redacts API keys & Bearer tokens
-            val httpsService = GeminiService(
+            val httpsService = AiDictionaryService(
                 apiKeyProvider = { "gsk_super_secret_999999" },
                 baseUrlProvider = { "https://api.groq.com/openai/v1/" },
                 client = mockClient

@@ -1,6 +1,7 @@
 package com.example.italianlearningapp.data.local
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,11 +15,62 @@ data class StudyStreakState(
     val lastReviewDayKey: Long = -1L
 )
 
-class StudyStreakPreferences(context: Context) {
+/**
+ * Raw persisted snapshot of [StudyStreakPreferences] captured before a review so an Undo
+ * operation can atomically roll back both streak count and daily review counter.
+ */
+data class StudyStreakSnapshot(
+    val streakCount: Int,
+    val lastReviewDayKey: Long,
+    val reviewedTodayCount: Int
+)
 
-    private val prefs = context.applicationContext.getSharedPreferences(
-        PREFS_NAME,
-        Context.MODE_PRIVATE
+internal interface StreakStorage {
+    fun getInt(key: String, defaultValue: Int): Int
+    fun getLong(key: String, defaultValue: Long): Long
+    fun edit(block: StreakStorageEditor.() -> Unit)
+}
+
+internal interface StreakStorageEditor {
+    fun putInt(key: String, value: Int)
+    fun putLong(key: String, value: Long)
+    fun remove(key: String)
+}
+
+private class SharedPreferencesStreakStorage(
+    private val prefs: SharedPreferences
+) : StreakStorage {
+    override fun getInt(key: String, defaultValue: Int): Int = prefs.getInt(key, defaultValue)
+    override fun getLong(key: String, defaultValue: Long): Long = prefs.getLong(key, defaultValue)
+    override fun edit(block: StreakStorageEditor.() -> Unit) {
+        prefs.edit {
+            val editor = object : StreakStorageEditor {
+                override fun putInt(key: String, value: Int) {
+                    this@edit.putInt(key, value)
+                }
+
+                override fun putLong(key: String, value: Long) {
+                    this@edit.putLong(key, value)
+                }
+
+                override fun remove(key: String) {
+                    this@edit.remove(key)
+                }
+            }
+            editor.block()
+        }
+    }
+}
+
+class StudyStreakPreferences internal constructor(
+    private val storage: StreakStorage,
+    private val timeZone: TimeZone = TimeZone.getDefault()
+) {
+
+    constructor(context: Context) : this(
+        storage = SharedPreferencesStreakStorage(
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        )
     )
 
     private val _streakState = MutableStateFlow(readState())
@@ -28,11 +80,39 @@ class StudyStreakPreferences(context: Context) {
         _streakState.value = readState(nowMillis)
     }
 
+    fun captureSnapshot(): StudyStreakSnapshot {
+        return StudyStreakSnapshot(
+            streakCount = storage.getInt(KEY_STREAK_COUNT, 0),
+            lastReviewDayKey = storage.getLong(KEY_LAST_REVIEW_DAY, -1L),
+            reviewedTodayCount = storage.getInt(KEY_TODAY_COUNT, 0)
+        )
+    }
+
+    fun restoreSnapshot(
+        snapshot: StudyStreakSnapshot,
+        nowMillis: Long = System.currentTimeMillis()
+    ): StudyStreakState {
+        storage.edit {
+            if (snapshot.lastReviewDayKey < 0L && snapshot.streakCount <= 0 && snapshot.reviewedTodayCount <= 0) {
+                remove(KEY_STREAK_COUNT)
+                remove(KEY_LAST_REVIEW_DAY)
+                remove(KEY_TODAY_COUNT)
+            } else {
+                putInt(KEY_STREAK_COUNT, snapshot.streakCount.coerceAtLeast(0))
+                putLong(KEY_LAST_REVIEW_DAY, snapshot.lastReviewDayKey)
+                putInt(KEY_TODAY_COUNT, snapshot.reviewedTodayCount.coerceAtLeast(0))
+            }
+        }
+        val restored = readState(nowMillis)
+        _streakState.value = restored
+        return restored
+    }
+
     fun recordReviewCompleted(nowMillis: Long = System.currentTimeMillis()): StudyStreakState {
-        val todayDayNumber = localDayNumber(nowMillis)
-        val storedLastDay = prefs.getLong(KEY_LAST_REVIEW_DAY, -1L)
-        val storedStreak = prefs.getInt(KEY_STREAK_COUNT, 0)
-        val storedTodayCount = prefs.getInt(KEY_TODAY_COUNT, 0)
+        val todayDayNumber = localDayNumber(nowMillis, timeZone)
+        val storedLastDay = storage.getLong(KEY_LAST_REVIEW_DAY, -1L)
+        val storedStreak = storage.getInt(KEY_STREAK_COUNT, 0)
+        val storedTodayCount = storage.getInt(KEY_TODAY_COUNT, 0)
 
         val newStreak: Int
         val newTodayCount: Int
@@ -54,7 +134,7 @@ class StudyStreakPreferences(context: Context) {
             }
         }
 
-        prefs.edit {
+        storage.edit {
             putInt(KEY_STREAK_COUNT, newStreak)
             putLong(KEY_LAST_REVIEW_DAY, todayDayNumber)
             putInt(KEY_TODAY_COUNT, newTodayCount)
@@ -70,10 +150,10 @@ class StudyStreakPreferences(context: Context) {
     }
 
     private fun readState(nowMillis: Long = System.currentTimeMillis()): StudyStreakState {
-        val todayDayNumber = localDayNumber(nowMillis)
-        val storedLastDay = prefs.getLong(KEY_LAST_REVIEW_DAY, -1L)
-        val storedStreak = prefs.getInt(KEY_STREAK_COUNT, 0)
-        val storedTodayCount = prefs.getInt(KEY_TODAY_COUNT, 0)
+        val todayDayNumber = localDayNumber(nowMillis, timeZone)
+        val storedLastDay = storage.getLong(KEY_LAST_REVIEW_DAY, -1L)
+        val storedStreak = storage.getInt(KEY_STREAK_COUNT, 0)
+        val storedTodayCount = storage.getInt(KEY_TODAY_COUNT, 0)
 
         val effectiveStreak = when {
             storedLastDay == todayDayNumber -> storedStreak

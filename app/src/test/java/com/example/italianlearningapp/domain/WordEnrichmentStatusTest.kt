@@ -5,7 +5,7 @@ import com.example.italianlearningapp.data.local.SrsProgressEntity
 import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.PrepositionGuide
 import com.example.italianlearningapp.data.remote.PrepositionUsage
 import com.example.italianlearningapp.data.remote.WordSense
@@ -18,7 +18,7 @@ import org.junit.Test
 
 class WordEnrichmentStatusTest {
 
-    private val json = GeminiService.defaultJson()
+    private val json = AiDictionaryService.defaultJson()
 
     @Test
     fun `isFullyEnriched requires current enrichmentVersion and non-empty senses`() {

@@ -5,7 +5,7 @@ import com.example.italianlearningapp.data.local.WordDao
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.AiRateLimitStatus
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.ui.viewmodel.HomeViewModel
 import kotlinx.coroutines.test.runTest
@@ -90,7 +90,7 @@ class RelatedWordsLogicTest {
 
     @Test
     fun `parseFlashcardJson parses related_words array cleanly`() {
-        val service = GeminiService(apiKey = "")
+        val service = AiDictionaryService(apiKey = "")
         val raw = """
             {
               "italian_word": "frequentata",
@@ -324,7 +324,7 @@ class RelatedWordsLogicTest {
 
             val repository = WordRepository(
                 wordDao = fakeDao,
-                geminiService = GeminiService(
+                aiDictionaryService = AiDictionaryService(
                     apiKeyProvider = { "gsk_test_key_123" },
                     client = mockClient
                 )

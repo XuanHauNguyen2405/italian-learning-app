@@ -89,7 +89,7 @@ import com.example.italianlearningapp.ui.components.MissingApiKeyDialog
 import com.example.italianlearningapp.ui.components.MissingConjugationDialog
 import com.example.italianlearningapp.ui.components.RelatedQueueProgressBanner
 import com.example.italianlearningapp.ui.components.RelatedWordsSuggestionSheet
-import com.example.italianlearningapp.ui.components.WordDetailEditSheet
+import com.example.italianlearningapp.ui.notebook.detail.WordDetailEditSheet
 import com.example.italianlearningapp.ui.preview.SampleData
 import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme

@@ -20,7 +20,7 @@ import com.example.italianlearningapp.R
 import com.example.italianlearningapp.data.local.AppDatabase
 import com.example.italianlearningapp.data.local.BilingualExample
 import com.example.italianlearningapp.data.local.WordWithDetails
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.ui.home.formatItalianDisplayWord
@@ -469,7 +469,7 @@ object ReviewNotificationHelper {
         }
 
         val examples = runCatching {
-            GeminiService.defaultJson()
+            AiDictionaryService.defaultJson()
                 .decodeFromString<List<BilingualExample>>(details.word.examplesJson)
         }.getOrDefault(emptyList())
 

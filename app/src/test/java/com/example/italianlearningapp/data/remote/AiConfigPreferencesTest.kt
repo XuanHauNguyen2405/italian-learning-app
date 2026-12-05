@@ -132,7 +132,7 @@ class AiConfigPreferencesTest {
     fun `validateBaseUrl allows HTTPS and blank default while rejecting HTTP and malformed URLs`() {
         val defaultRes = AiConfigPreferences.validateBaseUrl("")
         assertTrue(defaultRes.isSuccess)
-        assertEquals(GeminiService.BASE_URL, defaultRes.getOrNull())
+        assertEquals(AiDictionaryService.BASE_URL, defaultRes.getOrNull())
 
         val validHttps = AiConfigPreferences.validateBaseUrl("https://api.openai.com/v1")
         assertTrue(validHttps.isSuccess)

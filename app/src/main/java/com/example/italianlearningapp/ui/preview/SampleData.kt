@@ -5,13 +5,13 @@ import com.example.italianlearningapp.data.local.SrsProgressEntity
 import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.GeminiTensePersonsDto
 import com.example.italianlearningapp.data.remote.GeminiTensesDto
 
 object SampleData {
 
-    private val json = GeminiService.defaultJson()
+    private val json = AiDictionaryService.defaultJson()
 
     const val SAMPLE_NOW = 1_700_000_000_000L
 

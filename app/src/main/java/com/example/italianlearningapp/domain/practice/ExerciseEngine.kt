@@ -3,7 +3,7 @@ package com.example.italianlearningapp.domain.practice
 import com.example.italianlearningapp.data.local.BilingualExample
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.domain.GrammaticalGender
 import com.example.italianlearningapp.domain.MemoryLevel
@@ -228,7 +228,7 @@ object AnswerGrader {
  */
 object ExerciseEngine {
 
-    private val json = GeminiService.defaultJson()
+    private val json = AiDictionaryService.defaultJson()
     private val SINGULAR_ARTICLE_SET = setOf("il", "lo", "la", "l'")
 
     /**

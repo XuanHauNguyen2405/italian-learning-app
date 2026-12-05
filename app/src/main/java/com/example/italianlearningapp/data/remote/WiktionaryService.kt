@@ -31,7 +31,7 @@ internal data class WiktionaryLookupResult(
 
 class WiktionaryService(
     private val client: OkHttpClient = defaultOkHttpClient(),
-    private val json: Json = GeminiService.defaultJson()
+    private val json: Json = AiDictionaryService.defaultJson()
 ) {
 
     /**

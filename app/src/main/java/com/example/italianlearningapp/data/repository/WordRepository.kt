@@ -6,8 +6,8 @@ import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordDao
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.GeminiFlashcardResponse
-import com.example.italianlearningapp.data.remote.GeminiService
 import com.example.italianlearningapp.data.remote.GenderForms
 import com.example.italianlearningapp.data.remote.PrepositionGuide
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
@@ -35,8 +35,8 @@ sealed interface AddAiWordResult {
 
 class WordRepository(
     private val wordDao: WordDao,
-    private val geminiService: GeminiService = GeminiService(),
-    private val json: Json = GeminiService.defaultJson(),
+    private val aiDictionaryService: AiDictionaryService = AiDictionaryService(),
+    private val json: Json = AiDictionaryService.defaultJson(),
     private val onWordsChanged: (() -> Unit)? = null,
     private val onReviewCompleted: (() -> Unit)? = null
 ) {
@@ -120,7 +120,7 @@ class WordRepository(
             return Result.success(AddAiWordResult.AlreadyExists(existingWord = existingBeforeAi))
         }
 
-        return geminiService.generateFlashcard(lookupWord).mapCatching { generated ->
+        return aiDictionaryService.generateFlashcard(lookupWord).mapCatching { generated ->
             val sanitizedRelated = sanitizeRelatedWords(
                 rawRelated = generated.relatedWords,
                 sourceWord = generated.italianWord.trim().ifEmpty { lookupWord },
@@ -168,7 +168,7 @@ class WordRepository(
             rawArticle = existing.word.article
         )
         val lookupWord = existingCleanWord.ifEmpty { existing.word.italianWord.trim() }
-        return geminiService.generateFlashcard(lookupWord).mapCatching { generated ->
+        return aiDictionaryService.generateFlashcard(lookupWord).mapCatching { generated ->
             val sanitizedRelated = sanitizeRelatedWords(
                 rawRelated = generated.relatedWords,
                 sourceWord = lookupWord,
@@ -290,17 +290,17 @@ class WordRepository(
         onWordsChanged?.invoke()
     }
 
-    fun hasAiApiKey(): Boolean = geminiService.hasApiKey()
+    fun hasAiApiKey(): Boolean = aiDictionaryService.hasApiKey()
 
-    fun getLatestAiRateLimitStatus() = geminiService.getLatestRateLimitStatus()
+    fun getLatestAiRateLimitStatus() = aiDictionaryService.getLatestRateLimitStatus()
 
-    fun clearAiRateLimitStatus() = geminiService.clearRateLimitStatus()
+    fun clearAiRateLimitStatus() = aiDictionaryService.clearRateLimitStatus()
 
     suspend fun testAiConnection(
         apiKeyOverride: String? = null,
         baseUrlOverride: String? = null,
         modelIdOverride: String? = null
-    ): Result<String> = geminiService.testConnection(
+    ): Result<String> = aiDictionaryService.testConnection(
         apiKeyOverride = apiKeyOverride,
         baseUrlOverride = baseUrlOverride,
         modelIdOverride = modelIdOverride
@@ -311,7 +311,7 @@ class WordRepository(
         contextMeaning: String,
         question: String
     ): Result<String> {
-        return geminiService.askAiAboutWord(
+        return aiDictionaryService.askAiAboutWord(
             word = word,
             contextMeaning = contextMeaning,
             question = question

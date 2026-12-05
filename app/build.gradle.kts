@@ -69,10 +69,14 @@ gradle.taskGraph.whenReady {
     }
 }
 
-val appVersionName = "1.2.1"
+val appVersionName = "1.2.2"
 
 base {
     archivesName.set("ItalianoSRS-v$appVersionName")
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 android {
@@ -87,7 +91,7 @@ android {
         targetSdk = 37
         // IMPORTANT: Increment versionCode by +1 before building EVERY new Release APK
         // so Android installs in-place and invalidates launcher/app caches cleanly.
-        versionCode = 6
+        versionCode = 7
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -128,6 +132,13 @@ android {
         compose = true
         buildConfig = true
     }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+    lint {
+        abortOnError = true
+        warningsAsErrors = false
+    }
 }
 
 dependencies {
@@ -152,6 +163,8 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

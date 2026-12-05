@@ -34,7 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.italianlearningapp.data.remote.GeminiService
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.PrepositionGuide
 import com.example.italianlearningapp.data.remote.PrepositionUsage
 import com.example.italianlearningapp.ui.theme.AppTheme
@@ -52,7 +52,7 @@ fun decodePrepositionGuideOrNull(rawJson: String): PrepositionGuide? {
     val trimmed = rawJson.trim()
     if (trimmed.isEmpty()) return null
     val parsed = runCatching {
-        GeminiService.defaultJson().decodeFromString<PrepositionGuide>(trimmed)
+        AiDictionaryService.defaultJson().decodeFromString<PrepositionGuide>(trimmed)
     }.getOrNull() ?: return null
     return parsed.takeIf { it.usages.isNotEmpty() }
 }

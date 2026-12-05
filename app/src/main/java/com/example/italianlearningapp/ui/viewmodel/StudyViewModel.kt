@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.italianlearningapp.data.local.SrsProgressEntity
 import com.example.italianlearningapp.data.local.StudyStreakPreferences
+import com.example.italianlearningapp.data.local.StudyStreakSnapshot
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.domain.ReviewRating
@@ -59,6 +60,8 @@ data class StudyUiState(
 
 private data class StudyUndoSnapshot(
     val previousProgress: SrsProgressEntity,
+    val previousStreakSnapshot: StudyStreakSnapshot?,
+    val previousStreakCount: Int,
     val previousQueue: List<StudyCardItem>,
     val previousRequeuedWordIds: Set<Long>,
     val previousCompletedCount: Int,
@@ -69,7 +72,8 @@ class StudyViewModel(
     private val repository: WordRepository,
     private val streakPreferences: StudyStreakPreferences? = null,
     private val studyModeProvider: () -> StudyMode = { StudyMode.MIXED },
-    private val onStudyModeChanged: (StudyMode) -> Unit = {}
+    private val onStudyModeChanged: (StudyMode) -> Unit = {},
+    private val clockMillisProvider: () -> Long = { System.currentTimeMillis() }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(StudyUiState())
@@ -82,7 +86,7 @@ class StudyViewModel(
     fun startSession(isPracticeOnly: Boolean = false) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, isPracticeOnly = isPracticeOnly) }
-            val now = System.currentTimeMillis()
+            val now = clockMillisProvider()
             if (!isPracticeOnly) {
                 streakPreferences?.refresh(now)
             }
@@ -175,7 +179,7 @@ class StudyViewModel(
         val currentItem = currentState.currentCard ?: return
 
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
+            val now = clockMillisProvider()
             val wordDetails = currentItem.wordWithDetails
 
             if (currentState.isPracticeOnly) {
@@ -214,9 +218,13 @@ class StudyViewModel(
                 return@launch
             }
 
+            // Capture both SRS progress and raw streak snapshot before mutating state
+            val preReviewStreakSnapshot = streakPreferences?.captureSnapshot()
             undoStack.addLast(
                 StudyUndoSnapshot(
                     previousProgress = wordDetails.srsProgress,
+                    previousStreakSnapshot = preReviewStreakSnapshot,
+                    previousStreakCount = currentState.currentStreak,
                     previousQueue = currentState.dueQueue,
                     previousRequeuedWordIds = requeuedWordIds,
                     previousCompletedCount = currentState.completedCount,
@@ -291,8 +299,11 @@ class StudyViewModel(
         if (currentState.isPracticeOnly) return
         val snapshot = undoStack.removeLastOrNull() ?: return
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
+            val now = clockMillisProvider()
             repository.restoreSrsProgress(snapshot.previousProgress)
+            val restoredStreakState = snapshot.previousStreakSnapshot?.let { streakSnap ->
+                streakPreferences?.restoreSnapshot(streakSnap, now)
+            }
             requeuedWordIds = snapshot.previousRequeuedWordIds
 
             val restoredWord = snapshot.previousQueue.firstOrNull()?.wordWithDetails
@@ -313,6 +324,7 @@ class StudyViewModel(
                     dueQueue = snapshot.previousQueue,
                     currentExercise = restoredExercise,
                     completedCount = snapshot.previousCompletedCount,
+                    currentStreak = restoredStreakState?.currentStreak ?: snapshot.previousStreakCount,
                     isFlipped = false,
                     swipePreview = restoredPreview,
                     canUndo = undoStack.isNotEmpty(),

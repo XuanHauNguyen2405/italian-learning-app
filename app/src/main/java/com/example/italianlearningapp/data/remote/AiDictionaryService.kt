@@ -5,7 +5,6 @@ import com.example.italianlearningapp.util.ItalianWordFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -36,7 +35,11 @@ data class AiRateLimitStatus(
     val recordedAtMillis: Long = System.currentTimeMillis()
 )
 
-class GeminiService(
+/**
+ * Provider-neutral OpenAI-compatible AI dictionary & grammar Q&A client
+ * (defaults to Groq's free tier, supports custom HTTPS OpenAI-compatible providers).
+ */
+class AiDictionaryService(
     private val apiKeyProvider: () -> String,
     private val baseUrlProvider: () -> String = { BASE_URL },
     private val modelIdProvider: () -> String = { MODEL_ID },
@@ -937,7 +940,7 @@ class GeminiService(
             waitSeconds > FALLBACK_WAIT_THRESHOLD_SECONDS
 
         internal fun formatRateLimitErrorMessage(waitSeconds: Int): String =
-            "Groq đang bận giới hạn tốc độ, vui lòng thử lại sau ${waitSeconds} giây " +
+            "Groq đang bận giới hạn tốc độ, vui lòng thử lại sau $waitSeconds giây " +
                 "hoặc đổi sang model gpt-oss-20b trong Cài đặt."
 
         private const val FLASHCARD_SYSTEM_PROMPT =
@@ -983,7 +986,6 @@ class GeminiService(
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
 
-        @OptIn(ExperimentalSerializationApi::class)
         fun defaultJson(): Json = Json {
             ignoreUnknownKeys = true
             isLenient = true

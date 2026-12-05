@@ -1,8 +1,18 @@
-# Italiano SRS (v1.2.1)
+# Italiano SRS (v1.2.2)
+
+[![Android CI](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml/badge.svg)](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **Room** (non-destructive migrations up to v7), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
 
-## What's New in v1.2.1
+## What's New in v1.2.2
+- **UI & Notification Architecture Modularization:** Split oversized Compose screens and notification logic into focused, single-responsibility modules under `ui/study/`, `ui/settings/`, `ui/notebook/detail/`, and `notification/` (`SrsNotificationCoordinator`, `ReviewNotificationRenderer`, `ReviewAlarmScheduler`) while preserving all existing UX behavior.
+- **Provider-Neutral AI Service Naming:** Renamed `GeminiService` → [`AiDictionaryService`](app/src/main/java/com/example/italianlearningapp/data/remote/AiDictionaryService.kt) across source, ProGuard rules, tests, and documentation (keeping all `SharedPreferences` keys unchanged for seamless in-place upgrades).
+- **Atomic Undo & Streak Consistency:** Undoing a review card in normal SRS mode now rolls back both `SrsProgressEntity` and any daily review/streak increment via a pre-review snapshot ([`StudyStreakPreferences.kt`](app/src/main/java/com/example/italianlearningapp/data/local/StudyStreakPreferences.kt), [`StudyViewModel.kt`](app/src/main/java/com/example/italianlearningapp/ui/viewmodel/StudyViewModel.kt)), while Quick Practice (`isPracticeOnly = true`) remains fully isolated.
+- **Room Schema Export & Real SQLite Migration Verification:** Enabled `exportSchema = true` with KSP schema baseline committed at [`app/schemas/.../7.json`](app/schemas/com.example.italianlearningapp.data.local.AppDatabase/7.json) and added headless Robolectric SQLite integration tests ([`AppDatabaseRealMigrationTest.kt`](app/src/test/java/com/example/italianlearningapp/data/local/AppDatabaseRealMigrationTest.kt)) verifying full `v1` → `v7` data preservation across `words`, `srs_progress`, and `verb_conjugations`.
+- **ViewModel Unit Test Suites, GitHub Actions CI & MIT License:** Added dedicated [`HomeViewModelTest.kt`](app/src/test/java/com/example/italianlearningapp/ui/viewmodel/HomeViewModelTest.kt) and [`StudyViewModelTest.kt`](app/src/test/java/com/example/italianlearningapp/ui/viewmodel/StudyViewModelTest.kt) suites, automated CI ([`.github/workflows/android-ci.yml`](.github/workflows/android-ci.yml)) running `testDebugUnitTest`, `assembleDebug`, and `lintDebug`, and added an [MIT License](LICENSE).
+
+## Highlights from v1.2.1
 - **Android Keystore BYOK Encryption & Backup Exclusion:** Encrypts user-supplied API keys at rest with **Android Keystore (`AES/GCM/NoPadding`)** (migrating legacy plaintext keys seamlessly on first read and recovering gracefully on keystore invalidation), explicitly excludes `italian_ai_config_prefs.xml` from Android Auto Backup ([`backup_rules.xml`](app/src/main/res/xml/backup_rules.xml)) and cloud/device transfer ([`data_extraction_rules.xml`](app/src/main/res/xml/data_extraction_rules.xml)), and enforces `https://`-only AI Base URLs with sensitive token redaction.
 - **Offline SRS vs. Online AI Privacy Boundary:** All vocabulary flashcards, spaced-repetition scheduling, and Active Recall exercises run **100% offline** in Room on-device; network requests are only made when you explicitly invoke online AI flashcard generation, enrichment, or grammar Q&A (sending the queried word/question to your configured HTTPS AI provider and Wiktionary REST API).
 - **Serialized Notification & Alarm Synchronization:** Guards [`SrsNotificationCoordinator.kt`](app/src/main/java/com/example/italianlearningapp/notification/SrsNotificationCoordinator.kt) with a coroutine `Mutex` and coalescing serial runner so overlapping lifecycle, DB, and alarm triggers never interleave or overwrite newer exact alarms.
@@ -15,7 +25,7 @@ An Android Italian vocabulary learning app for Vietnamese learners (targeting B1
   - **Cloze Typing, Article & Gender Reflex, Multiple Choice:** Fill-in-the-blank from example sentences (with automatic `DirectTyping` fallback), `il/lo/la/l'` article reflex, masculine/feminine/plural reflex, and same-POS multiple choice.
   - **Forgiving Accent Grading & Mini Italian Accent Bar:** Accepts missing Italian accents with a gentle correction prompt (`perche` → `perché`) and provides a 1-tap `à è é ì ò ù '` accent bar above the input field.
 - **5-Question Quick Practice Mode (`🎯 Luyện nhanh 5 câu`):** Launch a 5-card practice round directly from the Home dashboard ([`DashboardScreen.kt`](app/src/main/java/com/example/italianlearningapp/ui/dashboard/DashboardScreen.kt)) after finishing your due batch—with zero impact on SRS intervals or daily streaks.
-- **Deterministic Italian Article Phonology & Auto-Cleanup:** Enforces elidable vowel (`l'impasto`, `l'amica`), `lo`-cluster (`lo studente`, `uno zaino`), and plural `gli` (`gli impasti`, `gli studenti`) rules in [`ItalianWordFormatter.kt`](app/src/main/java/com/example/italianlearningapp/util/ItalianWordFormatter.kt), tightens AI prompt rules ([`GeminiService.kt`](app/src/main/java/com/example/italianlearningapp/data/remote/GeminiService.kt)), and repairs existing Room records in-place on upgrade.
+- **Deterministic Italian Article Phonology & Auto-Cleanup:** Enforces elidable vowel (`l'impasto`, `l'amica`), `lo`-cluster (`lo studente`, `uno zaino`), and plural `gli` (`gli impasti`, `gli studenti`) rules in [`ItalianWordFormatter.kt`](app/src/main/java/com/example/italianlearningapp/util/ItalianWordFormatter.kt), tightens AI prompt rules ([`AiDictionaryService.kt`](app/src/main/java/com/example/italianlearningapp/data/remote/AiDictionaryService.kt)), and repairs existing Room records in-place on upgrade.
 
 ## Highlights from v1.1.2
 - **Smart Review Notification Guard & 30-Minute Snooze:** Suppresses chimes while actively reviewing in foreground ([`StudySessionState.kt`](app/src/main/java/com/example/italianlearningapp/notification/StudySessionState.kt)), enforces strict "Finish Current Batch First" scheduling with silent count updates & 15-minute cooldown ([`SrsNotificationCoordinator.kt`](app/src/main/java/com/example/italianlearningapp/notification/SrsNotificationCoordinator.kt)), and adds a **"Nhắc sau 30p"** snooze action ([`ReviewActionReceiver.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReviewActionReceiver.kt)).
@@ -46,10 +56,10 @@ An Android Italian vocabulary learning app for Vietnamese learners (targeting B1
   - **Channel B (Due Review Alert):** Fires right as the countdown reaches `00:00` with a custom crisp `"keng"` chime ([`review_keng.wav`](app/src/main/res/raw/review_keng.wav)) and direct **"Đã nhớ"** / **"Ôn lại"** action buttons ([`ReviewActionReceiver.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReviewActionReceiver.kt)).
 - Backed by `AlarmManager` exact alarms, a `WorkManager` periodic fallback ([`ReminderFallbackWorker.kt`](app/src/main/java/com/example/italianlearningapp/notification/ReminderFallbackWorker.kt)), and automatic rescheduling on reboot ([`BootCompletedReceiver.kt`](app/src/main/java/com/example/italianlearningapp/notification/BootCompletedReceiver.kt)).
 
-### 4. Wiktionary + Groq Grounded Multi-Sense AI (`WiktionaryService` & `GeminiService`)
+### 4. Wiktionary + Groq Grounded Multi-Sense AI (`WiktionaryService` & `AiDictionaryService`)
 - Grounds AI generation with live Italian definitions from **Wiktionary REST API** ([`WiktionaryService.kt`](app/src/main/java/com/example/italianlearningapp/data/remote/WiktionaryService.kt)), automatically following inflected forms to their base lemma (e.g., `frequentata` → `frequentato` → `frequentare`).
 - Produces full multi-sense dictionary entries grouped by part of speech with natural Vietnamese meanings, collocations, synonyms, and per-sense examples ([`WordSensesBottomSheet.kt`](app/src/main/java/com/example/italianlearningapp/ui/components/WordSensesBottomSheet.kt)).
-- **Rate-Limit & JSON Resilience** ([`GeminiService.kt`](app/src/main/java/com/example/italianlearningapp/data/remote/GeminiService.kt)):
+- **Rate-Limit & JSON Resilience** ([`AiDictionaryService.kt`](app/src/main/java/com/example/italianlearningapp/data/remote/AiDictionaryService.kt)):
   - Trims Wiktionary context (`<= 1,200` chars) and balances `max_completion_tokens = 2500` (`reasoning_effort = "low"`) for Groq's free tier.
   - Handles HTTP `429` automatically with `Retry-After` / `try again in Xs` retry or instant fallback from `openai/gpt-oss-120b` to `openai/gpt-oss-20b` when wait > `10s`.
   - Resilient parser strips `<think>...</think>`, markdown fences, stray prose, single-key wrappers, and root arrays cleanly.
@@ -121,12 +131,21 @@ For local development builds (`debug` only), you can optionally add `AI_API_KEY=
 
 ### Build & Test Commands
 ```bash
-# Run all unit tests
+# Run all unit tests (including real SQLite v1->v7 migration tests)
 ./gradlew testDebugUnitTest
+
+# Run Android Lint checks
+./gradlew lintDebug
 
 # Build debug APK
 ./gradlew assembleDebug
 
-# Build release APK
+# Build signed release APK (requires local keystore.properties & release-keystore.jks)
 ./gradlew assembleRelease
 ```
+
+---
+
+## License
+
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.

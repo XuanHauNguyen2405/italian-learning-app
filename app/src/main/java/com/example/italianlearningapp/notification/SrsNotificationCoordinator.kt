@@ -1,18 +1,9 @@
 package com.example.italianlearningapp.notification
 
-import android.app.AlarmManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
-import android.os.Build
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
-import com.example.italianlearningapp.MainActivity
 import com.example.italianlearningapp.data.local.AppDatabase
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.domain.SrsScheduler
-import com.example.italianlearningapp.ui.preview.SampleData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -23,37 +14,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Calendar
 import java.util.TimeZone
-import java.util.concurrent.TimeUnit
-import kotlin.math.abs
-
-data class AlarmNotificationPayload(
-    val targetMillis: Long,
-    val dueCount: Int,
-    val wordTitle: String,
-    val wordBody: String,
-    val wordId: Long,
-    val isTest: Boolean = false
-)
-
-enum class AlertNotificationAction {
-    NONE,
-    CANCEL,
-    POST_LOUD,
-    UPDATE_SILENT
-}
-
-sealed interface CountdownNotificationAction {
-    data object Cancel : CountdownNotificationAction
-    data object ShowEmptyState : CountdownNotificationAction
-    data class ShowUpcomingCountdown(
-        val targetMillis: Long,
-        val batchCount: Int
-    ) : CountdownNotificationAction
-    data class ShowSnoozeCountdown(
-        val snoozeUntilMillis: Long,
-        val dueCount: Int
-    ) : CountdownNotificationAction
-}
 
 data class NotificationSyncPlan(
     val alertAction: AlertNotificationAction,
@@ -71,14 +31,12 @@ data class FastPathAlarmDecision(
     val shouldRunAlarmTriggerSync: Boolean
 )
 
+/**
+ * Mutex-serialized coordinator implementing the strict "Finish Current Batch First" SRS
+ * notification state machine. Delegates notification rendering to [ReviewNotificationRenderer]
+ * and exact alarm / WorkManager scheduling to [ReviewAlarmScheduler].
+ */
 object SrsNotificationCoordinator {
-
-    private const val DYNAMIC_ALARM_REQUEST_CODE = 2100
-    private const val COUNTDOWN_ALARM_REQUEST_CODE = 2101
-    private const val ALARM_CLOCK_SHOW_REQUEST_CODE = 2102
-    private const val TEST_COUNTDOWN_ALARM_REQUEST_CODE = 2103
-    private val LEGACY_SLOT_REQUEST_CODES = intArrayOf(2000, 2001, 2002)
-    private const val FALLBACK_WORK_NAME = "italian_srs_reminder_fallback_work"
 
     // Intent extras pre-packaged when scheduling alarms for zero-latency firing in BroadcastReceiver
     const val EXTRA_TARGET_MILLIS = "extra_target_millis"
@@ -97,11 +55,10 @@ object SrsNotificationCoordinator {
     const val SMART_BATCH_WINDOW_MILLIS = 5L * 60L * 1000L
     const val UPCOMING_BATCH_WINDOW_MILLIS = 15L * 60L * 1000L
 
-    // Compensate BroadcastReceiver dispatch + Android audio mixer latency so "keng" rings right at 00:00
-    const val ALARM_LEAD_COMPENSATION_MS = 300L
-    const val MIN_ALARM_DELAY_MS = 100L
-    private const val FALLBACK_INTERVAL_HOURS = 1L
-    internal const val COINCIDENT_ALARM_TOLERANCE_MS = 2_000L
+    // Re-exported scheduler timing constants for compatibility with existing callers & tests
+    const val ALARM_LEAD_COMPENSATION_MS = ReviewAlarmScheduler.ALARM_LEAD_COMPENSATION_MS
+    const val MIN_ALARM_DELAY_MS = ReviewAlarmScheduler.MIN_ALARM_DELAY_MS
+    internal const val COINCIDENT_ALARM_TOLERANCE_MS = ReviewAlarmScheduler.COINCIDENT_ALARM_TOLERANCE_MS
 
     private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncRunner = SerialSyncRunner(coordinatorScope)
@@ -183,36 +140,22 @@ object SrsNotificationCoordinator {
     }
 
     fun canScheduleExactAlarms(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
-        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return false
-        return alarmManager.canScheduleExactAlarms()
+        return ReviewAlarmScheduler.canScheduleExactAlarms(context)
     }
 
-    /**
-     * Rounds a raw review timestamp to the nearest whole-second boundary so Channel A's
-     * native Chronometer (`setWhen(targetMillis)`) and AlarmManager stay perfectly aligned.
-     */
     internal fun normalizeToSecondBoundary(rawTargetMillis: Long): Long {
-        return ((rawTargetMillis + 500L) / 1_000L) * 1_000L
+        return ReviewAlarmScheduler.normalizeToSecondBoundary(rawTargetMillis)
     }
 
-    /**
-     * Computes the exact whole-second target timestamp for the 10-second synchronized test.
-     */
     internal fun computeTestCountdownTargetMillis(nowMillis: Long): Long {
-        return ((nowMillis + 10_000L) / 1_000L) * 1_000L
+        return ReviewAlarmScheduler.computeTestCountdownTargetMillis(nowMillis)
     }
 
-    /**
-     * Schedules AlarmManager 300ms ahead of [targetMillis] (clamped to at least now + 100ms)
-     * to compensate for BroadcastReceiver wakeup and Android audio mixer latency.
-     */
     internal fun computeCompensatedTriggerMillis(
         targetMillis: Long,
         nowMillis: Long = System.currentTimeMillis()
     ): Long {
-        return (targetMillis - ALARM_LEAD_COMPENSATION_MS)
-            .coerceAtLeast(nowMillis + MIN_ALARM_DELAY_MS)
+        return ReviewAlarmScheduler.computeCompensatedTriggerMillis(targetMillis, nowMillis)
     }
 
     /**
@@ -243,53 +186,21 @@ object SrsNotificationCoordinator {
         nowMillis: Long = System.currentTimeMillis()
     ): Long? {
         val appContext = context.applicationContext
-        ReviewNotificationHelper.createNotificationChannels(appContext)
-        if (!ReviewNotificationHelper.hasPostNotificationPermission(appContext)) {
+        ReviewNotificationRenderer.ensureChannels(appContext)
+        if (!ReviewNotificationRenderer.hasNotificationPermission(appContext)) {
             return null
         }
 
-        val targetMillis = computeTestCountdownTargetMillis(nowMillis)
-        val sample = SampleData.rendersiWord
-        val (title, body) = ReviewNotificationHelper.buildAlertTitleAndBody(
-            details = sample,
-            dueCount = 1,
-            isDemo = true
-        )
-
-        // Immediately show Channel A counting down to exact whole-second targetMillis
-        ReviewNotificationHelper.showTestCountdownNotification(
+        val targetMillis = ReviewAlarmScheduler.computeTestCountdownTargetMillis(nowMillis)
+        ReviewNotificationRenderer.showTestCountdown(
             context = appContext,
             targetMillis = targetMillis
         )
-
-        val payload = AlarmNotificationPayload(
-            targetMillis = targetMillis,
-            dueCount = 1,
-            wordTitle = title,
-            wordBody = body,
-            wordId = -1L,
-            isTest = true
-        )
-
-        val alarmManager = appContext.getSystemService(AlarmManager::class.java)
-            ?: return targetMillis
-        val testPendingIntent = buildAlarmPendingIntent(
+        val payload = ReviewNotificationRenderer.buildTestPayload(targetMillis)
+        ReviewAlarmScheduler.scheduleTestCountdownAlarm(
             context = appContext,
-            requestCode = TEST_COUNTDOWN_ALARM_REQUEST_CODE,
-            action = ReminderAlarmReceiver.ACTION_TEST_COUNTDOWN_ALARM,
-            payload = payload
-        )
-        alarmManager.cancel(testPendingIntent)
-
-        val triggerAtMillis = computeCompensatedTriggerMillis(
-            targetMillis = targetMillis,
+            payload = payload,
             nowMillis = nowMillis
-        )
-        scheduleExactWakeupAlarm(
-            context = appContext,
-            alarmManager = alarmManager,
-            triggerAtMillis = triggerAtMillis,
-            pendingIntent = testPendingIntent
         )
         return targetMillis
     }
@@ -623,7 +534,7 @@ object SrsNotificationCoordinator {
         nowMillis: Long
     ) {
         val appContext = context.applicationContext
-        ReviewNotificationHelper.createNotificationChannels(appContext)
+        ReviewNotificationRenderer.ensureChannels(appContext)
 
         val prefs = ReminderPreferences(appContext)
         val settings = prefs.getSettings()
@@ -653,7 +564,7 @@ object SrsNotificationCoordinator {
             settings = settings,
             lastAlertTimestamp = prefs.getLastAlertTimestamp(),
             snoozeUntilMillis = prefs.getSnoozeUntilMillis(),
-            isDueAlertActive = ReviewNotificationHelper.isDueAlertNotificationActive(appContext),
+            isDueAlertActive = ReviewNotificationRenderer.isDueAlertActive(appContext),
             isReviewingInForeground = StudySessionState.isReviewingInForeground,
             isAlarmTrigger = isAlarmTrigger
         )
@@ -665,133 +576,47 @@ object SrsNotificationCoordinator {
             prefs.clearLastAlertTimestamp()
         }
 
-        // Step 1: Apply Channel B (Due Alert) action
-        when (plan.alertAction) {
-            AlertNotificationAction.CANCEL -> {
-                ReviewNotificationHelper.cancelReviewNotification(appContext)
-            }
-            AlertNotificationAction.POST_LOUD -> {
-                ReviewNotificationHelper.showDueWordNotification(
-                    context = appContext,
-                    forceDemoIfEmpty = false,
-                    silentUpdate = false,
-                    nowMillis = nowMillis
-                )
-            }
-            AlertNotificationAction.UPDATE_SILENT -> {
-                ReviewNotificationHelper.showDueWordNotification(
-                    context = appContext,
-                    forceDemoIfEmpty = false,
-                    silentUpdate = true,
-                    nowMillis = nowMillis
-                )
-            }
-            AlertNotificationAction.NONE -> Unit
-        }
-
-        // Step 2: Apply Channel A (Live / Snooze Countdown) action
-        when (val countdown = plan.countdownAction) {
-            CountdownNotificationAction.Cancel -> {
-                ReviewNotificationHelper.cancelLiveCountdownNotification(appContext)
-            }
-            CountdownNotificationAction.ShowEmptyState -> {
-                ReviewNotificationHelper.updateLiveCountdownNotification(
-                    context = appContext,
-                    totalWordCount = 0,
-                    dueCount = 0,
-                    priorityDueWord = null,
-                    earliestNextReviewAt = null,
-                    upcomingBatchCount = 0,
-                    nowMillis = nowMillis
-                )
-            }
-            is CountdownNotificationAction.ShowUpcomingCountdown -> {
-                ReviewNotificationHelper.updateLiveCountdownNotification(
-                    context = appContext,
-                    totalWordCount = totalWordCount,
-                    dueCount = 0,
-                    priorityDueWord = null,
-                    earliestNextReviewAt = countdown.targetMillis,
-                    upcomingBatchCount = countdown.batchCount,
-                    nowMillis = nowMillis
-                )
-            }
-            is CountdownNotificationAction.ShowSnoozeCountdown -> {
-                ReviewNotificationHelper.showSnoozeCountdownNotification(
-                    context = appContext,
-                    snoozeUntilMillis = countdown.snoozeUntilMillis,
-                    dueCount = countdown.dueCount
-                )
-            }
-        }
+        // Step 1 & 2: Render Channel B (Due Alert) and Channel A (Countdown)
+        ReviewNotificationRenderer.applyPlan(
+            context = appContext,
+            plan = plan,
+            totalWordCount = totalWordCount,
+            nowMillis = nowMillis
+        )
 
         // Step 3: Schedule or cancel exact alarms strictly according to plan
         val normalizedEarliest = rawEarliestNextReviewAt?.let { normalizeToSecondBoundary(it) }
         val alertPayload = plan.nextAlertAlarmTargetMillis?.let { target ->
-            buildPayloadForTarget(
+            ReviewNotificationRenderer.buildPayloadForTarget(
                 targetMillis = target,
                 dueWords = dueWords,
                 upcomingBatchWords = upcomingBatchWords,
-                normalizedEarliestNextReviewAt = normalizedEarliest
+                normalizedEarliestNextReviewAt = normalizedEarliest,
+                priorityWordSelector = ::selectPriorityDueWord
             )
         }
         val countdownPayload = plan.nextCountdownAlarmTargetMillis?.let { target ->
-            buildPayloadForTarget(
+            ReviewNotificationRenderer.buildPayloadForTarget(
                 targetMillis = target,
                 dueWords = dueWords,
                 upcomingBatchWords = upcomingBatchWords,
-                normalizedEarliestNextReviewAt = normalizedEarliest
+                normalizedEarliestNextReviewAt = normalizedEarliest,
+                priorityWordSelector = ::selectPriorityDueWord
             )
         }
 
-        scheduleOrCancelExactAlarms(
+        ReviewAlarmScheduler.scheduleOrCancelExactAlarms(
             context = appContext,
             prefs = prefs,
             alertPayload = alertPayload,
-            countdownPayload = countdownPayload
+            countdownPayload = countdownPayload,
+            nowMillis = nowMillis
         )
 
         // Step 4: Maintain periodic WorkManager safety net (every 1 hour)
-        syncFallbackWorker(
+        ReviewAlarmScheduler.syncFallbackWorker(
             context = appContext,
             enabled = settings.notificationsEnabled || settings.liveCountdownEnabled
-        )
-    }
-
-    private fun buildPayloadForTarget(
-        targetMillis: Long,
-        dueWords: List<WordWithDetails>,
-        upcomingBatchWords: List<WordWithDetails>,
-        normalizedEarliestNextReviewAt: Long?
-    ): AlarmNotificationPayload {
-        val includesUpcomingBatch = normalizedEarliestNextReviewAt != null &&
-            targetMillis >= normalizedEarliestNextReviewAt
-        val projectedWords = when {
-            dueWords.isNotEmpty() && includesUpcomingBatch -> dueWords + upcomingBatchWords
-            dueWords.isNotEmpty() -> dueWords
-            else -> upcomingBatchWords
-        }
-        val projectedCount = projectedWords.size.coerceAtLeast(1)
-        val topWord = selectPriorityDueWord(projectedWords)
-
-        val (title, body) = if (topWord != null) {
-            ReviewNotificationHelper.buildAlertTitleAndBody(
-                details = topWord,
-                dueCount = projectedCount,
-                isDemo = false
-            )
-        } else {
-            "🔥 Có $projectedCount từ đến Thời điểm vàng!" to
-                "Có $projectedCount từ tiếng Ý đã sẵn sàng ôn tập."
-        }
-
-        return AlarmNotificationPayload(
-            targetMillis = targetMillis,
-            dueCount = projectedCount,
-            wordTitle = title,
-            wordBody = body,
-            wordId = topWord?.word?.id ?: -1L,
-            isTest = false
         )
     }
 
@@ -944,193 +769,5 @@ object SrsNotificationCoordinator {
             plan.nextAlertAlarmTargetMillis,
             plan.nextCountdownAlarmTargetMillis
         ).minOrNull()
-    }
-
-    private fun scheduleOrCancelExactAlarms(
-        context: Context,
-        prefs: ReminderPreferences,
-        alertPayload: AlarmNotificationPayload?,
-        countdownPayload: AlarmNotificationPayload?
-    ) {
-        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
-
-        // Cancel any legacy 3-slot alarms so old fixed reminders never fire again
-        for (legacyCode in LEGACY_SLOT_REQUEST_CODES) {
-            val legacyIntent = PendingIntent.getBroadcast(
-                context,
-                legacyCode,
-                Intent(context, ReminderAlarmReceiver::class.java),
-                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-            )
-            if (legacyIntent != null) {
-                alarmManager.cancel(legacyIntent)
-                legacyIntent.cancel()
-            }
-        }
-
-        // Cancel any previously scheduled alert / countdown alarms first
-        cancelPendingAlarm(context, alarmManager, DYNAMIC_ALARM_REQUEST_CODE, ReminderAlarmReceiver.ACTION_DYNAMIC_SRS_ALARM)
-        cancelPendingAlarm(context, alarmManager, COUNTDOWN_ALARM_REQUEST_CODE, ReminderAlarmReceiver.ACTION_COUNTDOWN_REFRESH_ALARM)
-
-        val nowMillis = System.currentTimeMillis()
-
-        // Schedule Channel B Golden Time exact AlarmClock wakeup (-300ms lead compensation)
-        if (alertPayload != null) {
-            prefs.setExpectedAlarmTargetMillis(alertPayload.targetMillis)
-            val alertPendingIntent = buildAlarmPendingIntent(
-                context = context,
-                requestCode = DYNAMIC_ALARM_REQUEST_CODE,
-                action = ReminderAlarmReceiver.ACTION_DYNAMIC_SRS_ALARM,
-                payload = alertPayload
-            )
-            val triggerAtMillis = computeCompensatedTriggerMillis(
-                targetMillis = alertPayload.targetMillis,
-                nowMillis = nowMillis
-            )
-            scheduleExactWakeupAlarm(
-                context = context,
-                alarmManager = alarmManager,
-                triggerAtMillis = triggerAtMillis,
-                pendingIntent = alertPendingIntent
-            )
-        } else {
-            prefs.setExpectedAlarmTargetMillis(0L)
-        }
-
-        // Schedule decoupled silent countdown-refresh AlarmClock if distinct from the alert alarm
-        val distinctCountdownPayload = countdownPayload?.takeIf { candidate ->
-            alertPayload == null ||
-                abs(candidate.targetMillis - alertPayload.targetMillis) > COINCIDENT_ALARM_TOLERANCE_MS
-        }
-        if (distinctCountdownPayload != null) {
-            prefs.setExpectedCountdownTargetMillis(distinctCountdownPayload.targetMillis)
-            val countdownPendingIntent = buildAlarmPendingIntent(
-                context = context,
-                requestCode = COUNTDOWN_ALARM_REQUEST_CODE,
-                action = ReminderAlarmReceiver.ACTION_COUNTDOWN_REFRESH_ALARM,
-                payload = distinctCountdownPayload
-            )
-            val triggerAtMillis = computeCompensatedTriggerMillis(
-                targetMillis = distinctCountdownPayload.targetMillis,
-                nowMillis = nowMillis
-            )
-            scheduleExactWakeupAlarm(
-                context = context,
-                alarmManager = alarmManager,
-                triggerAtMillis = triggerAtMillis,
-                pendingIntent = countdownPendingIntent
-            )
-        } else {
-            prefs.setExpectedCountdownTargetMillis(0L)
-        }
-    }
-
-    private fun cancelPendingAlarm(
-        context: Context,
-        alarmManager: AlarmManager,
-        requestCode: Int,
-        action: String
-    ) {
-        val existing = PendingIntent.getBroadcast(
-            context,
-            requestCode,
-            Intent(context, ReminderAlarmReceiver::class.java).apply { this.action = action },
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (existing != null) {
-            alarmManager.cancel(existing)
-            existing.cancel()
-        }
-    }
-
-    /**
-     * Uses AlarmManager.setAlarmClock() whenever exact alarms are permitted so the device wakes
-     * on the exact compensated timestamp even in deep Doze mode; falls back safely otherwise.
-     */
-    private fun scheduleExactWakeupAlarm(
-        context: Context,
-        alarmManager: AlarmManager,
-        triggerAtMillis: Long,
-        pendingIntent: PendingIntent
-    ) {
-        if (canScheduleExactAlarms(context)) {
-            val showIntent = PendingIntent.getActivity(
-                context,
-                ALARM_CLOCK_SHOW_REQUEST_CODE,
-                Intent(context, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    putExtra(ReviewNotificationHelper.EXTRA_OPEN_STUDY, true)
-                },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            try {
-                val alarmClockInfo = AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent)
-                alarmManager.setAlarmClock(alarmClockInfo, pendingIntent)
-                return
-            } catch (_: SecurityException) {
-                // Fall through to setExactAndAllowWhileIdle / setAndAllowWhileIdle
-            }
-
-            try {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerAtMillis,
-                    pendingIntent
-                )
-                return
-            } catch (_: SecurityException) {
-                // Fall through to inexact wakeup
-            }
-        }
-
-        alarmManager.setAndAllowWhileIdle(
-            AlarmManager.RTC_WAKEUP,
-            triggerAtMillis,
-            pendingIntent
-        )
-    }
-
-    private fun syncFallbackWorker(context: Context, enabled: Boolean) {
-        val workManager = WorkManager.getInstance(context)
-        if (!enabled) {
-            workManager.cancelUniqueWork(FALLBACK_WORK_NAME)
-            return
-        }
-
-        val periodicRequest = PeriodicWorkRequestBuilder<ReminderFallbackWorker>(
-            FALLBACK_INTERVAL_HOURS,
-            TimeUnit.HOURS
-        ).build()
-
-        workManager.enqueueUniquePeriodicWork(
-            FALLBACK_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
-            periodicRequest
-        )
-    }
-
-    private fun buildAlarmPendingIntent(
-        context: Context,
-        requestCode: Int,
-        action: String,
-        payload: AlarmNotificationPayload
-    ): PendingIntent {
-        val intent = Intent(context, ReminderAlarmReceiver::class.java).apply {
-            this.action = action
-            putExtra(EXTRA_TARGET_MILLIS, payload.targetMillis)
-            putExtra(EXTRA_DUE_COUNT, payload.dueCount)
-            putExtra(EXTRA_WORD_TITLE, payload.wordTitle)
-            putExtra(EXTRA_WORD_BODY, payload.wordBody)
-            putExtra(EXTRA_WORD_ID, payload.wordId)
-            putExtra(EXTRA_IS_TEST, payload.isTest)
-        }
-        return PendingIntent.getBroadcast(
-            context,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
     }
 }
