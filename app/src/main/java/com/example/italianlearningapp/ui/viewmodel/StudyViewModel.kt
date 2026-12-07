@@ -13,6 +13,8 @@ import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.SwipeIntervalPreview
 import com.example.italianlearningapp.domain.practice.AnswerGrader
+import com.example.italianlearningapp.domain.practice.AtomicSenseSelection
+import com.example.italianlearningapp.domain.practice.AtomicSenseSelector
 import com.example.italianlearningapp.domain.practice.ExerciseEngine
 import com.example.italianlearningapp.domain.practice.GradeResult
 import com.example.italianlearningapp.domain.practice.StudyExercise
@@ -40,6 +42,8 @@ data class StudyUiState(
     val isRescueOnly: Boolean = false,
     val studyMode: StudyMode = StudyMode.MIXED,
     val currentExercise: StudyExercise = StudyExercise.Flashcard,
+    val currentSenseSelection: AtomicSenseSelection? = null,
+    val atomicSensePrompts: Boolean = true,
     val dueQueue: List<StudyCardItem> = emptyList(),
     val initialTotalCount: Int = 0,
     val completedCount: Int = 0,
@@ -209,6 +213,7 @@ class StudyViewModel(
 
             val desiredRetention = currentDesiredRetention()
             val requireCorrection = reminderPreferences?.isRequireCorrectionOnTypingError() ?: true
+            val atomicEnabled = reminderPreferences?.isAtomicSensePromptsEnabled() ?: true
             var effectiveRescueOnly = requestedRescueOnly
             val sessionWords = when {
                 isPrimerMode -> {
@@ -254,23 +259,13 @@ class StudyViewModel(
             val firstRatingPreviews = firstWord?.let {
                 SrsScheduler.previewIntervals(it.srsProgress, now, desiredRetention)
             } ?: StudyUiState().ratingPreviews
-            val firstExercise = firstWord?.let {
-                if (isPrimerMode) {
-                    ExerciseEngine.generatePrimerExercise(
-                        target = it,
-                        allWords = allWordsCache,
-                        sessionIndex = exerciseRotationIndex
-                    )
-                } else {
-                    ExerciseEngine.generateExercise(
-                        target = it,
-                        allWords = allWordsCache,
-                        mode = effectiveMode,
-                        isPracticeOnly = effectiveIsPracticeOnly,
-                        sessionIndex = exerciseRotationIndex
-                    )
-                }
-            } ?: StudyExercise.Flashcard
+            val (firstExercise, firstSenseSelection) = buildExerciseAndSense(
+                target = firstWord,
+                mode = effectiveMode,
+                isPracticeOnly = effectiveIsPracticeOnly,
+                isPrimerMode = isPrimerMode,
+                atomicEnabled = atomicEnabled
+            )
 
             _uiState.value = StudyUiState(
                 isLoading = false,
@@ -279,6 +274,8 @@ class StudyViewModel(
                 isRescueOnly = effectiveRescueOnly,
                 studyMode = effectiveMode,
                 currentExercise = firstExercise,
+                currentSenseSelection = firstSenseSelection,
+                atomicSensePrompts = atomicEnabled,
                 dueQueue = queueItems,
                 initialTotalCount = queueItems.size,
                 completedCount = 0,
@@ -292,6 +289,40 @@ class StudyViewModel(
                 requireCorrectionOnTypingError = requireCorrection
             )
         }
+    }
+
+    private fun buildExerciseAndSense(
+        target: WordWithDetails?,
+        mode: StudyMode,
+        isPracticeOnly: Boolean,
+        isPrimerMode: Boolean,
+        atomicEnabled: Boolean
+    ): Pair<StudyExercise, AtomicSenseSelection?> {
+        if (target == null) return StudyExercise.Flashcard to null
+        val exercise = if (isPrimerMode && mode == StudyMode.MIXED) {
+            ExerciseEngine.generatePrimerExercise(
+                target = target,
+                allWords = allWordsCache,
+                sessionIndex = exerciseRotationIndex,
+                atomicSensePrompts = atomicEnabled
+            )
+        } else {
+            ExerciseEngine.generateExercise(
+                target = target,
+                allWords = allWordsCache,
+                mode = mode,
+                isPracticeOnly = isPracticeOnly,
+                sessionIndex = exerciseRotationIndex,
+                atomicSensePrompts = atomicEnabled
+            )
+        }
+        val senseSelection = exercise.atomicSenseSelection ?: AtomicSenseSelector.selectSense(
+            word = target.word,
+            reviewSeed = AtomicSenseSelector.computeReviewSeed(target, cardIndex = exerciseRotationIndex),
+            preferWithExample = true,
+            atomicEnabled = atomicEnabled
+        )
+        return exercise to senseSelection
     }
 
     /**
@@ -449,29 +480,20 @@ class StudyViewModel(
     fun selectStudyMode(mode: StudyMode) {
         onStudyModeChanged(mode)
         _uiState.update { state ->
-            val currentWord = state.currentWord
-            val nextExercise = if (currentWord != null) {
-                if (state.isPrimerMode && mode == StudyMode.MIXED) {
-                    ExerciseEngine.generatePrimerExercise(
-                        target = currentWord,
-                        allWords = allWordsCache,
-                        sessionIndex = exerciseRotationIndex
-                    )
-                } else {
-                    ExerciseEngine.generateExercise(
-                        target = currentWord,
-                        allWords = allWordsCache,
-                        mode = mode,
-                        isPracticeOnly = state.isPracticeOnly,
-                        sessionIndex = exerciseRotationIndex
-                    )
-                }
-            } else {
-                StudyExercise.Flashcard
-            }
+            val atomicEnabled = reminderPreferences?.isAtomicSensePromptsEnabled()
+                ?: state.atomicSensePrompts
+            val (nextExercise, nextSenseSelection) = buildExerciseAndSense(
+                target = state.currentWord,
+                mode = mode,
+                isPracticeOnly = state.isPracticeOnly,
+                isPrimerMode = state.isPrimerMode,
+                atomicEnabled = atomicEnabled
+            )
             state.copy(
                 studyMode = mode,
                 currentExercise = nextExercise,
+                currentSenseSelection = nextSenseSelection,
+                atomicSensePrompts = atomicEnabled,
                 isFlipped = false,
                 lastTypingGradeResult = null,
                 lastWrongTypingInput = "",
@@ -497,34 +519,28 @@ class StudyViewModel(
         viewModelScope.launch {
             val now = clockMillisProvider()
             val wordDetails = currentItem.wordWithDetails
+            val atomicEnabled = reminderPreferences?.isAtomicSensePromptsEnabled()
+                ?: currentState.atomicSensePrompts
 
             if (currentState.isPracticeOnly) {
                 // Practice-Only / New-Word Primer mode: NEVER modifies Room SRS progress,
                 // nextReviewAt, dailyReviewedWordIds, review_logs, or streak.
                 exerciseRotationIndex += 1
                 val nextQueue = currentState.dueQueue.drop(1)
-                val nextExercise = nextQueue.firstOrNull()?.wordWithDetails?.let { nextWord ->
-                    if (currentState.isPrimerMode && currentState.studyMode == StudyMode.MIXED) {
-                        ExerciseEngine.generatePrimerExercise(
-                            target = nextWord,
-                            allWords = allWordsCache,
-                            sessionIndex = exerciseRotationIndex
-                        )
-                    } else {
-                        ExerciseEngine.generateExercise(
-                            target = nextWord,
-                            allWords = allWordsCache,
-                            mode = currentState.studyMode,
-                            isPracticeOnly = true,
-                            sessionIndex = exerciseRotationIndex
-                        )
-                    }
-                } ?: StudyExercise.Flashcard
+                val (nextExercise, nextSenseSelection) = buildExerciseAndSense(
+                    target = nextQueue.firstOrNull()?.wordWithDetails,
+                    mode = currentState.studyMode,
+                    isPracticeOnly = true,
+                    isPrimerMode = currentState.isPrimerMode,
+                    atomicEnabled = atomicEnabled
+                )
 
                 _uiState.update { state ->
                     state.copy(
                         dueQueue = nextQueue,
                         currentExercise = nextExercise,
+                        currentSenseSelection = nextSenseSelection,
+                        atomicSensePrompts = atomicEnabled,
                         completedCount = state.completedCount + 1,
                         practiceCorrectCount = if (rating != ReviewRating.AGAIN) {
                             state.practiceCorrectCount + 1
@@ -657,20 +673,20 @@ class StudyViewModel(
             val nextRatingPreviews = nextWord?.let {
                 SrsScheduler.previewIntervals(it.srsProgress, now, desiredRetention)
             } ?: StudyUiState().ratingPreviews
-            val nextExercise = nextWord?.let {
-                ExerciseEngine.generateExercise(
-                    target = it,
-                    allWords = allWordsCache,
-                    mode = currentState.studyMode,
-                    isPracticeOnly = false,
-                    sessionIndex = exerciseRotationIndex
-                )
-            } ?: StudyExercise.Flashcard
+            val (nextExercise, nextSenseSelection) = buildExerciseAndSense(
+                target = nextWord,
+                mode = currentState.studyMode,
+                isPracticeOnly = false,
+                isPrimerMode = false,
+                atomicEnabled = atomicEnabled
+            )
 
             _uiState.update { state ->
                 state.copy(
                     dueQueue = nextQueue,
                     currentExercise = nextExercise,
+                    currentSenseSelection = nextSenseSelection,
+                    atomicSensePrompts = atomicEnabled,
                     completedCount = nextCompletedCount,
                     currentStreak = updatedStreak,
                     isFlipped = false,
@@ -723,20 +739,22 @@ class StudyViewModel(
             val restoredRatingPreviews = restoredWord?.let {
                 SrsScheduler.previewIntervals(it.srsProgress, now, desiredRetention)
             } ?: StudyUiState().ratingPreviews
-            val restoredExercise = restoredWord?.let {
-                ExerciseEngine.generateExercise(
-                    target = it,
-                    allWords = allWordsCache,
-                    mode = currentState.studyMode,
-                    isPracticeOnly = false,
-                    sessionIndex = exerciseRotationIndex
-                )
-            } ?: StudyExercise.Flashcard
+            val atomicEnabled = reminderPreferences?.isAtomicSensePromptsEnabled()
+                ?: currentState.atomicSensePrompts
+            val (restoredExercise, restoredSenseSelection) = buildExerciseAndSense(
+                target = restoredWord,
+                mode = currentState.studyMode,
+                isPracticeOnly = false,
+                isPrimerMode = false,
+                atomicEnabled = atomicEnabled
+            )
 
             _uiState.update { state ->
                 state.copy(
                     dueQueue = snapshot.previousQueue,
                     currentExercise = restoredExercise,
+                    currentSenseSelection = restoredSenseSelection,
+                    atomicSensePrompts = atomicEnabled,
                     completedCount = snapshot.previousCompletedCount,
                     currentStreak = restoredStreakState?.currentStreak ?: snapshot.previousStreakCount,
                     isFlipped = false,

@@ -53,11 +53,13 @@ internal fun StudyAppearanceSection(
     dailyReviewLimit: Int,
     desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
     requireCorrectionOnTypingError: Boolean = true,
+    atomicSensePrompts: Boolean = true,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectStudyMode: (StudyMode) -> Unit,
     onSelectDailyReviewLimit: (Int) -> Unit,
     onSelectDesiredRetention: (Double) -> Unit = {},
-    onToggleRequireCorrectionOnTypingError: (Boolean) -> Unit = {}
+    onToggleRequireCorrectionOnTypingError: (Boolean) -> Unit = {},
+    onToggleAtomicSensePrompts: (Boolean) -> Unit = {}
 ) {
     val colors = AppTheme.colors
 
@@ -166,6 +168,41 @@ internal fun StudyAppearanceSection(
             Switch(
                 checked = requireCorrectionOnTypingError,
                 onCheckedChange = onToggleRequireCorrectionOnTypingError,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = OnActionGreen,
+                    checkedTrackColor = colors.primaryGreen,
+                    uncheckedThumbColor = colors.textMuted,
+                    uncheckedTrackColor = colors.elevatedSurface
+                )
+            )
+        }
+
+        HorizontalDivider(color = colors.cardBorder)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Tách riêng từng nghĩa (từ đa nghĩa)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Mỗi lượt chỉ hỏi 1 nghĩa trọng tâm giúp giảm tải trí nhớ khi ôn từ nhiều nghĩa.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+            Switch(
+                checked = atomicSensePrompts,
+                onCheckedChange = onToggleAtomicSensePrompts,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = OnActionGreen,
                     checkedTrackColor = colors.primaryGreen,

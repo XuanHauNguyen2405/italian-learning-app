@@ -234,6 +234,11 @@ fun ActiveRecallExerciseView(
                         }
                     }
 
+                    val atomicBadgeLabel = exercise.atomicSenseSelection?.buildBadgeLabel()
+                    if (atomicBadgeLabel != null) {
+                        ExerciseBadge(label = atomicBadgeLabel, color = SoftPurple)
+                    }
+
                     when (exercise) {
                         is StudyExercise.MultipleChoice -> {
                             MultipleChoiceExerciseBody(
@@ -438,6 +443,18 @@ fun ActiveRecallExerciseView(
 
                         if (exercise is StudyExercise.PrepositionFill && exercise.ruleNote.isNotBlank()) {
                             PrepositionRuleNoteCard(ruleNote = exercise.ruleNote)
+                        }
+
+                        val postAnswerSenseSelection = exercise.atomicSenseSelection
+                        if (postAnswerSenseSelection?.isAtomicActive == true &&
+                            postAnswerSenseSelection.otherSenses.isNotEmpty()
+                        ) {
+                            CollapsibleOtherSensesSection(
+                                otherSenses = postAnswerSenseSelection.otherSenses,
+                                targetWord = word.italianWord,
+                                resetKey = exerciseKey,
+                                onSpeakSentence = onSpeakSentence
+                            )
                         }
 
                         OutlinedButton(
@@ -884,6 +901,17 @@ private fun ClozeTypingExerciseBody(
     val colors = AppTheme.colors
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (exercise.senseSelection?.isAtomicActive == true &&
+            exercise.targetMeaningVietnamese.isNotBlank()
+        ) {
+            Text(
+                text = exercise.targetMeaningVietnamese,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = colors.primaryGreen
+            )
+        }
+
         Surface(
             color = colors.elevatedSurface,
             shape = RoundedCornerShape(16.dp),

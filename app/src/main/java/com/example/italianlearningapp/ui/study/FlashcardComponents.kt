@@ -1,5 +1,6 @@
 package com.example.italianlearningapp.ui.study
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.SlowMotionVideo
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -31,7 +34,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -55,6 +61,8 @@ import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.domain.GrammaticalGender
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
+import com.example.italianlearningapp.domain.practice.AtomicSense
+import com.example.italianlearningapp.domain.practice.AtomicSenseSelection
 import com.example.italianlearningapp.domain.toMemoryLevel
 import com.example.italianlearningapp.ui.components.ChunkyButton
 import com.example.italianlearningapp.ui.components.GenderTogglePillBar
@@ -79,11 +87,13 @@ internal fun FlashcardFront(
     isRequeuedInSession: Boolean,
     borderColor: Color,
     onSpeakNormal: () -> Unit,
-    onSpeakSlow: () -> Unit
+    onSpeakSlow: () -> Unit,
+    senseSelection: AtomicSenseSelection? = null
 ) {
     val colors = AppTheme.colors
     val word = item.word
     val memoryLevel = remember(item.srsProgress) { item.srsProgress.toMemoryLevel() }
+    val atomicBadge = senseSelection?.buildBadgeLabel()
 
     Surface(
         color = colors.cardSurface,
@@ -116,6 +126,10 @@ internal fun FlashcardFront(
                     progress = item.srsProgress,
                     isRequeuedInSession = isRequeuedInSession
                 )
+
+                if (atomicBadge != null) {
+                    ChipBadge(label = atomicBadge, color = SoftPurple)
+                }
             }
 
             Column(
@@ -236,11 +250,14 @@ internal fun FlashcardBack(
     onOpenSenses: (List<WordSense>) -> Unit,
     onOpenPrepositionGuide: (PrepositionGuide) -> Unit,
     onOpenConjugation: () -> Unit,
-    onOpenAiDialog: () -> Unit
+    onOpenAiDialog: () -> Unit,
+    senseSelection: AtomicSenseSelection? = null
 ) {
     val colors = AppTheme.colors
     val word = item.word
     val memoryLevel = remember(item.srsProgress) { item.srsProgress.toMemoryLevel() }
+    val isAtomicFocused = senseSelection?.isAtomicActive == true
+    val atomicBadge = senseSelection?.buildBadgeLabel()
     val examples = remember(word.examplesJson) {
         runCatching {
             AiDictionaryService.defaultJson().decodeFromString<List<BilingualExample>>(word.examplesJson)
@@ -365,16 +382,24 @@ internal fun FlashcardBack(
                 )
             }
 
-            // Clear Vietnamese meaning
+            if (atomicBadge != null) {
+                ChipBadge(label = atomicBadge, color = SoftPurple)
+            }
+
+            // Clear Vietnamese meaning (single focused target sense when atomic mode is active)
             Text(
-                text = word.meaningVi,
+                text = if (isAtomicFocused) {
+                    senseSelection.targetSense.meaningVi.ifBlank { word.meaningVi }
+                } else {
+                    word.meaningVi
+                },
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.ExtraBold,
                 color = colors.primaryGreen
             )
 
-            // Expandable multi-sense dictionary pill button when > 1 sense is available
-            if (senses.size > 1) {
+            // Expandable multi-sense dictionary pill button when NOT in atomic mode and > 1 sense exists
+            if (!isAtomicFocused && senses.size > 1) {
                 Surface(
                     onClick = { onOpenSenses(senses) },
                     color = SoftPurple.copy(alpha = 0.12f),
@@ -416,22 +441,40 @@ internal fun FlashcardBack(
                 }
             }
 
-            // Bilingual Examples section
+            // Bilingual Examples section (paired sense example when atomic mode is active)
+            val displayedExamples = remember(isAtomicFocused, senseSelection, examples) {
+                if (isAtomicFocused) {
+                    val targetExIt = senseSelection.targetSense.exampleIt.trim()
+                    if (targetExIt.isNotBlank()) {
+                        listOf(
+                            BilingualExample(
+                                italian = targetExIt,
+                                vietnamese = senseSelection.targetSense.exampleVi.trim()
+                            )
+                        )
+                    } else {
+                        examples.take(1)
+                    }
+                } else {
+                    examples.take(2)
+                }
+            }
+
             Text(
-                text = "Ví dụ ngữ cảnh",
+                text = if (isAtomicFocused) "Ví dụ cho nghĩa này" else "Ví dụ ngữ cảnh",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary
             )
 
-            if (examples.isEmpty()) {
+            if (displayedExamples.isEmpty()) {
                 Text(
                     text = "Chưa có câu ví dụ cho từ này.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textMuted
                 )
             } else {
-                examples.take(2).forEach { example ->
+                displayedExamples.forEach { example ->
                     Surface(
                         color = colors.elevatedSurface,
                         shape = RoundedCornerShape(16.dp),
@@ -454,12 +497,14 @@ internal fun FlashcardBack(
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.textPrimary
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = example.vietnamese,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textSecondary
-                                )
+                                if (example.vietnamese.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = example.vietnamese,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textSecondary
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Surface(
@@ -481,6 +526,21 @@ internal fun FlashcardBack(
                         }
                     }
                 }
+            }
+
+            // Collapsible secondary senses section (collapsed by default) when atomic mode is active
+            if (isAtomicFocused && senseSelection.otherSenses.isNotEmpty()) {
+                CollapsibleOtherSensesSection(
+                    otherSenses = senseSelection.otherSenses,
+                    targetWord = word.italianWord,
+                    resetKey = "${word.id}_${senseSelection.targetIndex}",
+                    onSpeakSentence = onSpeakSentence,
+                    onOpenAllSenses = if (senses.size > 1) {
+                        { onOpenSenses(senses) }
+                    } else {
+                        null
+                    }
+                )
             }
 
             if (relatedWords.isNotEmpty()) {
@@ -857,6 +917,146 @@ internal fun FsrsRatingBottomBar(
                             color = spec.containerColor.copy(alpha = 0.9f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CollapsibleOtherSensesSection(
+    otherSenses: List<AtomicSense>,
+    targetWord: String,
+    resetKey: Any,
+    onSpeakSentence: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onOpenAllSenses: (() -> Unit)? = null
+) {
+    if (otherSenses.isEmpty()) return
+    val colors = AppTheme.colors
+    var expanded by remember(resetKey) { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            onClick = { expanded = !expanded },
+            color = SoftPurple.copy(alpha = 0.11f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, SoftPurple.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Xem thêm ${otherSenses.size} nghĩa khác",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = SoftPurple
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Thu gọn nghĩa khác" else "Mở rộng nghĩa khác",
+                    tint = SoftPurple,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                otherSenses.forEach { sense ->
+                    Surface(
+                        color = colors.elevatedSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (sense.contextTag.isNotBlank()) {
+                                Text(
+                                    text = sense.contextTag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SoftPurple
+                                )
+                            }
+                            Text(
+                                text = sense.meaningVi,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            if (sense.exampleIt.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = highlightTargetWordInSentence(
+                                                sentence = sense.exampleIt,
+                                                targetWord = targetWord,
+                                                highlightColor = colors.primaryGreen
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textPrimary
+                                        )
+                                        if (sense.exampleVi.isNotBlank()) {
+                                            Text(
+                                                text = sense.exampleVi,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textSecondary
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = { onSpeakSentence(sense.exampleIt) },
+                                        color = colors.cardSurface,
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, colors.cardBorder),
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                                contentDescription = "Nghe câu ví dụ",
+                                                tint = colors.skyBlue,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (onOpenAllSenses != null) {
+                    Surface(
+                        onClick = onOpenAllSenses,
+                        color = colors.cardSurface,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, SoftPurple.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = "📚 Mở bảng chi tiết tất cả nghĩa",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = SoftPurple,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
                     }
                 }

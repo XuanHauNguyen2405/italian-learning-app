@@ -627,7 +627,8 @@ fun StudyScreenContent(
                                         },
                                         onSpeakSlow = {
                                             onSpeakWordSlow(displayedWord, displayedArticle)
-                                        }
+                                        },
+                                        senseSelection = uiState.currentSenseSelection
                                     )
                                 } else {
                                     Box(
@@ -661,7 +662,8 @@ fun StudyScreenContent(
                                                 prepositionGuideSheetTarget = card to guide
                                             },
                                             onOpenConjugation = onOpenConjugation,
-                                            onOpenAiDialog = onOpenAiDialog
+                                            onOpenAiDialog = onOpenAiDialog,
+                                            senseSelection = uiState.currentSenseSelection
                                         )
                                     }
                                 }

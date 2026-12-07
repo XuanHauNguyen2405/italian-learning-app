@@ -54,6 +54,18 @@ enum class StudyMode(
 }
 
 sealed interface StudyExercise {
+    val atomicSenseSelection: AtomicSenseSelection?
+        get() = when (this) {
+            is MultipleChoice -> senseSelection
+            is ArticleReflex -> senseSelection
+            is GenderReflex -> senseSelection
+            is ClozeTyping -> senseSelection
+            is DirectTyping -> senseSelection
+            is ConjugationTyping -> senseSelection
+            is PrepositionFill -> senseSelection
+            Flashcard -> null
+        }
+
     data object Flashcard : StudyExercise
 
     data class MultipleChoice(
@@ -61,7 +73,8 @@ sealed interface StudyExercise {
         val audioText: String,
         val options: List<String>,
         val correctIndex: Int,
-        val clozeSentence: String? = null
+        val clozeSentence: String? = null,
+        val senseSelection: AtomicSenseSelection? = null
     ) : StudyExercise
 
     data class ArticleReflex(
@@ -69,7 +82,8 @@ sealed interface StudyExercise {
         val meaningVietnamese: String,
         val options: List<String> = SINGULAR_DEFINITE_ARTICLES,
         val correctArticle: String,
-        val fullWordAudio: String = ItalianWordFormatter.formatWithArticle(correctArticle, cleanWord)
+        val fullWordAudio: String = ItalianWordFormatter.formatWithArticle(correctArticle, cleanWord),
+        val senseSelection: AtomicSenseSelection? = null
     ) : StudyExercise
 
     data class GenderReflex(
@@ -77,7 +91,8 @@ sealed interface StudyExercise {
         val targetLabel: String,
         val expectedAnswer: String,
         val hint: String,
-        val meaningVietnamese: String = ""
+        val meaningVietnamese: String = "",
+        val senseSelection: AtomicSenseSelection? = null
     ) : StudyExercise
 
     data class ClozeTyping(
@@ -85,7 +100,9 @@ sealed interface StudyExercise {
         val sentenceVietnamese: String,
         val fullSentenceAudio: String,
         val expectedAnswer: String,
-        val hintLetters: String
+        val hintLetters: String,
+        val targetMeaningVietnamese: String = "",
+        val senseSelection: AtomicSenseSelection? = null
     ) : StudyExercise
 
     data class DirectTyping(
@@ -94,7 +111,8 @@ sealed interface StudyExercise {
         val articleHint: String?,
         val audioText: String,
         val expectedAnswer: String,
-        val hintLetters: String
+        val hintLetters: String,
+        val senseSelection: AtomicSenseSelection? = null
     ) : StudyExercise
 
     data class ConjugationTyping(
@@ -108,7 +126,8 @@ sealed interface StudyExercise {
         val verbGroup: String,
         val isIrregular: Boolean,
         val hintLetters: String,
-        val tenseMiniForms: List<Pair<String, String>> = emptyList()
+        val tenseMiniForms: List<Pair<String, String>> = emptyList(),
+        val senseSelection: AtomicSenseSelection? = null
     ) : StudyExercise
 
     data class PrepositionFill(
@@ -121,7 +140,8 @@ sealed interface StudyExercise {
         val isTypingInput: Boolean = false,
         val ruleNote: String = "",
         val patternHint: String = "",
-        val hintLetters: String = ""
+        val hintLetters: String = "",
+        val senseSelection: AtomicSenseSelection? = null
     ) : StudyExercise
 
     companion object {
@@ -467,16 +487,26 @@ object ExerciseEngine {
         target: WordWithDetails,
         allWords: List<WordWithDetails>,
         sessionIndex: Int = 0,
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        atomicSensePrompts: Boolean = true
     ): StudyExercise {
-        val multipleChoice = buildMultipleChoice(target, allWords, random)
+        val reviewSeed = AtomicSenseSelector.computeReviewSeed(target, cardIndex = sessionIndex)
+        val multipleChoice = buildMultipleChoice(
+            target = target,
+            allWords = allWords,
+            random = random,
+            reviewSeed = reviewSeed,
+            atomicSensePrompts = atomicSensePrompts
+        )
         val preferMultipleChoice = sessionIndex % 2 == 0
         return if (preferMultipleChoice && multipleChoice != null) {
             multipleChoice
-        } else if (!preferMultipleChoice) {
-            buildDirectTyping(target.word)
         } else {
-            buildDirectTyping(target.word)
+            buildDirectTyping(
+                word = target.word,
+                reviewSeed = reviewSeed,
+                atomicSensePrompts = atomicSensePrompts
+            )
         }
     }
 
@@ -490,7 +520,8 @@ object ExerciseEngine {
         mode: StudyMode,
         isPracticeOnly: Boolean = false,
         sessionIndex: Int = 0,
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        atomicSensePrompts: Boolean = true
     ): StudyExercise {
         return when (mode) {
             StudyMode.FLASHCARD_ONLY -> StudyExercise.Flashcard
@@ -498,7 +529,8 @@ object ExerciseEngine {
             StudyMode.TYPING_ONLY -> generateTypingOnlyExercise(
                 target = target,
                 sessionIndex = sessionIndex,
-                random = random
+                random = random,
+                atomicSensePrompts = atomicSensePrompts
             )
 
             StudyMode.MIXED -> generateMixedExercise(
@@ -506,7 +538,8 @@ object ExerciseEngine {
                 allWords = allWords,
                 isPracticeOnly = isPracticeOnly,
                 sessionIndex = sessionIndex,
-                random = random
+                random = random,
+                atomicSensePrompts = atomicSensePrompts
             )
         }
     }
@@ -514,16 +547,30 @@ object ExerciseEngine {
     private fun generateTypingOnlyExercise(
         target: WordWithDetails,
         sessionIndex: Int,
-        random: Random
+        random: Random,
+        atomicSensePrompts: Boolean
     ): StudyExercise {
+        val reviewSeed = AtomicSenseSelector.computeReviewSeed(target, cardIndex = sessionIndex)
         val candidates = buildList<StudyExercise> {
-            add(buildClozeOrDirectTyping(target.word))
-            buildConjugationTyping(target, sessionIndex)?.let { add(it) }
+            add(
+                buildClozeOrDirectTyping(
+                    word = target.word,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
+                )
+            )
+            buildConjugationTyping(
+                target = target,
+                sessionIndex = sessionIndex,
+                atomicSensePrompts = atomicSensePrompts
+            )?.let { add(it) }
             buildPrepositionFill(
                 word = target.word,
                 isTypingInput = true,
                 sessionIndex = sessionIndex,
-                random = random
+                random = random,
+                reviewSeed = reviewSeed,
+                atomicSensePrompts = atomicSensePrompts
             )?.let { add(it) }
         }
         if (candidates.size == 1) return candidates.first()
@@ -536,35 +583,72 @@ object ExerciseEngine {
         allWords: List<WordWithDetails>,
         isPracticeOnly: Boolean,
         sessionIndex: Int,
-        random: Random
+        random: Random,
+        atomicSensePrompts: Boolean
     ): StudyExercise {
         val level = target.srsProgress.toMemoryLevel()
         val hasBeenSeen = hasCardBeenSeen(target)
+        val reviewSeed = AtomicSenseSelector.computeReviewSeed(target, cardIndex = sessionIndex)
 
         if (isPracticeOnly) {
             val interactiveCandidates = buildList<StudyExercise> {
-                buildConjugationTyping(target, sessionIndex)?.let { add(it) }
+                buildConjugationTyping(
+                    target = target,
+                    sessionIndex = sessionIndex,
+                    atomicSensePrompts = atomicSensePrompts
+                )?.let { add(it) }
                 buildPrepositionFill(
                     word = target.word,
                     isTypingInput = false,
                     sessionIndex = sessionIndex,
-                    random = random
+                    random = random,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
                 )?.let { add(it) }
-                buildArticleReflex(target.word)?.let { add(it) }
-                buildGenderReflex(target.word, random)?.let { add(it) }
-                buildClozeTyping(target.word)?.let { add(it) }
-                buildMultipleChoice(target, allWords, random)?.let { add(it) }
+                buildArticleReflex(
+                    word = target.word,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
+                )?.let { add(it) }
+                buildGenderReflex(
+                    word = target.word,
+                    random = random,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
+                )?.let { add(it) }
+                buildClozeTyping(
+                    word = target.word,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
+                )?.let { add(it) }
+                buildMultipleChoice(
+                    target = target,
+                    allWords = allWords,
+                    random = random,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
+                )?.let { add(it) }
             }
             if (interactiveCandidates.isNotEmpty()) {
                 val pickIndex = rotationIndex(target, sessionIndex) % interactiveCandidates.size
                 return interactiveCandidates[pickIndex]
             }
-            return buildDirectTyping(target.word)
+            return buildDirectTyping(
+                word = target.word,
+                reviewSeed = reviewSeed,
+                atomicSensePrompts = atomicSensePrompts
+            )
         }
 
         return when (level) {
             MemoryLevel.LEVEL_1 -> {
-                val multipleChoice = buildMultipleChoice(target, allWords, random)
+                val multipleChoice = buildMultipleChoice(
+                    target = target,
+                    allWords = allWords,
+                    random = random,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
+                )
                 if (hasBeenSeen) {
                     val level1SeenCandidates = buildList<StudyExercise> {
                         multipleChoice?.let { add(it) }
@@ -572,9 +656,15 @@ object ExerciseEngine {
                             word = target.word,
                             isTypingInput = false,
                             sessionIndex = sessionIndex,
-                            random = random
+                            random = random,
+                            reviewSeed = reviewSeed,
+                            atomicSensePrompts = atomicSensePrompts
                         )?.let { add(it) }
-                        buildConjugationTyping(target, sessionIndex)?.let { add(it) }
+                        buildConjugationTyping(
+                            target = target,
+                            sessionIndex = sessionIndex,
+                            atomicSensePrompts = atomicSensePrompts
+                        )?.let { add(it) }
                     }
                     if (level1SeenCandidates.isNotEmpty()) {
                         level1SeenCandidates[rotationIndex(target, sessionIndex) % level1SeenCandidates.size]
@@ -590,24 +680,54 @@ object ExerciseEngine {
 
             MemoryLevel.LEVEL_2 -> {
                 val level2Candidates = buildList<StudyExercise> {
-                    buildArticleReflex(target.word)?.let { add(it) }
-                    buildGenderReflex(target.word, random)?.let { add(it) }
+                    buildArticleReflex(
+                        word = target.word,
+                        reviewSeed = reviewSeed,
+                        atomicSensePrompts = atomicSensePrompts
+                    )?.let { add(it) }
+                    buildGenderReflex(
+                        word = target.word,
+                        random = random,
+                        reviewSeed = reviewSeed,
+                        atomicSensePrompts = atomicSensePrompts
+                    )?.let { add(it) }
                     if (hasBeenSeen) {
-                        buildConjugationTyping(target, sessionIndex)?.let { add(it) }
+                        buildConjugationTyping(
+                            target = target,
+                            sessionIndex = sessionIndex,
+                            atomicSensePrompts = atomicSensePrompts
+                        )?.let { add(it) }
                         buildPrepositionFill(
                             word = target.word,
                             isTypingInput = false,
                             sessionIndex = sessionIndex,
-                            random = random
+                            random = random,
+                            reviewSeed = reviewSeed,
+                            atomicSensePrompts = atomicSensePrompts
                         )?.let { add(it) }
                     }
-                    buildClozeMultipleChoice(target, allWords, random)?.let { add(it) }
+                    buildClozeMultipleChoice(
+                        target = target,
+                        allWords = allWords,
+                        random = random,
+                        reviewSeed = reviewSeed,
+                        atomicSensePrompts = atomicSensePrompts
+                    )?.let { add(it) }
                 }
                 if (level2Candidates.isNotEmpty()) {
                     level2Candidates[rotationIndex(target, sessionIndex) % level2Candidates.size]
                 } else {
-                    buildMultipleChoice(target, allWords, random)
-                        ?: buildClozeOrDirectTyping(target.word)
+                    buildMultipleChoice(
+                        target = target,
+                        allWords = allWords,
+                        random = random,
+                        reviewSeed = reviewSeed,
+                        atomicSensePrompts = atomicSensePrompts
+                    ) ?: buildClozeOrDirectTyping(
+                        word = target.word,
+                        reviewSeed = reviewSeed,
+                        atomicSensePrompts = atomicSensePrompts
+                    )
                 }
             }
 
@@ -615,13 +735,25 @@ object ExerciseEngine {
             MemoryLevel.LEVEL_4,
             MemoryLevel.LEVEL_5 -> {
                 val advancedCandidates = buildList<StudyExercise> {
-                    add(buildClozeOrDirectTyping(target.word))
-                    buildConjugationTyping(target, sessionIndex)?.let { add(it) }
+                    add(
+                        buildClozeOrDirectTyping(
+                            word = target.word,
+                            reviewSeed = reviewSeed,
+                            atomicSensePrompts = atomicSensePrompts
+                        )
+                    )
+                    buildConjugationTyping(
+                        target = target,
+                        sessionIndex = sessionIndex,
+                        atomicSensePrompts = atomicSensePrompts
+                    )?.let { add(it) }
                     buildPrepositionFill(
                         word = target.word,
                         isTypingInput = false,
                         sessionIndex = sessionIndex,
-                        random = random
+                        random = random,
+                        reviewSeed = reviewSeed,
+                        atomicSensePrompts = atomicSensePrompts
                     )?.let { add(it) }
                 }
                 if (advancedCandidates.size == 1) {
@@ -639,7 +771,8 @@ object ExerciseEngine {
      */
     fun buildConjugationTyping(
         target: WordWithDetails,
-        sessionIndex: Int = 0
+        sessionIndex: Int = 0,
+        atomicSensePrompts: Boolean = true
     ): StudyExercise.ConjugationTyping? {
         val word = target.word
         val isVerb = word.partOfSpeech.trim().lowercase(Locale.ROOT).contains("verbo")
@@ -695,9 +828,17 @@ object ExerciseEngine {
             }
         }
 
+        val reviewSeed = AtomicSenseSelector.computeReviewSeed(target, cardIndex = sessionIndex)
+        val senseSelection = AtomicSenseSelector.selectSense(
+            word = word,
+            reviewSeed = reviewSeed,
+            preferWithExample = false,
+            atomicEnabled = atomicSensePrompts
+        )
+
         return StudyExercise.ConjugationTyping(
             infinitive = infinitive,
-            meaningVietnamese = word.meaningVi.trim(),
+            meaningVietnamese = senseSelection.targetSense.meaningVi.ifBlank { word.meaningVi.trim() },
             tenseName = chosenTense.spec.displayName,
             subjectPronoun = pronounLabel,
             expectedAnswer = expectedForm,
@@ -706,7 +847,8 @@ object ExerciseEngine {
             verbGroup = conjugation.verbGroup.trim(),
             isIrregular = conjugation.isIrregular,
             hintLetters = buildProgressiveHint(spokenForm, revealedCount = 1),
-            tenseMiniForms = validPersons
+            tenseMiniForms = validPersons,
+            senseSelection = senseSelection
         )
     }
 
@@ -718,7 +860,9 @@ object ExerciseEngine {
         word: WordEntity,
         isTypingInput: Boolean = false,
         sessionIndex: Int = 0,
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        reviewSeed: Int = sessionIndex,
+        atomicSensePrompts: Boolean = true
     ): StudyExercise.PrepositionFill? {
         val guide = decodePrepositionGuide(word.prepositionGuideJson) ?: return null
         val (_, cleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
@@ -759,11 +903,18 @@ object ExerciseEngine {
             }
         }
 
+        val senseSelection = AtomicSenseSelector.selectSense(
+            word = word,
+            reviewSeed = reviewSeed,
+            preferWithExample = false,
+            atomicEnabled = atomicSensePrompts
+        )
+
         return StudyExercise.PrepositionFill(
             sentenceWithBlank = chosen.sentenceWithBlank,
             sentenceVietnamese = chosen.usage.exampleVi.trim()
                 .ifBlank { chosen.usage.meaningVi.trim() }
-                .ifBlank { word.meaningVi.trim() },
+                .ifBlank { senseSelection.targetSense.meaningVi.ifBlank { word.meaningVi.trim() } },
             fullSentenceAudio = chosen.fullSentence,
             targetWordDisplay = formatWord(word),
             expectedPreposition = chosen.expectedPreposition,
@@ -771,7 +922,8 @@ object ExerciseEngine {
             isTypingInput = isTypingInput,
             ruleNote = combinedRuleNote,
             patternHint = chosen.usage.pattern.trim(),
-            hintLetters = buildProgressiveHint(chosen.expectedPreposition, revealedCount = 1)
+            hintLetters = buildProgressiveHint(chosen.expectedPreposition, revealedCount = 1),
+            senseSelection = senseSelection
         )
     }
 
@@ -888,17 +1040,32 @@ object ExerciseEngine {
     fun buildMultipleChoice(
         target: WordWithDetails,
         allWords: List<WordWithDetails>,
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        reviewSeed: Int = 0,
+        atomicSensePrompts: Boolean = true
     ): StudyExercise.MultipleChoice? {
         val targetDisplay = formatWord(target.word)
         val targetKey = ItalianWordFormatter.normalizeComparisonKey(target.word.italianWord)
         if (targetDisplay.isBlank() || targetKey.isEmpty()) return null
 
+        val senseSelection = AtomicSenseSelector.selectSense(
+            word = target.word,
+            reviewSeed = reviewSeed,
+            preferWithExample = false,
+            atomicEnabled = atomicSensePrompts
+        )
+        val protectedSenses = if (atomicSensePrompts) {
+            listOf(senseSelection.targetSense) + senseSelection.otherSenses
+        } else {
+            emptyList()
+        }
+
         val distractors = pickDistractors(
             target = target.word,
             allWords = allWords,
             count = 3,
-            random = random
+            random = random,
+            protectedSenses = protectedSenses
         )
         if (distractors.size < 3) return null
 
@@ -907,25 +1074,38 @@ object ExerciseEngine {
         if (correctIndex < 0) return null
 
         return StudyExercise.MultipleChoice(
-            promptVietnamese = target.word.meaningVi.trim(),
+            promptVietnamese = senseSelection.targetSense.meaningVi.ifBlank { target.word.meaningVi.trim() },
             audioText = targetDisplay,
             options = options,
-            correctIndex = correctIndex
+            correctIndex = correctIndex,
+            senseSelection = senseSelection
         )
     }
 
     fun buildClozeMultipleChoice(
         target: WordWithDetails,
         allWords: List<WordWithDetails>,
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        reviewSeed: Int = 0,
+        atomicSensePrompts: Boolean = true
     ): StudyExercise.MultipleChoice? {
-        val cloze = buildClozeTyping(target.word) ?: return null
+        val cloze = buildClozeTyping(
+            word = target.word,
+            reviewSeed = reviewSeed,
+            atomicSensePrompts = atomicSensePrompts
+        ) ?: return null
+        val protectedSenses = if (atomicSensePrompts) {
+            cloze.senseSelection?.let { listOf(it.targetSense) + it.otherSenses }.orEmpty()
+        } else {
+            emptyList()
+        }
         val distractors = pickDistractors(
             target = target.word,
             allWords = allWords,
             count = 3,
             random = random,
-            excludeAnswer = cloze.expectedAnswer
+            excludeAnswer = cloze.expectedAnswer,
+            protectedSenses = protectedSenses
         )
         if (distractors.size < 3) return null
 
@@ -934,15 +1114,22 @@ object ExerciseEngine {
         if (correctIndex < 0) return null
 
         return StudyExercise.MultipleChoice(
-            promptVietnamese = cloze.sentenceVietnamese.ifBlank { target.word.meaningVi.trim() },
+            promptVietnamese = cloze.targetMeaningVietnamese
+                .ifBlank { cloze.sentenceVietnamese }
+                .ifBlank { target.word.meaningVi.trim() },
             audioText = cloze.fullSentenceAudio,
             options = options,
             correctIndex = correctIndex,
-            clozeSentence = cloze.sentenceWithBlank
+            clozeSentence = cloze.sentenceWithBlank,
+            senseSelection = cloze.senseSelection
         )
     }
 
-    fun buildArticleReflex(word: WordEntity): StudyExercise.ArticleReflex? {
+    fun buildArticleReflex(
+        word: WordEntity,
+        reviewSeed: Int = 0,
+        atomicSensePrompts: Boolean = true
+    ): StudyExercise.ArticleReflex? {
         if (!word.partOfSpeech.trim().equals("sostantivo", ignoreCase = true)) return null
         val (cleanArticle, cleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
             rawWord = word.italianWord,
@@ -950,18 +1137,28 @@ object ExerciseEngine {
         )
         if (cleanWord.isBlank() || cleanArticle !in SINGULAR_ARTICLE_SET) return null
 
+        val senseSelection = AtomicSenseSelector.selectSense(
+            word = word,
+            reviewSeed = reviewSeed,
+            preferWithExample = false,
+            atomicEnabled = atomicSensePrompts
+        )
+
         return StudyExercise.ArticleReflex(
             cleanWord = cleanWord,
-            meaningVietnamese = word.meaningVi.trim(),
+            meaningVietnamese = senseSelection.targetSense.meaningVi.ifBlank { word.meaningVi.trim() },
             options = StudyExercise.SINGULAR_DEFINITE_ARTICLES,
             correctArticle = cleanArticle!!,
-            fullWordAudio = ItalianWordFormatter.formatWithArticle(cleanArticle, cleanWord)
+            fullWordAudio = ItalianWordFormatter.formatWithArticle(cleanArticle, cleanWord),
+            senseSelection = senseSelection
         )
     }
 
     fun buildGenderReflex(
         word: WordEntity,
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        reviewSeed: Int = 0,
+        atomicSensePrompts: Boolean = true
     ): StudyExercise.GenderReflex? {
         val forms = resolveGenderForms(word) ?: return null
         val savedGender = defaultSelectedGender(word, forms)
@@ -996,8 +1193,15 @@ object ExerciseEngine {
         if (validCandidates.isEmpty()) return null
 
         val (targetLabel, expectedAnswer) = validCandidates[random.nextInt(validCandidates.size)]
+        val senseSelection = AtomicSenseSelector.selectSense(
+            word = word,
+            reviewSeed = reviewSeed,
+            preferWithExample = false,
+            atomicEnabled = atomicSensePrompts
+        )
+        val focusedMeaning = senseSelection.targetSense.meaningVi.ifBlank { word.meaningVi.trim() }
         val hintText = forms.note.trim().ifBlank {
-            "Từ loại: ${word.partOfSpeech} • ${word.meaningVi.trim()}"
+            "Từ loại: ${word.partOfSpeech} • $focusedMeaning"
         }
 
         return StudyExercise.GenderReflex(
@@ -1005,22 +1209,80 @@ object ExerciseEngine {
             targetLabel = targetLabel,
             expectedAnswer = expectedAnswer,
             hint = hintText,
-            meaningVietnamese = word.meaningVi.trim()
+            meaningVietnamese = focusedMeaning,
+            senseSelection = senseSelection
         )
     }
 
-    fun buildClozeOrDirectTyping(word: WordEntity): StudyExercise =
-        buildClozeTyping(word) ?: buildDirectTyping(word)
+    fun buildClozeOrDirectTyping(
+        word: WordEntity,
+        reviewSeed: Int = 0,
+        atomicSensePrompts: Boolean = true
+    ): StudyExercise =
+        buildClozeTyping(
+            word = word,
+            reviewSeed = reviewSeed,
+            atomicSensePrompts = atomicSensePrompts
+        ) ?: buildDirectTyping(
+            word = word,
+            reviewSeed = reviewSeed,
+            atomicSensePrompts = atomicSensePrompts
+        )
 
-    fun buildClozeTyping(word: WordEntity): StudyExercise.ClozeTyping? {
-        val examples = extractAllExamples(word)
-        if (examples.isEmpty()) return null
-
+    fun buildClozeTyping(
+        word: WordEntity,
+        reviewSeed: Int = 0,
+        atomicSensePrompts: Boolean = true
+    ): StudyExercise.ClozeTyping? {
         val (cleanArticle, cleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
             rawWord = word.italianWord,
             rawArticle = word.article
         )
         if (cleanWord.isBlank()) return null
+
+        val senseSelection = AtomicSenseSelector.selectSense(
+            word = word,
+            reviewSeed = reviewSeed,
+            preferWithExample = true,
+            atomicEnabled = atomicSensePrompts,
+            exampleMatcher = { candidateSentence ->
+                maskTargetInSentence(
+                    sentence = candidateSentence,
+                    cleanWord = cleanWord,
+                    cleanArticle = cleanArticle,
+                    lemma = word.lemma
+                ) != null
+            }
+        )
+
+        // When atomic mode is active on a polysemous word, strictly align 1-to-1 with the chosen
+        // target sense's own example sentence so Sense A's meaning never pairs with Sense B's sentence.
+        if (senseSelection.isAtomicActive) {
+            val rawSentence = senseSelection.targetSense.exampleIt.trim()
+            if (rawSentence.isBlank()) return null
+            val masked = maskTargetInSentence(
+                sentence = rawSentence,
+                cleanWord = cleanWord,
+                cleanArticle = cleanArticle,
+                lemma = word.lemma
+            ) ?: return null
+
+            val focusedMeaning = senseSelection.targetSense.meaningVi.trim()
+            return StudyExercise.ClozeTyping(
+                sentenceWithBlank = masked.sentenceWithBlank,
+                sentenceVietnamese = senseSelection.targetSense.exampleVi.trim()
+                    .ifBlank { focusedMeaning },
+                fullSentenceAudio = rawSentence,
+                expectedAnswer = masked.expectedAnswer,
+                hintLetters = buildProgressiveHint(masked.expectedAnswer, revealedCount = 1),
+                targetMeaningVietnamese = focusedMeaning,
+                senseSelection = senseSelection
+            )
+        }
+
+        // Single-sense word or atomic mode disabled: scan all stored examples cleanly.
+        val examples = extractAllExamples(word)
+        if (examples.isEmpty()) return null
 
         for (example in examples) {
             val rawSentence = example.italian.trim()
@@ -1032,31 +1294,45 @@ object ExerciseEngine {
                 lemma = word.lemma
             ) ?: continue
 
+            val fallbackMeaning = senseSelection.targetSense.meaningVi.ifBlank { word.meaningVi.trim() }
             return StudyExercise.ClozeTyping(
                 sentenceWithBlank = masked.sentenceWithBlank,
-                sentenceVietnamese = example.vietnamese.trim().ifBlank { word.meaningVi.trim() },
+                sentenceVietnamese = example.vietnamese.trim().ifBlank { fallbackMeaning },
                 fullSentenceAudio = rawSentence,
                 expectedAnswer = masked.expectedAnswer,
-                hintLetters = buildProgressiveHint(masked.expectedAnswer, revealedCount = 1)
+                hintLetters = buildProgressiveHint(masked.expectedAnswer, revealedCount = 1),
+                targetMeaningVietnamese = fallbackMeaning,
+                senseSelection = senseSelection
             )
         }
         return null
     }
 
-    fun buildDirectTyping(word: WordEntity): StudyExercise.DirectTyping {
+    fun buildDirectTyping(
+        word: WordEntity,
+        reviewSeed: Int = 0,
+        atomicSensePrompts: Boolean = true
+    ): StudyExercise.DirectTyping {
         val (cleanArticle, cleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
             rawWord = word.italianWord,
             rawArticle = word.article
         )
         val bareOrRaw = cleanWord.ifBlank { word.italianWord.trim() }
         val fullWord = ItalianWordFormatter.formatWithArticle(cleanArticle, bareOrRaw)
+        val senseSelection = AtomicSenseSelector.selectSense(
+            word = word,
+            reviewSeed = reviewSeed,
+            preferWithExample = false,
+            atomicEnabled = atomicSensePrompts
+        )
         return StudyExercise.DirectTyping(
-            promptVietnamese = word.meaningVi.trim(),
-            partOfSpeech = word.partOfSpeech.trim(),
+            promptVietnamese = senseSelection.targetSense.meaningVi.ifBlank { word.meaningVi.trim() },
+            partOfSpeech = senseSelection.targetSense.partOfSpeech.ifBlank { word.partOfSpeech.trim() },
             articleHint = cleanArticle,
             audioText = fullWord,
             expectedAnswer = fullWord,
-            hintLetters = buildProgressiveHint(bareOrRaw, revealedCount = 1)
+            hintLetters = buildProgressiveHint(bareOrRaw, revealedCount = 1),
+            senseSelection = senseSelection
         )
     }
 
@@ -1334,7 +1610,8 @@ object ExerciseEngine {
         allWords: List<WordWithDetails>,
         count: Int,
         random: Random,
-        excludeAnswer: String? = null
+        excludeAnswer: String? = null,
+        protectedSenses: List<AtomicSense> = emptyList()
     ): List<String> {
         val targetKey = ItalianWordFormatter.normalizeComparisonKey(target.italianWord)
         val targetPos = target.partOfSpeech.trim().lowercase(Locale.ROOT)
@@ -1351,6 +1628,11 @@ object ExerciseEngine {
             if (candidate.id != 0L && candidate.id == target.id) continue
             val key = ItalianWordFormatter.normalizeComparisonKey(candidate.italianWord)
             if (key.isEmpty() || key == targetKey) continue
+            if (protectedSenses.isNotEmpty() &&
+                AtomicSenseSelector.hasMeaningOverlap(protectedSenses, candidate)
+            ) {
+                continue
+            }
             if (candidate.partOfSpeech.trim().lowercase(Locale.ROOT) == targetPos) {
                 samePosPool += candidate
             } else {

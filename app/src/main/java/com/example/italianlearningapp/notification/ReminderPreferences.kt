@@ -39,7 +39,8 @@ data class ReminderSettings(
     val dailyReviewedWordIds: Set<Long> = emptySet(),
     val dailyBonusQuota: Int = 0,
     val desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
-    val requireCorrectionOnTypingError: Boolean = true
+    val requireCorrectionOnTypingError: Boolean = true,
+    val atomicSensePrompts: Boolean = true
 ) {
     val isDailyLimitUnlimited: Boolean
         get() = dailyReviewLimit <= 0
@@ -249,6 +250,18 @@ class ReminderPreferences internal constructor(
 
     fun setRequireCorrectionOnTypingError(enabled: Boolean) {
         storage.edit { putBoolean(KEY_REQUIRE_CORRECTION_ON_TYPING_ERROR, enabled) }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    // -------------------------------------------------------------------------
+    // Atomic Sense Prompts for Polysemous Words
+    // -------------------------------------------------------------------------
+
+    fun isAtomicSensePromptsEnabled(): Boolean =
+        storage.getBoolean(KEY_ATOMIC_SENSE_PROMPTS, true)
+
+    fun setAtomicSensePromptsEnabled(enabled: Boolean) {
+        storage.edit { putBoolean(KEY_ATOMIC_SENSE_PROMPTS, enabled) }
         _settings.value = readSettings(clockMillisProvider())
     }
 
@@ -467,6 +480,7 @@ class ReminderPreferences internal constructor(
         val bonusQuota = storage.getInt(KEY_DAILY_BONUS_QUOTA, 0).coerceAtLeast(0)
         val desiredRetention = getDesiredRetention()
         val requireCorrectionOnTypingError = isRequireCorrectionOnTypingError()
+        val atomicSensePrompts = isAtomicSensePromptsEnabled()
 
         return ReminderSettings(
             notificationsEnabled = enabled,
@@ -481,7 +495,8 @@ class ReminderPreferences internal constructor(
             dailyReviewedWordIds = reviewedIds,
             dailyBonusQuota = bonusQuota,
             desiredRetention = desiredRetention,
-            requireCorrectionOnTypingError = requireCorrectionOnTypingError
+            requireCorrectionOnTypingError = requireCorrectionOnTypingError,
+            atomicSensePrompts = atomicSensePrompts
         )
     }
 
@@ -509,6 +524,7 @@ class ReminderPreferences internal constructor(
         private const val KEY_DESIRED_RETENTION = "fsrs_desired_retention"
         private const val KEY_REQUIRE_CORRECTION_ON_TYPING_ERROR =
             "require_correction_on_typing_error"
+        private const val KEY_ATOMIC_SENSE_PROMPTS = "atomic_sense_prompts"
         private const val KEY_HAS_CLEANED_DUPLICATE_ARTICLES =
             "has_cleaned_duplicate_articles"
         private const val KEY_ARTICLE_CLEANUP_VERSION =

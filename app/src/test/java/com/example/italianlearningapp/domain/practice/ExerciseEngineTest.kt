@@ -611,4 +611,160 @@ class ExerciseEngineTest {
         assertTrue(nounMixed is StudyExercise.ClozeTyping)
         assertTrue(nounTyping is StudyExercise.ClozeTyping)
     }
+
+    // --- Atomic Sense Prompts (v1.3.5) Tests ---
+
+    private fun samplePolysemousPiano(id: Long = 400L): WordWithDetails = wordWithDetails(
+        id = id,
+        italianWord = "piano",
+        article = "il",
+        partOfSpeech = "sostantivo",
+        meaningVi = "tầng lầu, kế hoạch, chậm rãi",
+        examplesJson = """[{"italian":"Abito al terzo piano.","vietnamese":"Tôi sống ở tầng ba."}]""",
+        sensesJson = """
+            [
+              {
+                "part_of_speech": "sostantivo",
+                "meaning_vi": "tầng lầu",
+                "usage_context": "Kiến trúc",
+                "example_it": "Abito al terzo piano.",
+                "example_vi": "Tôi sống ở tầng ba."
+              },
+              {
+                "part_of_speech": "sostantivo",
+                "meaning_vi": "kế hoạch",
+                "usage_context": "Công việc",
+                "example_it": "Abbiamo un buon piano per domani.",
+                "example_vi": "Chúng tôi có một kế hoạch tốt cho ngày mai."
+              },
+              {
+                "part_of_speech": "avverbio",
+                "meaning_vi": "chậm rãi",
+                "usage_context": "Cách thức",
+                "example_it": "Parla piano per favore.",
+                "example_vi": "Làm ơn nói chậm rãi."
+              }
+            ]
+        """.trimIndent(),
+        repetitions = 3,
+        intervalDays = 6,
+        rememberCount = 2
+    )
+
+    @Test
+    fun `ClozeTyping aligns displayed Vietnamese meaning 1-to-1 with selected sense example across rotating seeds`() {
+        val piano = samplePolysemousPiano().word
+
+        val clozePrompts = (0..2).mapNotNull { seed ->
+            ExerciseEngine.buildClozeTyping(
+                word = piano,
+                atomicSensePrompts = true,
+                reviewSeed = seed
+            )
+        }
+
+        assertEquals(3, clozePrompts.size)
+        val expectedPairs = mapOf(
+            "tầng lầu" to ("Abito al terzo ______." to "Tôi sống ở tầng ba."),
+            "kế hoạch" to ("Abbiamo un buon ______ per domani." to "Chúng tôi có một kế hoạch tốt cho ngày mai."),
+            "chậm rãi" to ("Parla ______ per favore." to "Làm ơn nói chậm rãi.")
+        )
+
+        // Every single prompt must align its targetMeaningVietnamese 1-to-1 with that exact sense's sentence
+        val seenMeanings = mutableSetOf<String>()
+        clozePrompts.forEach { cloze ->
+            val expected = expectedPairs[cloze.targetMeaningVietnamese]
+            assertNotNull("Unexpected target meaning: ${cloze.targetMeaningVietnamese}", expected)
+            assertEquals(expected!!.first, cloze.sentenceWithBlank)
+            assertEquals(expected.second, cloze.sentenceVietnamese)
+            assertTrue(cloze.senseSelection?.isAtomicActive == true)
+            assertEquals(2, cloze.senseSelection?.otherSenses?.size)
+            seenMeanings += cloze.targetMeaningVietnamese
+        }
+        assertEquals(expectedPairs.keys, seenMeanings)
+    }
+
+    @Test
+    fun `MultipleChoice excludes distractors overlapping with any primary or secondary sense of target word`() {
+        val target = samplePolysemousPiano(id = 400L)
+        val conflictingProgetto = wordWithDetails(
+            id = 401L,
+            italianWord = "progetto",
+            article = "il",
+            partOfSpeech = "sostantivo",
+            meaningVi = "kế hoạch"
+        )
+        val conflictingLentamente = wordWithDetails(
+            id = 402L,
+            italianWord = "lentamente",
+            article = null,
+            partOfSpeech = "avverbio",
+            meaningVi = "chậm rãi"
+        )
+        val safe1 = wordWithDetails(id = 403L, italianWord = "tavolo", article = "il", partOfSpeech = "sostantivo", meaningVi = "cái bàn")
+        val safe2 = wordWithDetails(id = 404L, italianWord = "libro", article = "il", partOfSpeech = "sostantivo", meaningVi = "quyển sách")
+        val safe3 = wordWithDetails(id = 405L, italianWord = "sedia", article = "la", partOfSpeech = "sostantivo", meaningVi = "cái ghế")
+
+        val pool = listOf(target, conflictingProgetto, conflictingLentamente, safe1, safe2, safe3)
+
+        // Check across all 3 rotating senses
+        for (seed in 0..2) {
+            val mc = ExerciseEngine.buildMultipleChoice(
+                target = target,
+                allWords = pool,
+                random = Random(seed),
+                atomicSensePrompts = true,
+                reviewSeed = seed
+            )
+            assertNotNull(mc)
+            assertEquals(4, mc!!.options.size)
+            assertTrue(mc.senseSelection?.isAtomicActive == true)
+            assertFalse("Distractor 'il progetto' overlaps with secondary sense 'kế hoạch'", "il progetto" in mc.options)
+            assertFalse("Distractor 'lentamente' overlaps with secondary sense 'chậm rãi'", "lentamente" in mc.options)
+            assertTrue(mc.promptVietnamese in setOf("tầng lầu", "kế hoạch", "chậm rãi"))
+        }
+    }
+
+    @Test
+    fun `single-sense words show no Nghia 1 slash 1 badge and disabling atomicSensePrompts returns full meaning`() {
+        val singleSenseWord = wordWithDetails(
+            id = 410L,
+            italianWord = "mela",
+            article = "la",
+            partOfSpeech = "sostantivo",
+            meaningVi = "quả táo",
+            examplesJson = """[{"italian":"Mangio la mela rossa.","vietnamese":"Tôi ăn quả táo đỏ."}]""",
+            sensesJson = "[]"
+        )
+
+        val singleDirect = ExerciseEngine.buildDirectTyping(
+            word = singleSenseWord.word,
+            atomicSensePrompts = true,
+            reviewSeed = 2
+        )
+        assertFalse(singleDirect.senseSelection?.isAtomicActive == true)
+        assertNull(singleDirect.senseSelection?.buildBadgeLabel())
+        assertEquals("quả táo", singleDirect.promptVietnamese)
+
+        // Polysemous word with atomicSensePrompts = false falls back to combined word.meaningVi
+        val piano = samplePolysemousPiano(id = 411L)
+        val disabledDirect = ExerciseEngine.buildDirectTyping(
+            word = piano.word,
+            atomicSensePrompts = false,
+            reviewSeed = 1
+        )
+        assertFalse(disabledDirect.senseSelection?.isAtomicActive == true)
+        assertNull(disabledDirect.senseSelection?.buildBadgeLabel())
+        assertEquals("tầng lầu, kế hoạch, chậm rãi", disabledDirect.promptVietnamese)
+
+        val disabledCloze = ExerciseEngine.buildClozeTyping(
+            word = piano.word,
+            atomicSensePrompts = false,
+            reviewSeed = 1
+        )
+        assertNotNull(disabledCloze)
+        assertFalse(disabledCloze!!.senseSelection?.isAtomicActive == true)
+        assertNull(disabledCloze.senseSelection?.buildBadgeLabel())
+        assertEquals("tầng lầu, kế hoạch, chậm rãi", disabledCloze.targetMeaningVietnamese)
+    }
 }

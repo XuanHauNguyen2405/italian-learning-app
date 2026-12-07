@@ -180,6 +180,9 @@ fun SettingsScreen(
         onToggleRequireCorrectionOnTypingError = { enabled ->
             reminderPreferences.setRequireCorrectionOnTypingError(enabled)
         },
+        onToggleAtomicSensePrompts = { enabled ->
+            reminderPreferences.setAtomicSensePromptsEnabled(enabled)
+        },
         onToggleNotifications = { enabled ->
             reminderPreferences.setNotificationsEnabled(enabled)
             SrsNotificationCoordinator.syncAsync(context)
@@ -448,6 +451,7 @@ fun SettingsScreenContent(
     onSelectDailyReviewLimit: (Int) -> Unit = {},
     onSelectDesiredRetention: (Double) -> Unit = {},
     onToggleRequireCorrectionOnTypingError: (Boolean) -> Unit = {},
+    onToggleAtomicSensePrompts: (Boolean) -> Unit = {},
     onToggleNotifications: (Boolean) -> Unit,
     onToggleLiveCountdown: (Boolean) -> Unit,
     onToggleKengSound: (Boolean) -> Unit,
@@ -528,11 +532,13 @@ fun SettingsScreenContent(
                     dailyReviewLimit = reminderSettings.dailyReviewLimit,
                     desiredRetention = reminderSettings.desiredRetention,
                     requireCorrectionOnTypingError = reminderSettings.requireCorrectionOnTypingError,
+                    atomicSensePrompts = reminderSettings.atomicSensePrompts,
                     onToggleDarkTheme = onToggleDarkTheme,
                     onSelectStudyMode = onSelectStudyMode,
                     onSelectDailyReviewLimit = onSelectDailyReviewLimit,
                     onSelectDesiredRetention = onSelectDesiredRetention,
-                    onToggleRequireCorrectionOnTypingError = onToggleRequireCorrectionOnTypingError
+                    onToggleRequireCorrectionOnTypingError = onToggleRequireCorrectionOnTypingError,
+                    onToggleAtomicSensePrompts = onToggleAtomicSensePrompts
                 )
 
                 AiConfigSection(
