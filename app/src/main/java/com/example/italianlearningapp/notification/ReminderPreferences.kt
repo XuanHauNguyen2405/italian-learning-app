@@ -40,7 +40,11 @@ data class ReminderSettings(
     val dailyBonusQuota: Int = 0,
     val desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
     val requireCorrectionOnTypingError: Boolean = true,
-    val atomicSensePrompts: Boolean = true
+    val atomicSensePrompts: Boolean = true,
+    val audioReviewDirection: String = DEFAULT_AUDIO_REVIEW_DIRECTION,
+    val audioThinkPauseSeconds: Int = DEFAULT_AUDIO_THINK_PAUSE_SECONDS,
+    val audioSpeechRate: Float = DEFAULT_AUDIO_SPEECH_RATE,
+    val audioIncludeExample: Boolean = true
 ) {
     val isDailyLimitUnlimited: Boolean
         get() = dailyReviewLimit <= 0
@@ -75,6 +79,13 @@ data class ReminderSettings(
             DesiredRetentionPreset(0.92, "92% (Chắc)"),
             DesiredRetentionPreset(0.95, "95% (Sâu)")
         )
+        const val AUDIO_DIRECTION_VI_TO_IT = "VI_TO_IT"
+        const val AUDIO_DIRECTION_IT_TO_VI = "IT_TO_VI"
+        const val DEFAULT_AUDIO_REVIEW_DIRECTION = AUDIO_DIRECTION_VI_TO_IT
+        const val DEFAULT_AUDIO_THINK_PAUSE_SECONDS = 4
+        val AUDIO_THINK_PAUSE_OPTIONS = listOf(3, 4, 5, 7)
+        const val DEFAULT_AUDIO_SPEECH_RATE = 0.90f
+        val AUDIO_SPEECH_RATE_OPTIONS = listOf(0.75f, 0.90f, 1.0f)
     }
 }
 
@@ -262,6 +273,71 @@ class ReminderPreferences internal constructor(
 
     fun setAtomicSensePromptsEnabled(enabled: Boolean) {
         storage.edit { putBoolean(KEY_ATOMIC_SENSE_PROMPTS, enabled) }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    // -------------------------------------------------------------------------
+    // Hands-Free Audio Review Preferences (v1.4.0)
+    // -------------------------------------------------------------------------
+
+    fun getAudioReviewDirection(): String {
+        val raw = storage.getString(
+            KEY_AUDIO_REVIEW_DIRECTION,
+            ReminderSettings.DEFAULT_AUDIO_REVIEW_DIRECTION
+        )
+        return when (raw) {
+            ReminderSettings.AUDIO_DIRECTION_IT_TO_VI -> ReminderSettings.AUDIO_DIRECTION_IT_TO_VI
+            else -> ReminderSettings.AUDIO_DIRECTION_VI_TO_IT
+        }
+    }
+
+    fun setAudioReviewDirection(direction: String) {
+        val sanitized = when (direction) {
+            ReminderSettings.AUDIO_DIRECTION_IT_TO_VI -> ReminderSettings.AUDIO_DIRECTION_IT_TO_VI
+            else -> ReminderSettings.AUDIO_DIRECTION_VI_TO_IT
+        }
+        storage.edit { putString(KEY_AUDIO_REVIEW_DIRECTION, sanitized) }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    fun getAudioThinkPauseSeconds(): Int {
+        val raw = storage.getInt(
+            KEY_AUDIO_THINK_PAUSE_SECONDS,
+            ReminderSettings.DEFAULT_AUDIO_THINK_PAUSE_SECONDS
+        )
+        return if (raw in ReminderSettings.AUDIO_THINK_PAUSE_OPTIONS) {
+            raw
+        } else {
+            ReminderSettings.DEFAULT_AUDIO_THINK_PAUSE_SECONDS
+        }
+    }
+
+    fun setAudioThinkPauseSeconds(seconds: Int) {
+        val sanitized = if (seconds in ReminderSettings.AUDIO_THINK_PAUSE_OPTIONS) {
+            seconds
+        } else {
+            ReminderSettings.DEFAULT_AUDIO_THINK_PAUSE_SECONDS
+        }
+        storage.edit { putInt(KEY_AUDIO_THINK_PAUSE_SECONDS, sanitized) }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    fun getAudioSpeechRate(): Float {
+        val raw = storage.getString(KEY_AUDIO_SPEECH_RATE, null)?.toFloatOrNull()
+        return raw?.coerceIn(0.6f, 1.3f) ?: ReminderSettings.DEFAULT_AUDIO_SPEECH_RATE
+    }
+
+    fun setAudioSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.6f, 1.3f)
+        storage.edit { putString(KEY_AUDIO_SPEECH_RATE, clamped.toString()) }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    fun isAudioIncludeExample(): Boolean =
+        storage.getBoolean(KEY_AUDIO_INCLUDE_EXAMPLE, true)
+
+    fun setAudioIncludeExample(include: Boolean) {
+        storage.edit { putBoolean(KEY_AUDIO_INCLUDE_EXAMPLE, include) }
         _settings.value = readSettings(clockMillisProvider())
     }
 
@@ -481,6 +557,10 @@ class ReminderPreferences internal constructor(
         val desiredRetention = getDesiredRetention()
         val requireCorrectionOnTypingError = isRequireCorrectionOnTypingError()
         val atomicSensePrompts = isAtomicSensePromptsEnabled()
+        val audioReviewDirection = getAudioReviewDirection()
+        val audioThinkPauseSeconds = getAudioThinkPauseSeconds()
+        val audioSpeechRate = getAudioSpeechRate()
+        val audioIncludeExample = isAudioIncludeExample()
 
         return ReminderSettings(
             notificationsEnabled = enabled,
@@ -496,7 +576,11 @@ class ReminderPreferences internal constructor(
             dailyBonusQuota = bonusQuota,
             desiredRetention = desiredRetention,
             requireCorrectionOnTypingError = requireCorrectionOnTypingError,
-            atomicSensePrompts = atomicSensePrompts
+            atomicSensePrompts = atomicSensePrompts,
+            audioReviewDirection = audioReviewDirection,
+            audioThinkPauseSeconds = audioThinkPauseSeconds,
+            audioSpeechRate = audioSpeechRate,
+            audioIncludeExample = audioIncludeExample
         )
     }
 
@@ -525,6 +609,10 @@ class ReminderPreferences internal constructor(
         private const val KEY_REQUIRE_CORRECTION_ON_TYPING_ERROR =
             "require_correction_on_typing_error"
         private const val KEY_ATOMIC_SENSE_PROMPTS = "atomic_sense_prompts"
+        private const val KEY_AUDIO_REVIEW_DIRECTION = "audio_review_direction"
+        private const val KEY_AUDIO_THINK_PAUSE_SECONDS = "audio_think_pause_seconds"
+        private const val KEY_AUDIO_SPEECH_RATE = "audio_speech_rate"
+        private const val KEY_AUDIO_INCLUDE_EXAMPLE = "audio_include_example"
         private const val KEY_HAS_CLEANED_DUPLICATE_ARTICLES =
             "has_cleaned_duplicate_articles"
         private const val KEY_ARTICLE_CLEANUP_VERSION =

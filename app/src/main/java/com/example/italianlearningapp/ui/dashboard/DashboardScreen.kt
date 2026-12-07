@@ -95,6 +95,7 @@ fun DashboardScreen(
     onStartStudy: () -> Unit,
     onStartRescueStudy: () -> Unit = {},
     onStartQuickPractice: () -> Unit = {},
+    onStartAudioReview: () -> Unit = {},
     onAddDailyBonusQuota: () -> Unit = {},
     onSelectMemoryLevel: (MemoryLevel) -> Unit,
     onGoToNotebook: () -> Unit,
@@ -126,6 +127,7 @@ fun DashboardScreen(
         onStartStudy = onStartStudy,
         onStartRescueStudy = onStartRescueStudy,
         onStartQuickPractice = onStartQuickPractice,
+        onStartAudioReview = onStartAudioReview,
         onAddDailyBonusQuota = onAddDailyBonusQuota,
         onSelectMemoryLevel = onSelectMemoryLevel,
         onGoToNotebook = onGoToNotebook,
@@ -161,6 +163,7 @@ fun DashboardScreenContent(
     isDailyGoalReached: Boolean = false,
     nextDailyResetAt: Long? = null,
     onStartQuickPractice: () -> Unit = {},
+    onStartAudioReview: () -> Unit = {},
     onAddDailyBonusQuota: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -218,6 +221,7 @@ fun DashboardScreenContent(
             countdownStateFlow = countdownStateFlow,
             onStartStudy = onStartStudy,
             onStartQuickPractice = onStartQuickPractice,
+            onStartAudioReview = onStartAudioReview,
             onAddDailyBonusQuota = onAddDailyBonusQuota,
             onGoToNotebook = onGoToNotebook,
             onSeedSampleWords = onSeedSampleWords
@@ -817,6 +821,7 @@ private fun GoldenTimeCalloutCard(
     countdownStateFlow: StateFlow<CountdownTickerUiState>,
     onStartStudy: () -> Unit,
     onStartQuickPractice: () -> Unit,
+    onStartAudioReview: () -> Unit,
     onAddDailyBonusQuota: () -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit
@@ -927,6 +932,11 @@ private fun GoldenTimeCalloutCard(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
+
+                        AudioReviewEntryButton(
+                            enabled = totalCount > 0,
+                            onClick = onStartAudioReview
+                        )
                     }
                 }
             }
@@ -1041,6 +1051,11 @@ private fun GoldenTimeCalloutCard(
                             }
                         }
 
+                        AudioReviewEntryButton(
+                            enabled = totalCount > 0,
+                            onClick = onStartAudioReview
+                        )
+
                         ChunkyButton(
                             onClick = onGoToNotebook,
                             containerColor = colors.sunnyYellow,
@@ -1135,6 +1150,11 @@ private fun GoldenTimeCalloutCard(
                             }
                         }
 
+                        AudioReviewEntryButton(
+                            enabled = totalCount > 0,
+                            onClick = onStartAudioReview
+                        )
+
                         ChunkyButton(
                             onClick = onGoToNotebook,
                             containerColor = colors.sunnyYellow,
@@ -1224,10 +1244,51 @@ private fun GoldenTimeCalloutCard(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+
+                        AudioReviewEntryButton(
+                            enabled = false,
+                            onClick = onStartAudioReview
+                        )
+                        Text(
+                            text = "Thêm ít nhất 1 từ vào Sổ từ để bật Nghe – Nhẩm rảnh tay",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AudioReviewEntryButton(
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = AppTheme.colors
+    val accent = if (enabled) colors.warmOrange else colors.textMuted
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        border = BorderStroke(1.6.dp, accent.copy(alpha = if (enabled) 0.72f else 0.35f)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = colors.cardSurface.copy(alpha = if (enabled) 0.92f else 0.55f),
+            contentColor = accent,
+            disabledContainerColor = colors.elevatedSurface.copy(alpha = 0.6f),
+            disabledContentColor = colors.textMuted
+        ),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+    ) {
+        Text(
+            text = "🎧 Nghe – Nhẩm rảnh tay",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.ExtraBold
+        )
     }
 }
 

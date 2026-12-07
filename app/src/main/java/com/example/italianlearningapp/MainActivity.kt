@@ -47,6 +47,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.italianlearningapp.audio.AndroidAudioReviewSpeaker
 import com.example.italianlearningapp.data.local.AppDatabase
 import com.example.italianlearningapp.data.local.StudyStreakPreferences
 import com.example.italianlearningapp.data.remote.AiConfigPreferences
@@ -56,6 +57,8 @@ import com.example.italianlearningapp.notification.ReminderPreferences
 import com.example.italianlearningapp.notification.ReviewNotificationHelper
 import com.example.italianlearningapp.notification.SrsNotificationCoordinator
 import com.example.italianlearningapp.notification.StudySessionState
+import com.example.italianlearningapp.ui.audio.AudioReviewScreen
+import com.example.italianlearningapp.ui.audio.AudioReviewViewModel
 import com.example.italianlearningapp.ui.dashboard.DashboardScreen
 import com.example.italianlearningapp.ui.home.HomeScreen
 import com.example.italianlearningapp.ui.onboarding.PermissionOnboardingScreen
@@ -150,7 +153,8 @@ class MainActivity : ComponentActivity() {
                 SrsNotificationCoordinator.syncAsync(applicationContext, isAlarmTrigger = false)
             },
             studyModeProvider = { reminderPreferences.getStudyMode() },
-            onStudyModeChanged = { mode -> reminderPreferences.setStudyMode(mode) }
+            onStudyModeChanged = { mode -> reminderPreferences.setStudyMode(mode) },
+            audioReviewSpeakerFactory = { AndroidAudioReviewSpeaker(applicationContext) }
         )
 
         setContent {
@@ -228,6 +232,7 @@ private fun ItalianLearningAppRoot(
     val scope = rememberCoroutineScope()
     val homeViewModel: HomeViewModel = viewModel(factory = viewModelFactory)
     val studyViewModel: StudyViewModel = viewModel(factory = viewModelFactory)
+    val audioReviewViewModel: AudioReviewViewModel = viewModel(factory = viewModelFactory)
     val ttsManager = rememberItalianTtsManager()
 
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
@@ -246,6 +251,7 @@ private fun ItalianLearningAppRoot(
 
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
     var isStudying by rememberSaveable { mutableStateOf(false) }
+    var isAudioReviewing by rememberSaveable { mutableStateOf(false) }
     var isPracticeOnlySession by rememberSaveable { mutableStateOf(false) }
     var isRescueOnlySession by rememberSaveable { mutableStateOf(false) }
     var primerWordIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
@@ -256,6 +262,10 @@ private fun ItalianLearningAppRoot(
         if (launch != null) {
             showPermissionOnboarding = false
             returnToStudyFromSettings = false
+            if (isAudioReviewing) {
+                audioReviewViewModel.stopPlayback()
+                isAudioReviewing = false
+            }
             isPracticeOnlySession = false
             isRescueOnlySession = launch.rescueOnly
             primerWordIds = emptyList()
@@ -344,8 +354,13 @@ private fun ItalianLearningAppRoot(
         return
     }
 
-    BackHandler(enabled = isStudying || selectedTab != MainTab.DASHBOARD) {
+    BackHandler(enabled = isStudying || isAudioReviewing || selectedTab != MainTab.DASHBOARD) {
         when {
+            isAudioReviewing -> {
+                audioReviewViewModel.stopPlayback()
+                isAudioReviewing = false
+            }
+
             isStudying -> {
                 studyViewModel.finalizeSessionIfNeeded()
                 ttsManager.stop()
@@ -367,7 +382,15 @@ private fun ItalianLearningAppRoot(
         }
     }
 
-    if (isStudying) {
+    if (isAudioReviewing) {
+        AudioReviewScreen(
+            viewModel = audioReviewViewModel,
+            onNavigateBack = {
+                audioReviewViewModel.stopPlayback()
+                isAudioReviewing = false
+            }
+        )
+    } else if (isStudying) {
         StudyScreen(
             viewModel = studyViewModel,
             isPracticeOnly = isPracticeOnlySession,
@@ -468,6 +491,13 @@ private fun ItalianLearningAppRoot(
                                 isRescueOnlySession = false
                                 primerWordIds = emptyList()
                                 isStudying = true
+                            },
+                            onStartAudioReview = {
+                                if (homeUiState.totalCount > 0) {
+                                    ttsManager.stop()
+                                    returnToStudyFromSettings = false
+                                    isAudioReviewing = true
+                                }
                             },
                             onAddDailyBonusQuota = {
                                 homeViewModel.addDailyBonusQuota(ReminderPreferences.DEFAULT_BONUS_QUOTA)
