@@ -248,6 +248,7 @@ private fun ItalianLearningAppRoot(
     var isStudying by rememberSaveable { mutableStateOf(false) }
     var isPracticeOnlySession by rememberSaveable { mutableStateOf(false) }
     var isRescueOnlySession by rememberSaveable { mutableStateOf(false) }
+    var primerWordIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
     var returnToStudyFromSettings by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(pendingStudyLaunch) {
@@ -257,6 +258,7 @@ private fun ItalianLearningAppRoot(
             returnToStudyFromSettings = false
             isPracticeOnlySession = false
             isRescueOnlySession = launch.rescueOnly
+            primerWordIds = emptyList()
             isStudying = true
             onConsumeOpenStudyRequest()
         }
@@ -350,6 +352,7 @@ private fun ItalianLearningAppRoot(
                 isStudying = false
                 isPracticeOnlySession = false
                 isRescueOnlySession = false
+                primerWordIds = emptyList()
                 streakPreferences.refresh()
             }
 
@@ -369,6 +372,10 @@ private fun ItalianLearningAppRoot(
             viewModel = studyViewModel,
             isPracticeOnly = isPracticeOnlySession,
             rescueOnly = isRescueOnlySession,
+            primerWordIds = primerWordIds,
+            onPrimerCompleted = {
+                homeViewModel.clearRecentlyAddedPrimer()
+            },
             existingWordsByNormalizedKey = homeUiState.wordsByNormalizedKey,
             queuedRelatedNormalizedKeys = homeUiState.queuedRelatedNormalizedKeys,
             onEnqueueRelatedWord = { suggestion ->
@@ -389,6 +396,7 @@ private fun ItalianLearningAppRoot(
                 isStudying = false
                 isPracticeOnlySession = false
                 isRescueOnlySession = false
+                primerWordIds = emptyList()
                 streakPreferences.refresh()
             },
             onOpenAiSettings = {
@@ -444,18 +452,21 @@ private fun ItalianLearningAppRoot(
                                 returnToStudyFromSettings = false
                                 isPracticeOnlySession = false
                                 isRescueOnlySession = false
+                                primerWordIds = emptyList()
                                 isStudying = true
                             },
                             onStartRescueStudy = {
                                 returnToStudyFromSettings = false
                                 isPracticeOnlySession = false
                                 isRescueOnlySession = true
+                                primerWordIds = emptyList()
                                 isStudying = true
                             },
                             onStartQuickPractice = {
                                 returnToStudyFromSettings = false
                                 isPracticeOnlySession = true
                                 isRescueOnlySession = false
+                                primerWordIds = emptyList()
                                 isStudying = true
                             },
                             onAddDailyBonusQuota = {
@@ -486,6 +497,15 @@ private fun ItalianLearningAppRoot(
                             },
                             onSpeakSentence = { sentence ->
                                 ttsManager.speakSentence(sentence)
+                            },
+                            onStartNewWordPrimer = { ids ->
+                                if (ids.isNotEmpty()) {
+                                    returnToStudyFromSettings = false
+                                    isPracticeOnlySession = true
+                                    isRescueOnlySession = false
+                                    primerWordIds = ids
+                                    isStudying = true
+                                }
                             }
                         )
                     }

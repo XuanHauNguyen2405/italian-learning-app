@@ -458,6 +458,29 @@ object ExerciseEngine {
     }
 
     /**
+     * Generates a lightweight, approachable early-retrieval primer exercise for brand-new words
+     * just added by the learner. Alternates quick Multiple Choice (when enough distractors exist)
+     * and hinted Direct Typing so freshly added words are reinforced immediately without heavy
+     * multi-tense drills.
+     */
+    fun generatePrimerExercise(
+        target: WordWithDetails,
+        allWords: List<WordWithDetails>,
+        sessionIndex: Int = 0,
+        random: Random = Random.Default
+    ): StudyExercise {
+        val multipleChoice = buildMultipleChoice(target, allWords, random)
+        val preferMultipleChoice = sessionIndex % 2 == 0
+        return if (preferMultipleChoice && multipleChoice != null) {
+            multipleChoice
+        } else if (!preferMultipleChoice) {
+            buildDirectTyping(target.word)
+        } else {
+            buildDirectTyping(target.word)
+        }
+    }
+
+    /**
      * Generates an active-recall exercise for [target] according to [mode], SRS level,
      * [sessionIndex], and available offline data in [allWords].
      */

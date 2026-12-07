@@ -86,6 +86,7 @@ import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.conjugationVerbTitle
 import com.example.italianlearningapp.domain.defaultSelectedGender
 import com.example.italianlearningapp.domain.formatGenderDisplayWord
+import com.example.italianlearningapp.domain.practice.GradeResult
 import com.example.italianlearningapp.domain.practice.StudyExercise
 import com.example.italianlearningapp.domain.practice.StudyMode
 import com.example.italianlearningapp.domain.resolveGenderForms
@@ -112,6 +113,8 @@ fun StudyScreen(
     viewModel: StudyViewModel,
     isPracticeOnly: Boolean = false,
     rescueOnly: Boolean = false,
+    primerWordIds: List<Long> = emptyList(),
+    onPrimerCompleted: () -> Unit = {},
     onNavigateBack: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onSpeakWord: (String, String?) -> Unit,
@@ -124,8 +127,13 @@ fun StudyScreen(
     onSaveEditedWord: ((WordEntity, VerbConjugationEntity?) -> Unit)? = null,
     onDeleteWord: ((Long) -> Unit)? = null
 ) {
-    LaunchedEffect(isPracticeOnly, rescueOnly) {
-        viewModel.startSession(isPracticeOnly = isPracticeOnly, rescueOnly = rescueOnly)
+    LaunchedEffect(isPracticeOnly, rescueOnly, primerWordIds) {
+        viewModel.startSession(
+            isPracticeOnly = isPracticeOnly,
+            rescueOnly = rescueOnly,
+            primerWordIds = primerWordIds,
+            onPrimerCompleted = onPrimerCompleted
+        )
     }
 
     DisposableEffect(viewModel) {
@@ -152,6 +160,9 @@ fun StudyScreen(
         onFlipCard = viewModel::flipCard,
         onRateCard = viewModel::rateCurrentCard,
         onUndoSwipe = viewModel::undoLastSwipe,
+        onSubmitTypingAnswer = viewModel::submitTypingAnswer,
+        onSubmitCorrection = viewModel::submitCorrection,
+        onSkipCorrection = viewModel::skipCorrection,
         onSpeakWord = onSpeakWord,
         onSpeakWordSlow = onSpeakWordSlow,
         onSpeakSentence = onSpeakSentence,
@@ -246,6 +257,9 @@ fun StudyScreenContent(
     onOpenConjugation: () -> Unit,
     onOpenAiDialog: () -> Unit,
     onSelectStudyMode: (StudyMode) -> Unit = {},
+    onSubmitTypingAnswer: (String) -> GradeResult? = { null },
+    onSubmitCorrection: (String) -> GradeResult? = { null },
+    onSkipCorrection: () -> Unit = {},
     existingWordsByNormalizedKey: Map<String, WordWithDetails> = emptyMap(),
     queuedRelatedNormalizedKeys: Set<String> = emptySet(),
     onOpenExistingRelatedWord: (WordWithDetails) -> Unit = {},
@@ -276,7 +290,16 @@ fun StudyScreenContent(
                 onUndo = if (!uiState.isPracticeOnly) onUndoSwipe else null
             )
 
-            if (uiState.isPracticeOnly) {
+            if (uiState.isPrimerMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    NewWordPrimerBanner()
+                }
+            } else if (uiState.isPracticeOnly) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -308,7 +331,7 @@ fun StudyScreenContent(
                 }
             }
 
-            if (!uiState.isLoading && uiState.currentCard != null) {
+            if (!uiState.isLoading && uiState.currentCard != null && !uiState.isPrimerMode) {
                 StudyModeSegmentedBar(
                     selectedMode = uiState.studyMode,
                     onSelectMode = onSelectStudyMode,
@@ -335,6 +358,7 @@ fun StudyScreenContent(
                         completedCount = uiState.completedCount,
                         currentStreak = uiState.currentStreak,
                         isPracticeOnly = uiState.isPracticeOnly,
+                        isPrimerMode = uiState.isPrimerMode,
                         practiceCorrectCount = uiState.practiceCorrectCount,
                         onBackDashboard = onNavigateBack,
                         modifier = Modifier
@@ -364,6 +388,14 @@ fun StudyScreenContent(
                         onSpeakWord = onSpeakWord,
                         onSpeakSentence = onSpeakSentence,
                         onOpenWordDetail = { onOpenExistingRelatedWord(card) },
+                        typingGradeResult = uiState.lastTypingGradeResult,
+                        typingDiff = uiState.lastTypingDiff,
+                        awaitingCorrection = uiState.awaitingCorrection,
+                        correctionCompleted = uiState.correctionCompleted,
+                        correctionAttemptError = uiState.correctionAttemptError,
+                        onSubmitTypingAnswer = onSubmitTypingAnswer,
+                        onSubmitCorrection = onSubmitCorrection,
+                        onSkipCorrection = onSkipCorrection,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -726,6 +758,7 @@ private fun StudyCelebrationState(
     completedCount: Int,
     currentStreak: Int,
     isPracticeOnly: Boolean = false,
+    isPrimerMode: Boolean = false,
     practiceCorrectCount: Int = 0,
     onBackDashboard: () -> Unit,
     modifier: Modifier = Modifier
@@ -779,6 +812,7 @@ private fun StudyCelebrationState(
 
         Text(
             text = when {
+                isPrimerMode -> "Đã chốt nhanh $completedCount từ mới!"
                 isPracticeOnly -> "Hoàn thành luyện nhanh!"
                 completedCount > 0 -> "Tuyệt vời! Bạn đã hoàn thành Thời điểm vàng!"
                 else -> "Không có từ nào đến hạn ôn tập!"
@@ -793,6 +827,8 @@ private fun StudyCelebrationState(
 
         Text(
             text = when {
+                isPrimerMode ->
+                    "Gợi nhớ sớm ngay sau khi thêm từ giúp bạn nhớ sâu hơn ($practiceCorrectCount/$completedCount đúng). Lịch ôn tập SRS vẫn giữ nguyên!"
                 isPracticeOnly ->
                     "Bạn vừa luyện tập $completedCount từ ($practiceCorrectCount/$completedCount đúng). Lịch ôn tập SRS của bạn vẫn giữ nguyên!"
                 completedCount > 0 ->
@@ -883,7 +919,7 @@ private fun StudyCelebrationState(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = "Về màn hình Ôn tập",
+                text = if (isPrimerMode) "Quay lại Sổ từ" else "Về màn hình Ôn tập",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.ExtraBold
             )

@@ -38,7 +38,8 @@ data class ReminderSettings(
     val dailyReviewedDate: String = "",
     val dailyReviewedWordIds: Set<Long> = emptySet(),
     val dailyBonusQuota: Int = 0,
-    val desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION
+    val desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
+    val requireCorrectionOnTypingError: Boolean = true
 ) {
     val isDailyLimitUnlimited: Boolean
         get() = dailyReviewLimit <= 0
@@ -236,6 +237,18 @@ class ReminderPreferences internal constructor(
     fun setDesiredRetention(retention: Double) {
         val clamped = SrsScheduler.clampDesiredRetention(retention)
         storage.edit { putString(KEY_DESIRED_RETENTION, clamped.toString()) }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    // -------------------------------------------------------------------------
+    // Active Error Correction on Typing Exercises
+    // -------------------------------------------------------------------------
+
+    fun isRequireCorrectionOnTypingError(): Boolean =
+        storage.getBoolean(KEY_REQUIRE_CORRECTION_ON_TYPING_ERROR, true)
+
+    fun setRequireCorrectionOnTypingError(enabled: Boolean) {
+        storage.edit { putBoolean(KEY_REQUIRE_CORRECTION_ON_TYPING_ERROR, enabled) }
         _settings.value = readSettings(clockMillisProvider())
     }
 
@@ -453,6 +466,7 @@ class ReminderPreferences internal constructor(
         val reviewedIds = readStoredReviewedWordIds()
         val bonusQuota = storage.getInt(KEY_DAILY_BONUS_QUOTA, 0).coerceAtLeast(0)
         val desiredRetention = getDesiredRetention()
+        val requireCorrectionOnTypingError = isRequireCorrectionOnTypingError()
 
         return ReminderSettings(
             notificationsEnabled = enabled,
@@ -466,7 +480,8 @@ class ReminderPreferences internal constructor(
             dailyReviewedDate = todayKey,
             dailyReviewedWordIds = reviewedIds,
             dailyBonusQuota = bonusQuota,
-            desiredRetention = desiredRetention
+            desiredRetention = desiredRetention,
+            requireCorrectionOnTypingError = requireCorrectionOnTypingError
         )
     }
 
@@ -492,6 +507,8 @@ class ReminderPreferences internal constructor(
         private const val KEY_DAILY_REVIEWED_WORD_IDS = "daily_reviewed_word_ids"
         private const val KEY_DAILY_BONUS_QUOTA = "daily_bonus_quota"
         private const val KEY_DESIRED_RETENTION = "fsrs_desired_retention"
+        private const val KEY_REQUIRE_CORRECTION_ON_TYPING_ERROR =
+            "require_correction_on_typing_error"
         private const val KEY_HAS_CLEANED_DUPLICATE_ARTICLES =
             "has_cleaned_duplicate_articles"
         private const val KEY_ARTICLE_CLEANUP_VERSION =

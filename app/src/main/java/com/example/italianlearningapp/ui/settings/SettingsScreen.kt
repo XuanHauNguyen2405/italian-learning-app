@@ -177,6 +177,9 @@ fun SettingsScreen(
         onSelectDesiredRetention = { retention ->
             reminderPreferences.setDesiredRetention(retention)
         },
+        onToggleRequireCorrectionOnTypingError = { enabled ->
+            reminderPreferences.setRequireCorrectionOnTypingError(enabled)
+        },
         onToggleNotifications = { enabled ->
             reminderPreferences.setNotificationsEnabled(enabled)
             SrsNotificationCoordinator.syncAsync(context)
@@ -444,6 +447,7 @@ fun SettingsScreenContent(
     onSelectStudyMode: (StudyMode) -> Unit = {},
     onSelectDailyReviewLimit: (Int) -> Unit = {},
     onSelectDesiredRetention: (Double) -> Unit = {},
+    onToggleRequireCorrectionOnTypingError: (Boolean) -> Unit = {},
     onToggleNotifications: (Boolean) -> Unit,
     onToggleLiveCountdown: (Boolean) -> Unit,
     onToggleKengSound: (Boolean) -> Unit,
@@ -523,10 +527,12 @@ fun SettingsScreenContent(
                     studyMode = reminderSettings.studyMode,
                     dailyReviewLimit = reminderSettings.dailyReviewLimit,
                     desiredRetention = reminderSettings.desiredRetention,
+                    requireCorrectionOnTypingError = reminderSettings.requireCorrectionOnTypingError,
                     onToggleDarkTheme = onToggleDarkTheme,
                     onSelectStudyMode = onSelectStudyMode,
                     onSelectDailyReviewLimit = onSelectDailyReviewLimit,
-                    onSelectDesiredRetention = onSelectDesiredRetention
+                    onSelectDesiredRetention = onSelectDesiredRetention,
+                    onToggleRequireCorrectionOnTypingError = onToggleRequireCorrectionOnTypingError
                 )
 
                 AiConfigSection(

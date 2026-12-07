@@ -33,7 +33,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -109,9 +111,11 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onSpeakWord: (String, String?) -> Unit,
     onSpeakSentence: (String) -> Unit = { onSpeakWord(it, null) },
+    onStartNewWordPrimer: (List<Long>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val recentlyAddedWordIds by viewModel.recentlyAddedWordIds.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedWordForEdit by remember { mutableStateOf<WordWithDetails?>(null) }
@@ -128,6 +132,7 @@ fun HomeScreen(
 
     HomeScreenContent(
         uiState = uiState,
+        recentlyAddedCount = recentlyAddedWordIds.size,
         snackbarHostState = snackbarHostState,
         onSearchQueryChange = viewModel::onSearchQueryChange,
         onFilterChange = viewModel::onFilterChange,
@@ -147,6 +152,12 @@ fun HomeScreen(
                 missingConjugationTarget = item
             }
         },
+        onStartNewWordPrimer = {
+            if (recentlyAddedWordIds.isNotEmpty()) {
+                onStartNewWordPrimer(recentlyAddedWordIds)
+            }
+        },
+        onDismissNewWordPrimer = viewModel::dismissRecentlyAddedPrimer,
         modifier = modifier
     )
 
@@ -277,6 +288,9 @@ fun HomeScreenContent(
     onCancelBatchEnrichment: () -> Unit = {},
     onEnrichSingleWord: (Long) -> Unit = {},
     onOpenConjugation: (WordWithDetails) -> Unit = {},
+    recentlyAddedCount: Int = 0,
+    onStartNewWordPrimer: () -> Unit = {},
+    onDismissNewWordPrimer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = AppTheme.colors
@@ -316,6 +330,18 @@ fun HomeScreenContent(
                         color = colors.textSecondary
                     )
                 }
+            }
+
+            // Non-intrusive Early Retrieval Primer banner for newly added words in this session
+            if (recentlyAddedCount > 0) {
+                NewWordPrimerPromptBanner(
+                    count = recentlyAddedCount,
+                    onStartPrimer = onStartNewWordPrimer,
+                    onDismiss = onDismissNewWordPrimer,
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 10.dp)
+                )
             }
 
             // Compact non-blocking progress banner for background related-word importer
@@ -621,6 +647,70 @@ fun HomeScreenContent(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewWordPrimerPromptBanner(
+    count: Int,
+    onStartPrimer: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+    Surface(
+        color = colors.sunnyYellow.copy(alpha = 0.16f),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.3.dp, colors.sunnyYellowDepth.copy(alpha = 0.55f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Bolt,
+                contentDescription = null,
+                tint = colors.warmOrange,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = "⚡ Chốt nhanh $count từ vừa thêm",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                onClick = onStartPrimer,
+                color = colors.primaryGreen,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    text = "Kiểm tra ngay",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = OnActionGreen,
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Ẩn gợi ý kiểm tra nhanh",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
     }

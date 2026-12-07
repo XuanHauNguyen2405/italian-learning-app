@@ -412,8 +412,80 @@ class HomeViewModelTest {
             uiJob.cancel()
         }
 
+    @Test
+    fun `recentlyAddedWordIds tracks newly created words, removes deleted words, and clears on dismiss or primer completion`() =
+        runTest(testDispatcher) {
+            val dao = FakeWordDao(emptyList())
+            val viewModel = HomeViewModel(
+                repository = WordRepository(wordDao = dao),
+                clockMillisProvider = { 1_770_000_000_000L }
+            )
+
+            assertEquals(emptyList<Long>(), viewModel.recentlyAddedWordIds.value)
+
+            // Creating 2 new words appends their IDs in order
+            viewModel.saveManualWord(
+                WordEntity(
+                    id = 0L,
+                    italianWord = "stazione",
+                    article = "la",
+                    partOfSpeech = "sostantivo",
+                    meaningVi = "nhà ga"
+                )
+            )
+            viewModel.saveManualWord(
+                WordEntity(
+                    id = 0L,
+                    italianWord = "biglietto",
+                    article = "il",
+                    partOfSpeech = "sostantivo",
+                    meaningVi = "vé"
+                )
+            )
+            runCurrent()
+            assertEquals(listOf(100L, 101L), viewModel.recentlyAddedWordIds.value)
+
+            // Updating an existing word does NOT add a duplicate entry
+            viewModel.saveManualWord(
+                WordEntity(
+                    id = 100L,
+                    italianWord = "stazione",
+                    article = "la",
+                    partOfSpeech = "sostantivo",
+                    meaningVi = "nhà ga tàu"
+                )
+            )
+            runCurrent()
+            assertEquals(listOf(100L, 101L), viewModel.recentlyAddedWordIds.value)
+
+            // Deleting a pending word removes it from recentlyAddedWordIds
+            viewModel.deleteWord(100L)
+            runCurrent()
+            assertEquals(listOf(101L), viewModel.recentlyAddedWordIds.value)
+
+            // Clearing after primer completion empties the pending list
+            viewModel.clearRecentlyAddedPrimer()
+            assertEquals(emptyList<Long>(), viewModel.recentlyAddedWordIds.value)
+
+            // Dismissing also clears pending list
+            viewModel.saveManualWord(
+                WordEntity(
+                    id = 0L,
+                    italianWord = "treno",
+                    article = "il",
+                    partOfSpeech = "sostantivo",
+                    meaningVi = "tàu hỏa"
+                )
+            )
+            runCurrent()
+            assertEquals(listOf(102L), viewModel.recentlyAddedWordIds.value)
+            viewModel.dismissRecentlyAddedPrimer()
+            assertEquals(emptyList<Long>(), viewModel.recentlyAddedWordIds.value)
+        }
+
     private class FakeWordDao(initialWords: List<WordWithDetails>) : WordDao {
         private val wordsFlow = MutableStateFlow(initialWords)
+        private var nextWordId = 100L
 
         override fun getDueWords(now: Long): Flow<List<WordWithDetails>> =
             wordsFlow.map { list -> list.filter { it.srsProgress.nextReviewAt <= now } }
@@ -433,7 +505,8 @@ class HomeViewModelTest {
         override suspend fun getAllWordsOnce(): List<WordWithDetails> = wordsFlow.value
         override fun getWordById(wordId: Long): Flow<WordWithDetails?> =
             wordsFlow.map { list -> list.firstOrNull { it.word.id == wordId } }
-        override suspend fun insertWord(word: WordEntity): Long = word.id
+        override suspend fun insertWord(word: WordEntity): Long =
+            if (word.id > 0L) word.id else nextWordId++
         override suspend fun updateWord(word: WordEntity) = Unit
         override suspend fun deleteWordById(wordId: Long) = Unit
         override suspend fun insertVerbConjugation(conjugation: VerbConjugationEntity) = Unit

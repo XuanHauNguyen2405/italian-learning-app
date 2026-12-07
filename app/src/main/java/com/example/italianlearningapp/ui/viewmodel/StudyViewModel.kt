@@ -12,9 +12,13 @@ import com.example.italianlearningapp.domain.DailyReviewQueueSelector
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.SwipeIntervalPreview
+import com.example.italianlearningapp.domain.practice.AnswerGrader
 import com.example.italianlearningapp.domain.practice.ExerciseEngine
+import com.example.italianlearningapp.domain.practice.GradeResult
 import com.example.italianlearningapp.domain.practice.StudyExercise
 import com.example.italianlearningapp.domain.practice.StudyMode
+import com.example.italianlearningapp.domain.practice.TypingDiffHelper
+import com.example.italianlearningapp.domain.practice.TypingDiffResult
 import com.example.italianlearningapp.notification.DailyQuotaSnapshot
 import com.example.italianlearningapp.notification.ReminderPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +36,7 @@ data class StudyCardItem(
 data class StudyUiState(
     val isLoading: Boolean = true,
     val isPracticeOnly: Boolean = false,
+    val isPrimerMode: Boolean = false,
     val isRescueOnly: Boolean = false,
     val studyMode: StudyMode = StudyMode.MIXED,
     val currentExercise: StudyExercise = StudyExercise.Flashcard,
@@ -55,6 +60,13 @@ data class StudyUiState(
     ),
     val canUndo: Boolean = false,
     val hasSwipedFirstCard: Boolean = false,
+    val requireCorrectionOnTypingError: Boolean = true,
+    val lastTypingGradeResult: GradeResult? = null,
+    val lastWrongTypingInput: String = "",
+    val lastTypingDiff: TypingDiffResult? = null,
+    val awaitingCorrection: Boolean = false,
+    val correctionCompleted: Boolean = false,
+    val correctionAttemptError: String? = null,
     val showConjugationSheet: Boolean = false,
     val showAiDialog: Boolean = false,
     val showMissingApiKeyDialog: Boolean = false,
@@ -102,10 +114,59 @@ class StudyViewModel(
     private var sessionForgottenWordIds = emptySet<Long>()
     private var allWordsCache: List<WordWithDetails> = emptyList()
     private var exerciseRotationIndex: Int = 0
+    private var onPrimerCompletedCallback: (() -> Unit)? = null
+    private var primerCompletedNotified: Boolean = false
+
+    private data class TypingExerciseSpec(
+        val expectedAnswer: String,
+        val displayExpected: String,
+        val allowWithoutArticle: Boolean,
+        val isConjugation: Boolean
+    )
+
+    private fun typingSpecFor(exercise: StudyExercise): TypingExerciseSpec? = when (exercise) {
+        is StudyExercise.ClozeTyping -> TypingExerciseSpec(
+            expectedAnswer = exercise.expectedAnswer,
+            displayExpected = exercise.expectedAnswer,
+            allowWithoutArticle = true,
+            isConjugation = false
+        )
+        is StudyExercise.DirectTyping -> TypingExerciseSpec(
+            expectedAnswer = exercise.expectedAnswer,
+            displayExpected = exercise.expectedAnswer,
+            allowWithoutArticle = true,
+            isConjugation = false
+        )
+        is StudyExercise.ConjugationTyping -> TypingExerciseSpec(
+            expectedAnswer = exercise.expectedAnswer,
+            displayExpected = exercise.spokenAnswer,
+            allowWithoutArticle = false,
+            isConjugation = true
+        )
+        is StudyExercise.GenderReflex -> TypingExerciseSpec(
+            expectedAnswer = exercise.expectedAnswer,
+            displayExpected = exercise.expectedAnswer,
+            allowWithoutArticle = true,
+            isConjugation = false
+        )
+        is StudyExercise.PrepositionFill -> if (exercise.isTypingInput) {
+            TypingExerciseSpec(
+                expectedAnswer = exercise.expectedPreposition,
+                displayExpected = exercise.expectedPreposition,
+                allowWithoutArticle = false,
+                isConjugation = false
+            )
+        } else {
+            null
+        }
+        else -> null
+    }
 
     fun startSession(
         isPracticeOnly: Boolean = false,
-        rescueOnly: Boolean = false
+        rescueOnly: Boolean = false,
+        primerWordIds: List<Long> = emptyList(),
+        onPrimerCompleted: (() -> Unit)? = null
     ) {
         viewModelScope.launch {
             val now = clockMillisProvider()
@@ -119,31 +180,42 @@ class StudyViewModel(
                 )
             }
 
-            val requestedRescueOnly = !isPracticeOnly && rescueOnly
+            val isPrimerMode = primerWordIds.isNotEmpty()
+            val effectiveIsPracticeOnly = isPracticeOnly || isPrimerMode
+            val requestedRescueOnly = !effectiveIsPracticeOnly && rescueOnly
+            onPrimerCompletedCallback = if (isPrimerMode) onPrimerCompleted else null
+            primerCompletedNotified = false
+
             _uiState.update {
                 it.copy(
                     isLoading = true,
-                    isPracticeOnly = isPracticeOnly,
+                    isPracticeOnly = effectiveIsPracticeOnly,
+                    isPrimerMode = isPrimerMode,
                     isRescueOnly = requestedRescueOnly
                 )
             }
-            if (!isPracticeOnly) {
+            if (!effectiveIsPracticeOnly) {
                 streakPreferences?.refresh(now)
                 reminderPreferences?.refreshDailyQuota(now)
             }
 
             allWordsCache = repository.getAllWordsOnce()
             val savedMode = studyModeProvider()
-            val effectiveMode = if (isPracticeOnly && savedMode == StudyMode.FLASHCARD_ONLY) {
-                StudyMode.MIXED
-            } else {
-                savedMode
+            val effectiveMode = when {
+                isPrimerMode -> StudyMode.MIXED
+                effectiveIsPracticeOnly && savedMode == StudyMode.FLASHCARD_ONLY -> StudyMode.MIXED
+                else -> savedMode
             }
 
             val desiredRetention = currentDesiredRetention()
+            val requireCorrection = reminderPreferences?.isRequireCorrectionOnTypingError() ?: true
             var effectiveRescueOnly = requestedRescueOnly
             val sessionWords = when {
-                isPracticeOnly -> ExerciseEngine.selectQuickPracticeWords(allWordsCache, limit = 5)
+                isPrimerMode -> {
+                    val wordsById = allWordsCache.associateBy { it.word.id }
+                    primerWordIds.distinct().mapNotNull { id -> wordsById[id] }
+                }
+                effectiveIsPracticeOnly -> ExerciseEngine.selectQuickPracticeWords(allWordsCache, limit = 5)
                 requestedRescueOnly -> {
                     DailyReviewQueueSelector.selectReviewLanes(
                         allWords = allWordsCache,
@@ -183,18 +255,27 @@ class StudyViewModel(
                 SrsScheduler.previewIntervals(it.srsProgress, now, desiredRetention)
             } ?: StudyUiState().ratingPreviews
             val firstExercise = firstWord?.let {
-                ExerciseEngine.generateExercise(
-                    target = it,
-                    allWords = allWordsCache,
-                    mode = effectiveMode,
-                    isPracticeOnly = isPracticeOnly,
-                    sessionIndex = exerciseRotationIndex
-                )
+                if (isPrimerMode) {
+                    ExerciseEngine.generatePrimerExercise(
+                        target = it,
+                        allWords = allWordsCache,
+                        sessionIndex = exerciseRotationIndex
+                    )
+                } else {
+                    ExerciseEngine.generateExercise(
+                        target = it,
+                        allWords = allWordsCache,
+                        mode = effectiveMode,
+                        isPracticeOnly = effectiveIsPracticeOnly,
+                        sessionIndex = exerciseRotationIndex
+                    )
+                }
             } ?: StudyExercise.Flashcard
 
             _uiState.value = StudyUiState(
                 isLoading = false,
-                isPracticeOnly = isPracticeOnly,
+                isPracticeOnly = effectiveIsPracticeOnly,
+                isPrimerMode = isPrimerMode,
                 isRescueOnly = effectiveRescueOnly,
                 studyMode = effectiveMode,
                 currentExercise = firstExercise,
@@ -207,8 +288,140 @@ class StudyViewModel(
                 swipePreview = firstPreview,
                 ratingPreviews = firstRatingPreviews,
                 canUndo = false,
-                hasSwipedFirstCard = false
+                hasSwipedFirstCard = false,
+                requireCorrectionOnTypingError = requireCorrection
             )
+        }
+    }
+
+    /**
+     * Grades the current typing exercise and, when the attempt is incorrect and active error
+     * correction is enabled, enters `awaitingCorrection = true` with a character-level diff so the
+     * learner re-types the correct Italian spelling before unlocking the FSRS rating buttons.
+     */
+    fun submitTypingAnswer(userInput: String): GradeResult? {
+        val currentState = _uiState.value
+        if (currentState.lastTypingGradeResult != null || userInput.isBlank()) return null
+        val spec = typingSpecFor(currentState.currentExercise) ?: return null
+
+        val result = if (spec.isConjugation) {
+            AnswerGrader.gradeConjugation(
+                userInput = userInput,
+                expected = spec.expectedAnswer
+            )
+        } else {
+            AnswerGrader.grade(
+                userInput = userInput,
+                expected = spec.expectedAnswer,
+                allowWithoutArticle = spec.allowWithoutArticle
+            )
+        }
+
+        val requireCorrection = reminderPreferences?.isRequireCorrectionOnTypingError()
+            ?: currentState.requireCorrectionOnTypingError
+
+        if (!result.isPass) {
+            val diff = TypingDiffHelper.computeDiff(
+                userInput = userInput,
+                expected = spec.expectedAnswer,
+                isConjugation = spec.isConjugation
+            )
+            _uiState.update { state ->
+                state.copy(
+                    requireCorrectionOnTypingError = requireCorrection,
+                    lastTypingGradeResult = result,
+                    lastWrongTypingInput = userInput.trim(),
+                    lastTypingDiff = diff,
+                    awaitingCorrection = requireCorrection,
+                    correctionCompleted = false,
+                    correctionAttemptError = null
+                )
+            }
+        } else {
+            _uiState.update { state ->
+                state.copy(
+                    requireCorrectionOnTypingError = requireCorrection,
+                    lastTypingGradeResult = result,
+                    lastWrongTypingInput = "",
+                    lastTypingDiff = null,
+                    awaitingCorrection = false,
+                    correctionCompleted = false,
+                    correctionAttemptError = null
+                )
+            }
+        }
+
+        return result
+    }
+
+    /**
+     * Evaluates the learner's active error correction re-typing attempt. Unlocks the rating buttons
+     * on exact match, valid gendered compound conjugation, or accent-only tolerance.
+     */
+    fun submitCorrection(correctionInput: String): GradeResult? {
+        val currentState = _uiState.value
+        if (!currentState.awaitingCorrection) return null
+        val spec = typingSpecFor(currentState.currentExercise) ?: return null
+
+        if (correctionInput.isBlank()) {
+            _uiState.update {
+                it.copy(correctionAttemptError = "Hãy gõ lại đáp án đúng để chốt trí nhớ.")
+            }
+            return null
+        }
+
+        val result = if (spec.isConjugation) {
+            AnswerGrader.gradeConjugation(
+                userInput = correctionInput,
+                expected = spec.expectedAnswer
+            )
+        } else {
+            AnswerGrader.grade(
+                userInput = correctionInput,
+                expected = spec.expectedAnswer,
+                allowWithoutArticle = spec.allowWithoutArticle
+            )
+        }
+
+        if (result.isPass) {
+            val accentReminder = (result as? GradeResult.AccentWarning)?.let {
+                "Chú ý dấu trọng âm: ${it.correctForm}"
+            }
+            _uiState.update { state ->
+                state.copy(
+                    awaitingCorrection = false,
+                    correctionCompleted = true,
+                    correctionAttemptError = accentReminder
+                )
+            }
+        } else {
+            _uiState.update { state ->
+                state.copy(
+                    awaitingCorrection = true,
+                    correctionCompleted = false,
+                    correctionAttemptError = "Chưa khớp — gõ lại: ${spec.displayExpected}"
+                )
+            }
+        }
+
+        return result
+    }
+
+    /**
+     * Escape hatch allowing the learner to bypass forced re-typing on the current card and unlock
+     * the FSRS rating buttons immediately.
+     */
+    fun skipCorrection() {
+        _uiState.update { state ->
+            if (!state.awaitingCorrection) {
+                state
+            } else {
+                state.copy(
+                    awaitingCorrection = false,
+                    correctionCompleted = false,
+                    correctionAttemptError = null
+                )
+            }
         }
     }
 
@@ -238,20 +451,34 @@ class StudyViewModel(
         _uiState.update { state ->
             val currentWord = state.currentWord
             val nextExercise = if (currentWord != null) {
-                ExerciseEngine.generateExercise(
-                    target = currentWord,
-                    allWords = allWordsCache,
-                    mode = mode,
-                    isPracticeOnly = state.isPracticeOnly,
-                    sessionIndex = exerciseRotationIndex
-                )
+                if (state.isPrimerMode && mode == StudyMode.MIXED) {
+                    ExerciseEngine.generatePrimerExercise(
+                        target = currentWord,
+                        allWords = allWordsCache,
+                        sessionIndex = exerciseRotationIndex
+                    )
+                } else {
+                    ExerciseEngine.generateExercise(
+                        target = currentWord,
+                        allWords = allWordsCache,
+                        mode = mode,
+                        isPracticeOnly = state.isPracticeOnly,
+                        sessionIndex = exerciseRotationIndex
+                    )
+                }
             } else {
                 StudyExercise.Flashcard
             }
             state.copy(
                 studyMode = mode,
                 currentExercise = nextExercise,
-                isFlipped = false
+                isFlipped = false,
+                lastTypingGradeResult = null,
+                lastWrongTypingInput = "",
+                lastTypingDiff = null,
+                awaitingCorrection = false,
+                correctionCompleted = false,
+                correctionAttemptError = null
             )
         }
     }
@@ -264,6 +491,7 @@ class StudyViewModel(
 
     fun rateCurrentCard(rating: ReviewRating) {
         val currentState = _uiState.value
+        if (currentState.awaitingCorrection) return
         val currentItem = currentState.currentCard ?: return
 
         viewModelScope.launch {
@@ -271,17 +499,26 @@ class StudyViewModel(
             val wordDetails = currentItem.wordWithDetails
 
             if (currentState.isPracticeOnly) {
-                // Practice-Only mode: NEVER modifies Room SRS progress, nextReviewAt, or streak.
+                // Practice-Only / New-Word Primer mode: NEVER modifies Room SRS progress,
+                // nextReviewAt, dailyReviewedWordIds, review_logs, or streak.
                 exerciseRotationIndex += 1
                 val nextQueue = currentState.dueQueue.drop(1)
                 val nextExercise = nextQueue.firstOrNull()?.wordWithDetails?.let { nextWord ->
-                    ExerciseEngine.generateExercise(
-                        target = nextWord,
-                        allWords = allWordsCache,
-                        mode = currentState.studyMode,
-                        isPracticeOnly = true,
-                        sessionIndex = exerciseRotationIndex
-                    )
+                    if (currentState.isPrimerMode && currentState.studyMode == StudyMode.MIXED) {
+                        ExerciseEngine.generatePrimerExercise(
+                            target = nextWord,
+                            allWords = allWordsCache,
+                            sessionIndex = exerciseRotationIndex
+                        )
+                    } else {
+                        ExerciseEngine.generateExercise(
+                            target = nextWord,
+                            allWords = allWordsCache,
+                            mode = currentState.studyMode,
+                            isPracticeOnly = true,
+                            sessionIndex = exerciseRotationIndex
+                        )
+                    }
                 } ?: StudyExercise.Flashcard
 
                 _uiState.update { state ->
@@ -297,6 +534,12 @@ class StudyViewModel(
                         isFlipped = false,
                         canUndo = false,
                         hasSwipedFirstCard = true,
+                        lastTypingGradeResult = null,
+                        lastWrongTypingInput = "",
+                        lastTypingDiff = null,
+                        awaitingCorrection = false,
+                        correctionCompleted = false,
+                        correctionAttemptError = null,
                         showConjugationSheet = false,
                         showAiDialog = false,
                         aiQuestion = "",
@@ -304,6 +547,11 @@ class StudyViewModel(
                         aiError = null,
                         isAskingAi = false
                     )
+                }
+
+                if (currentState.isPrimerMode && nextQueue.isEmpty() && !primerCompletedNotified) {
+                    primerCompletedNotified = true
+                    onPrimerCompletedCallback?.invoke()
                 }
                 return@launch
             }
@@ -430,6 +678,12 @@ class StudyViewModel(
                     ratingPreviews = nextRatingPreviews,
                     canUndo = undoStack.isNotEmpty(),
                     hasSwipedFirstCard = true,
+                    lastTypingGradeResult = null,
+                    lastWrongTypingInput = "",
+                    lastTypingDiff = null,
+                    awaitingCorrection = false,
+                    correctionCompleted = false,
+                    correctionAttemptError = null,
                     showConjugationSheet = false,
                     showAiDialog = false,
                     aiQuestion = "",
@@ -490,6 +744,12 @@ class StudyViewModel(
                     ratingPreviews = restoredRatingPreviews,
                     canUndo = undoStack.isNotEmpty(),
                     hasSwipedFirstCard = snapshot.previousHasSwipedFirstCard,
+                    lastTypingGradeResult = null,
+                    lastWrongTypingInput = "",
+                    lastTypingDiff = null,
+                    awaitingCorrection = false,
+                    correctionCompleted = false,
+                    correctionAttemptError = null,
                     showConjugationSheet = false,
                     showAiDialog = false,
                     aiQuestion = "",

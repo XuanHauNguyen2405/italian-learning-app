@@ -3,6 +3,7 @@ package com.example.italianlearningapp.ui.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -19,9 +20,12 @@ import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -48,10 +52,12 @@ internal fun StudyAppearanceSection(
     studyMode: StudyMode,
     dailyReviewLimit: Int,
     desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
+    requireCorrectionOnTypingError: Boolean = true,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectStudyMode: (StudyMode) -> Unit,
     onSelectDailyReviewLimit: (Int) -> Unit,
-    onSelectDesiredRetention: (Double) -> Unit = {}
+    onSelectDesiredRetention: (Double) -> Unit = {},
+    onToggleRequireCorrectionOnTypingError: (Boolean) -> Unit = {}
 ) {
     val colors = AppTheme.colors
 
@@ -133,6 +139,41 @@ internal fun StudyAppearanceSection(
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary
         )
+
+        HorizontalDivider(color = colors.cardBorder)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Gõ lại đáp án đúng khi sai",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Gõ lại chính tả tiếng Ý đúng giúp củng cố trí nhớ tốt hơn.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+            Switch(
+                checked = requireCorrectionOnTypingError,
+                onCheckedChange = onToggleRequireCorrectionOnTypingError,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = OnActionGreen,
+                    checkedTrackColor = colors.primaryGreen,
+                    uncheckedThumbColor = colors.textMuted,
+                    uncheckedTrackColor = colors.elevatedSurface
+                )
+            )
+        }
     }
 
     // 1c. Daily Review Limit Selector Card

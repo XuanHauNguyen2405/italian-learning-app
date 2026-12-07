@@ -37,7 +37,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +47,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
@@ -65,6 +68,7 @@ import com.example.italianlearningapp.domain.practice.AnswerGrader
 import com.example.italianlearningapp.domain.practice.ExerciseEngine
 import com.example.italianlearningapp.domain.practice.GradeResult
 import com.example.italianlearningapp.domain.practice.StudyExercise
+import com.example.italianlearningapp.domain.practice.TypingDiffResult
 import com.example.italianlearningapp.domain.toMemoryLevel
 import com.example.italianlearningapp.ui.components.ChunkyButton
 import com.example.italianlearningapp.ui.theme.AppTheme
@@ -84,7 +88,15 @@ fun ActiveRecallExerciseView(
     onSpeakWord: (String, String?) -> Unit,
     onSpeakSentence: (String) -> Unit,
     onOpenWordDetail: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    typingGradeResult: GradeResult? = null,
+    typingDiff: TypingDiffResult? = null,
+    awaitingCorrection: Boolean = false,
+    correctionCompleted: Boolean = false,
+    correctionAttemptError: String? = null,
+    onSubmitTypingAnswer: (String) -> GradeResult? = { null },
+    onSubmitCorrection: (String) -> GradeResult? = { null },
+    onSkipCorrection: () -> Unit = {}
 ) {
     val colors = AppTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -92,11 +104,14 @@ fun ActiveRecallExerciseView(
     val memoryLevel = remember(item.srsProgress) { item.srsProgress.toMemoryLevel() }
 
     var inputValue by remember(exerciseKey) { mutableStateOf(TextFieldValue("")) }
+    var correctionValue by remember(exerciseKey) { mutableStateOf(TextFieldValue("")) }
     var revealedHintCount by remember(exerciseKey) { mutableIntStateOf(0) }
     var selectedChoiceIndex by remember(exerciseKey) { mutableStateOf<Int?>(null) }
     var selectedArticle by remember(exerciseKey) { mutableStateOf<String?>(null) }
     var selectedPreposition by remember(exerciseKey) { mutableStateOf<String?>(null) }
-    var gradeResult by remember(exerciseKey) { mutableStateOf<GradeResult?>(null) }
+    var localNonTypingGradeResult by remember(exerciseKey) { mutableStateOf<GradeResult?>(null) }
+
+    val gradeResult = typingGradeResult ?: localNonTypingGradeResult
 
     val exerciseTypeLabel = when (exercise) {
         is StudyExercise.MultipleChoice ->
@@ -136,20 +151,24 @@ fun ActiveRecallExerciseView(
         isConjugation: Boolean = false
     ) {
         if (gradeResult != null || inputValue.text.isBlank()) return
-        keyboardController?.hide()
-        val result = if (isConjugation) {
-            AnswerGrader.gradeConjugation(
-                userInput = inputValue.text,
-                expected = expectedAnswer
-            )
-        } else {
-            AnswerGrader.grade(
-                userInput = inputValue.text,
-                expected = expectedAnswer,
-                allowWithoutArticle = allowWithoutArticle
-            )
+        val vmResult = onSubmitTypingAnswer(inputValue.text)
+        if (vmResult == null) {
+            localNonTypingGradeResult = if (isConjugation) {
+                AnswerGrader.gradeConjugation(
+                    userInput = inputValue.text,
+                    expected = expectedAnswer
+                )
+            } else {
+                AnswerGrader.grade(
+                    userInput = inputValue.text,
+                    expected = expectedAnswer,
+                    allowWithoutArticle = allowWithoutArticle
+                )
+            }
+            keyboardController?.hide()
+        } else if (vmResult.isPass) {
+            keyboardController?.hide()
         }
-        gradeResult = result
         playReinforcementAudio()
     }
 
@@ -224,7 +243,7 @@ fun ActiveRecallExerciseView(
                                     if (gradeResult != null) return@MultipleChoiceExerciseBody
                                     selectedChoiceIndex = idx
                                     val isCorrect = idx == exercise.correctIndex
-                                    gradeResult = if (isCorrect) {
+                                    localNonTypingGradeResult = if (isCorrect) {
                                         GradeResult.ExactMatch
                                     } else {
                                         GradeResult.Incorrect(exercise.options[exercise.correctIndex])
@@ -241,7 +260,7 @@ fun ActiveRecallExerciseView(
                                 onSelectArticle = { chosen ->
                                     if (gradeResult != null) return@ArticleReflexExerciseBody
                                     selectedArticle = chosen
-                                    gradeResult = if (chosen == exercise.correctArticle) {
+                                    localNonTypingGradeResult = if (chosen == exercise.correctArticle) {
                                         GradeResult.ExactMatch
                                     } else {
                                         GradeResult.Incorrect(exercise.fullWordAudio)
@@ -327,7 +346,7 @@ fun ActiveRecallExerciseView(
                                 onSelectPreposition = { chosen ->
                                     if (gradeResult != null) return@PrepositionFillExerciseBody
                                     selectedPreposition = chosen
-                                    gradeResult = if (
+                                    localNonTypingGradeResult = if (
                                         AnswerGrader.normalizeForGrading(chosen) ==
                                         AnswerGrader.normalizeForGrading(exercise.expectedPreposition)
                                     ) {
@@ -357,7 +376,7 @@ fun ActiveRecallExerciseView(
                 }
             }
 
-            // Result Feedback Banner + Grammar Reference + Inspect Detail Button
+            // Result Feedback Banner + Active Error Correction + Grammar Reference + Detail Button
             AnimatedVisibility(
                 visible = gradeResult != null,
                 enter = fadeIn() + slideInVertically(initialOffsetY = { it / 4 })
@@ -385,8 +404,33 @@ fun ActiveRecallExerciseView(
                             fullWordDisplay = bannerSubtitle,
                             nuanceNote = word.nuanceNote,
                             completedSentence = completedSentence,
-                            onReplayAudio = { playReinforcementAudio() }
+                            onReplayAudio = { playReinforcementAudio() },
+                            typingDiff = typingDiff,
+                            correctionCompleted = correctionCompleted,
+                            correctionAccentNote = if (correctionCompleted) correctionAttemptError else null
                         )
+
+                        if (awaitingCorrection) {
+                            ActiveErrorCorrectionCard(
+                                correctionValue = correctionValue,
+                                errorHint = correctionAttemptError,
+                                onValueChange = { correctionValue = it },
+                                onInsertAccent = { ch ->
+                                    correctionValue = insertItalianAccentAtCursor(correctionValue, ch)
+                                },
+                                onSubmitCorrection = {
+                                    val check = onSubmitCorrection(correctionValue.text)
+                                    if (check?.isPass == true) {
+                                        keyboardController?.hide()
+                                        playReinforcementAudio()
+                                    }
+                                },
+                                onSkipCorrection = {
+                                    keyboardController?.hide()
+                                    onSkipCorrection()
+                                }
+                            )
+                        }
 
                         if (exercise is StudyExercise.ConjugationTyping) {
                             ConjugationPostAnswerCard(exercise = exercise)
@@ -425,8 +469,8 @@ fun ActiveRecallExerciseView(
             }
         }
 
-        // Bottom Post-Grading Action Bar
-        gradeResult?.let { result ->
+        // Bottom Post-Grading Action Bar (collapsed while awaiting active error correction)
+        if (gradeResult != null && !awaitingCorrection) {
             Surface(
                 color = colors.cardSurface,
                 shadowElevation = 10.dp,
@@ -437,13 +481,130 @@ fun ActiveRecallExerciseView(
                 Column {
                     HorizontalDivider(color = colors.cardBorder)
                     ExercisePostGradeBottomBar(
-                        result = result,
+                        result = gradeResult,
                         isPracticeOnly = isPracticeOnly,
                         ratingPreviews = ratingPreviews,
                         onRate = onRateCard,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveErrorCorrectionCard(
+    correctionValue: TextFieldValue,
+    errorHint: String?,
+    onValueChange: (TextFieldValue) -> Unit,
+    onInsertAccent: (String) -> Unit,
+    onSubmitCorrection: () -> Unit,
+    onSkipCorrection: () -> Unit
+) {
+    val colors = AppTheme.colors
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    Surface(
+        color = colors.cardSurface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.5.dp, colors.warmOrange.copy(alpha = 0.7f)),
+        shadowElevation = 3.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Gõ lại đáp án đúng để chốt trí nhớ:",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = colors.warmOrange
+            )
+
+            OutlinedTextField(
+                value = correctionValue,
+                onValueChange = onValueChange,
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = "Nhập lại đáp án tiếng Ý...",
+                        color = colors.textMuted
+                    )
+                },
+                shape = RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { onSubmitCorrection() }
+                ),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.warmOrange,
+                    unfocusedBorderColor = colors.cardBorder,
+                    focusedContainerColor = colors.elevatedSurface,
+                    unfocusedContainerColor = colors.elevatedSurface,
+                    focusedTextColor = colors.textPrimary,
+                    unfocusedTextColor = colors.textPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+            )
+
+            if (!errorHint.isNullOrBlank()) {
+                Text(
+                    text = errorHint,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.coralRed
+                )
+            }
+
+            ItalianAccentBar(onInsertAccent = onInsertAccent)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ChunkyButton(
+                    onClick = onSubmitCorrection,
+                    enabled = correctionValue.text.isNotBlank(),
+                    containerColor = colors.primaryGreen,
+                    depthColor = colors.primaryGreenDepth,
+                    contentColor = OnActionGreen,
+                    minHeight = 46.dp,
+                    cornerRadius = 14.dp,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "Xác nhận sửa lỗi",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+
+                TextButton(
+                    onClick = onSkipCorrection,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "Bỏ qua lần này",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textSecondary
                     )
                 }
             }

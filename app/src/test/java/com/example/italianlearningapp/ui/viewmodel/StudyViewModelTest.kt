@@ -670,6 +670,170 @@ class StudyViewModelTest {
             assertEquals(3, reviewLogDao.currentLogs().size)
         }
 
+    @Test
+    fun `active error correction gates rating on wrong typing until corrected or skipped and respects toggle and accent warnings`() =
+        runTest(testDispatcher) {
+            val today = dayMillis(12)
+            val word1 = sampleWord(1L, "perché", dueAt = today - 20_000L, article = null)
+            val word2 = sampleWord(2L, "cassa", dueAt = today - 10_000L, article = "la")
+            val dao = FakeWordDao(listOf(word1, word2))
+            val reviewLogDao = FakeReviewLogDao()
+            val reminderPrefs = ReminderPreferences(
+                storage = InMemoryReminderStorage(),
+                timeZone = tz,
+                clockMillisProvider = { today }
+            )
+            // Default preference is enabled
+            assertTrue(reminderPrefs.isRequireCorrectionOnTypingError())
+
+            val viewModel = StudyViewModel(
+                repository = WordRepository(wordDao = dao, reviewLogDao = reviewLogDao),
+                reminderPreferences = reminderPrefs,
+                studyModeProvider = { StudyMode.TYPING_ONLY },
+                clockMillisProvider = { today },
+                timeZone = tz
+            )
+
+            viewModel.startSession(isPracticeOnly = false)
+            advanceUntilIdle()
+
+            // 1. Wrong typing submission enters awaitingCorrection = true and blocks rating
+            val firstExpected = when (val ex = viewModel.uiState.value.currentExercise) {
+                is StudyExercise.ClozeTyping -> ex.expectedAnswer
+                is StudyExercise.DirectTyping -> ex.expectedAnswer
+                else -> error("Expected typing exercise, got $ex")
+            }
+            val wrongGrade = viewModel.submitTypingAnswer("sbagliato")
+            assertTrue(wrongGrade is com.example.italianlearningapp.domain.practice.GradeResult.Incorrect)
+            assertTrue(viewModel.uiState.value.awaitingCorrection)
+            assertFalse(viewModel.uiState.value.correctionCompleted)
+            assertTrue(viewModel.uiState.value.lastTypingDiff != null)
+
+            // Rating while awaitingCorrection is blocked cleanly
+            viewModel.rateCurrentCard(ReviewRating.AGAIN)
+            advanceUntilIdle()
+            assertEquals(0, reviewLogDao.currentLogs().size)
+            assertTrue(viewModel.uiState.value.awaitingCorrection)
+
+            // Wrong correction keeps gate locked and shows attempt error
+            val failedCorrection = viewModel.submitCorrection("ancora sbagliato")
+            assertTrue(failedCorrection is com.example.italianlearningapp.domain.practice.GradeResult.Incorrect)
+            assertTrue(viewModel.uiState.value.awaitingCorrection)
+            assertTrue(viewModel.uiState.value.correctionAttemptError != null)
+
+            // Typing the correct answer unlocks rating buttons with correctionCompleted = true
+            val passedCorrection = viewModel.submitCorrection(firstExpected)
+            assertTrue(passedCorrection?.isPass == true)
+            assertFalse(viewModel.uiState.value.awaitingCorrection)
+            assertTrue(viewModel.uiState.value.correctionCompleted)
+
+            // Rating now succeeds and records review_log normally, and Undo still works atomically
+            viewModel.rateCurrentCard(ReviewRating.AGAIN)
+            advanceUntilIdle()
+            assertEquals(1, reviewLogDao.currentLogs().size)
+            assertFalse(viewModel.uiState.value.awaitingCorrection)
+            assertFalse(viewModel.uiState.value.correctionCompleted)
+
+            // 2. Next card: wrong typing -> skipCorrection() unlocks immediately
+            viewModel.submitTypingAnswer("zzz")
+            assertTrue(viewModel.uiState.value.awaitingCorrection)
+            viewModel.skipCorrection()
+            assertFalse(viewModel.uiState.value.awaitingCorrection)
+            assertFalse(viewModel.uiState.value.correctionCompleted)
+
+            // Undo back to first card clears correction state cleanly
+            viewModel.undoLastSwipe()
+            advanceUntilIdle()
+            assertEquals(0, reviewLogDao.currentLogs().size)
+            assertFalse(viewModel.uiState.value.awaitingCorrection)
+            assertEquals(null, viewModel.uiState.value.lastTypingGradeResult)
+
+            // 3. Accent-only warning skips forced correction even when preference is enabled
+            if (firstExpected == "perché") {
+                val accentResult = viewModel.submitTypingAnswer("perche")
+                assertTrue(accentResult is com.example.italianlearningapp.domain.practice.GradeResult.AccentWarning)
+                assertFalse(viewModel.uiState.value.awaitingCorrection)
+            }
+
+            // 4. Disabling requireCorrectionOnTypingError skips correction on wrong typing
+            reminderPrefs.setRequireCorrectionOnTypingError(false)
+            viewModel.startSession(isPracticeOnly = false)
+            advanceUntilIdle()
+
+            val disabledWrong = viewModel.submitTypingAnswer("completamente sbagliato")
+            assertTrue(disabledWrong is com.example.italianlearningapp.domain.practice.GradeResult.Incorrect)
+            assertFalse(viewModel.uiState.value.awaitingCorrection)
+            assertTrue(viewModel.uiState.value.lastTypingDiff != null)
+        }
+
+    @Test
+    fun `new-word primer mode loads only primerWordIds, never mutates SRS quota or review_logs, and triggers completion callback`() =
+        runTest(testDispatcher) {
+            val today = dayMillis(15)
+            val existing1 = sampleWord(1L, "libro", dueAt = today - 30_000L)
+            val existing2 = sampleWord(2L, "tempo", dueAt = today - 20_000L)
+            val newWordA = sampleWord(10L, "piazza", dueAt = today + 60_000L, article = "la", repetitions = 0, intervalDays = 0)
+            val newWordB = sampleWord(11L, "treno", dueAt = today + 60_000L, article = "il", repetitions = 0, intervalDays = 0)
+            val dao = FakeWordDao(listOf(existing1, existing2, newWordA, newWordB))
+            val reviewLogDao = FakeReviewLogDao()
+            val streakPrefs = StudyStreakPreferences(storage = InMemoryStreakStorage(), timeZone = tz)
+            val reminderPrefs = ReminderPreferences(
+                storage = InMemoryReminderStorage(),
+                timeZone = tz,
+                clockMillisProvider = { today }
+            )
+
+            val originalProgressA = dao.getSrsProgress(10L)!!
+            val originalProgressB = dao.getSrsProgress(11L)!!
+            var primerClearedCount = 0
+
+            val viewModel = StudyViewModel(
+                repository = WordRepository(wordDao = dao, reviewLogDao = reviewLogDao),
+                streakPreferences = streakPrefs,
+                reminderPreferences = reminderPrefs,
+                clockMillisProvider = { today },
+                timeZone = tz
+            )
+
+            viewModel.startSession(
+                isPracticeOnly = true,
+                primerWordIds = listOf(10L, 11L),
+                onPrimerCompleted = { primerClearedCount += 1 }
+            )
+            advanceUntilIdle()
+
+            // Strictly scoped to primerWordIds in order
+            assertTrue(viewModel.uiState.value.isPrimerMode)
+            assertTrue(viewModel.uiState.value.isPracticeOnly)
+            assertEquals(
+                listOf(10L, 11L),
+                viewModel.uiState.value.dueQueue.map { it.wordWithDetails.word.id }
+            )
+            assertEquals(0, primerClearedCount)
+
+            // Complete first primer card -> not yet completed
+            viewModel.rateCurrentCard(ReviewRating.GOOD)
+            advanceUntilIdle()
+            assertEquals(1, viewModel.uiState.value.completedCount)
+            assertEquals(0, primerClearedCount)
+
+            // Complete second (final) primer card -> triggers completion callback once
+            viewModel.rateCurrentCard(ReviewRating.GOOD)
+            advanceUntilIdle()
+            assertEquals(2, viewModel.uiState.value.completedCount)
+            assertEquals(null, viewModel.uiState.value.currentCard)
+            assertEquals(1, primerClearedCount)
+
+            // Strict isolation: zero Room SRS mutations, zero review_logs, zero daily quota, zero streak
+            assertEquals(0, dao.srsUpdateCount)
+            assertEquals(originalProgressA, dao.getSrsProgress(10L))
+            assertEquals(originalProgressB, dao.getSrsProgress(11L))
+            assertTrue(reviewLogDao.currentLogs().isEmpty())
+            assertEquals(0, reminderPrefs.reviewedCountToday(today))
+            assertEquals(0, streakPrefs.streakState.value.currentStreak)
+            assertEquals(0, streakPrefs.streakState.value.reviewedTodayCount)
+        }
+
     private class FakeReviewLogDao : ReviewLogDao {
         private var nextId = 1L
         private val logsFlow = MutableStateFlow<List<ReviewLogEntity>>(emptyList())

@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -186,6 +187,26 @@ class HomeViewModel(
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    // In-memory session tracker for newly added word IDs eligible for Early Retrieval Primer
+    private val _recentlyAddedWordIds = MutableStateFlow<List<Long>>(emptyList())
+    val recentlyAddedWordIds: StateFlow<List<Long>> = _recentlyAddedWordIds.asStateFlow()
+
+    fun dismissRecentlyAddedPrimer() {
+        _recentlyAddedWordIds.value = emptyList()
+    }
+
+    fun clearRecentlyAddedPrimer() {
+        _recentlyAddedWordIds.value = emptyList()
+    }
+
+    private fun recordNewlyAddedWordId(wordId: Long) {
+        if (wordId <= 0L) return
+        val current = _recentlyAddedWordIds.value
+        if (wordId !in current) {
+            _recentlyAddedWordIds.value = current + wordId
+        }
+    }
 
     // Sequential background importer queue (token-aware pacing, triggerRelatedFlow = false)
     private val pendingRelatedQueue = ArrayDeque<String>()
@@ -543,6 +564,7 @@ class HomeViewModel(
                 when (outcome) {
                     is AddAiWordResult.Created -> {
                         _quickAddInput.value = ""
+                        recordNewlyAddedWordId(outcome.savedWord.id)
                         val displayWord = ItalianWordFormatter.formatWithArticle(
                             article = outcome.savedWord.article,
                             word = outcome.savedWord.italianWord
@@ -705,6 +727,7 @@ class HomeViewModel(
                 result.onSuccess { outcome ->
                     if (outcome is AddAiWordResult.Created) {
                         batchAddedCount++
+                        recordNewlyAddedWordId(outcome.savedWord.id)
                     }
                 }.onFailure { error ->
                     handleAiError(error)
@@ -972,7 +995,8 @@ class HomeViewModel(
     ) {
         viewModelScope.launch {
             if (word.id == 0L) {
-                repository.addManualWord(word)
+                val createdId = repository.addManualWord(word)
+                recordNewlyAddedWordId(createdId)
                 _snackbarEvents.emit("Đã thêm \"${word.italianWord}\".")
             } else {
                 repository.updateWord(
@@ -987,6 +1011,7 @@ class HomeViewModel(
     fun deleteWord(wordId: Long) {
         viewModelScope.launch {
             repository.deleteWord(wordId)
+            _recentlyAddedWordIds.value = _recentlyAddedWordIds.value.filterNot { it == wordId }
             _snackbarEvents.emit("Đã xóa từ khỏi danh sách.")
         }
     }
