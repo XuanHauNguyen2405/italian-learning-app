@@ -13,6 +13,8 @@ object ExerciseTypeKey {
     const val GENDER_REFLEX = "GENDER_REFLEX"
     const val CLOZE_TYPING = "CLOZE_TYPING"
     const val DIRECT_TYPING = "DIRECT_TYPING"
+    const val CONJUGATION_TYPING = "CONJUGATION_TYPING"
+    const val PREPOSITION_FILL = "PREPOSITION_FILL"
 
     fun fromExercise(exercise: StudyExercise): String = when (exercise) {
         StudyExercise.Flashcard -> FLASHCARD
@@ -21,6 +23,8 @@ object ExerciseTypeKey {
         is StudyExercise.GenderReflex -> GENDER_REFLEX
         is StudyExercise.ClozeTyping -> CLOZE_TYPING
         is StudyExercise.DirectTyping -> DIRECT_TYPING
+        is StudyExercise.ConjugationTyping -> CONJUGATION_TYPING
+        is StudyExercise.PrepositionFill -> PREPOSITION_FILL
     }
 }
 

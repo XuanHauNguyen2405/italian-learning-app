@@ -483,7 +483,7 @@ private fun ExerciseAccuracyCard(
 
             if (accuracies.isEmpty()) {
                 Text(
-                    text = "Hoàn thành vài lượt ôn tập thường để xem độ chính xác theo từng kỹ năng (Điền từ, Gõ từ, Mạo từ, Giống, Trắc nghiệm, Lật thẻ).",
+                    text = "Hoàn thành vài lượt ôn tập thường để xem độ chính xác theo từng kỹ năng (Chia động từ, Giới từ, Điền từ, Gõ từ, Mạo từ, Giống, Trắc nghiệm, Lật thẻ).",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )

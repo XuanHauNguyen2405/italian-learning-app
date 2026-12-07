@@ -219,7 +219,9 @@ class RetentionAnalyticsTest {
         assertEquals(2.0 / 3.0, summary.exerciseAccuracies[1].accuracy, 1e-6)
         assertEquals(1.0, summary.exerciseAccuracies[2].accuracy, 1e-6)
 
-        // Verify all 6 exercise labels
+        // Verify all 8 exercise labels (including Step 2/5 ConjugationTyping & PrepositionFill)
+        assertEquals("Chia động từ", RetentionAnalytics.exerciseTypeLabel(ExerciseTypeKey.CONJUGATION_TYPING))
+        assertEquals("Giới từ", RetentionAnalytics.exerciseTypeLabel(ExerciseTypeKey.PREPOSITION_FILL))
         assertEquals("Gõ từ", RetentionAnalytics.exerciseTypeLabel(ExerciseTypeKey.DIRECT_TYPING))
         assertEquals("Giống", RetentionAnalytics.exerciseTypeLabel(ExerciseTypeKey.GENDER_REFLEX))
         assertEquals("Trắc nghiệm", RetentionAnalytics.exerciseTypeLabel(ExerciseTypeKey.MULTIPLE_CHOICE))
@@ -239,5 +241,40 @@ class RetentionAnalyticsTest {
         assertEquals("T7", summary.dailyVolumesLast7Days[6].dayLabel)
         assertEquals(2, summary.dailyVolumesLast7Days[6].reviewCount)
         assertTrue(summary.dailyVolumesLast7Days[6].isToday)
+    }
+
+    @Test
+    fun `aggregates CONJUGATION_TYPING and PREPOSITION_FILL accuracy rows cleanly`() {
+        val now = localTimeMillis(2026, Calendar.DECEMBER, 5)
+        val logs = listOf(
+            // CONJUGATION_TYPING: 1/2 = 50%
+            logEntry(reviewedAt = now - 1_000L, rating = ReviewRating.AGAIN.grade, exerciseType = ExerciseTypeKey.CONJUGATION_TYPING),
+            logEntry(reviewedAt = now - 2_000L, rating = ReviewRating.GOOD.grade, exerciseType = ExerciseTypeKey.CONJUGATION_TYPING),
+            // PREPOSITION_FILL: 3/4 = 75%
+            logEntry(reviewedAt = now - 3_000L, rating = ReviewRating.GOOD.grade, exerciseType = ExerciseTypeKey.PREPOSITION_FILL),
+            logEntry(reviewedAt = now - 4_000L, rating = ReviewRating.HARD.grade, exerciseType = ExerciseTypeKey.PREPOSITION_FILL),
+            logEntry(reviewedAt = now - 5_000L, rating = ReviewRating.EASY.grade, exerciseType = ExerciseTypeKey.PREPOSITION_FILL),
+            logEntry(reviewedAt = now - 6_000L, rating = ReviewRating.AGAIN.grade, exerciseType = ExerciseTypeKey.PREPOSITION_FILL)
+        )
+
+        val summary = RetentionAnalytics.compute(
+            logs = logs,
+            desiredRetention = 0.90,
+            nowMillis = now,
+            timeZone = tz
+        )
+
+        assertEquals(2, summary.exerciseAccuracies.size)
+        assertEquals(ExerciseTypeKey.CONJUGATION_TYPING, summary.exerciseAccuracies[0].exerciseType)
+        assertEquals("Chia động từ", summary.exerciseAccuracies[0].label)
+        assertEquals(1, summary.exerciseAccuracies[0].passed)
+        assertEquals(2, summary.exerciseAccuracies[0].total)
+        assertEquals(0.50, summary.exerciseAccuracies[0].accuracy, 1e-6)
+
+        assertEquals(ExerciseTypeKey.PREPOSITION_FILL, summary.exerciseAccuracies[1].exerciseType)
+        assertEquals("Giới từ", summary.exerciseAccuracies[1].label)
+        assertEquals(3, summary.exerciseAccuracies[1].passed)
+        assertEquals(4, summary.exerciseAccuracies[1].total)
+        assertEquals(0.75, summary.exerciseAccuracies[1].accuracy, 1e-6)
     }
 }

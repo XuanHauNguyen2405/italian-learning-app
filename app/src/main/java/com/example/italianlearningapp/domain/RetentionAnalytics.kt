@@ -63,6 +63,8 @@ object RetentionAnalytics {
     fun isPassingRating(rating: Int): Boolean = rating >= ReviewRating.HARD.grade
 
     fun exerciseTypeLabel(exerciseType: String): String = when (exerciseType) {
+        ExerciseTypeKey.CONJUGATION_TYPING -> "Chia động từ"
+        ExerciseTypeKey.PREPOSITION_FILL -> "Giới từ"
         ExerciseTypeKey.CLOZE_TYPING -> "Điền từ"
         ExerciseTypeKey.DIRECT_TYPING -> "Gõ từ"
         ExerciseTypeKey.ARTICLE_REFLEX -> "Mạo từ"

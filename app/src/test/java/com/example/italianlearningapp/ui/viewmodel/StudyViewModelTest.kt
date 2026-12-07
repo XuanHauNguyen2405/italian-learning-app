@@ -567,6 +567,109 @@ class StudyViewModelTest {
             assertEquals(matureWord.srsProgress, wordDao.getSrsProgress(1L))
         }
 
+    @Test
+    fun `logs CONJUGATION_TYPING and PREPOSITION_FILL into review_logs during normal SRS reviews and rolls back cleanly on Undo`() =
+        runTest(testDispatcher) {
+            val today = dayMillis(5)
+            val conjugation = VerbConjugationEntity(
+                wordId = 1L,
+                verbGroup = "-are",
+                auxiliaryVerb = "essere",
+                pastParticiple = "andato",
+                isIrregular = true,
+                tensesJson = """
+                    {
+                      "presente": {"io":"vado","tu":"vai","lui_lei":"va","noi":"andiamo","voi":"andate","loro":"vanno"},
+                      "passato_prossimo": {"io":"sono andato/a","tu":"sei andato/a","lui_lei":"è andato/a","noi":"siamo andati/e","voi":"siete andati/e","loro":"sono andati/e"}
+                    }
+                """.trimIndent()
+            )
+            val prepJson = """
+                {
+                  "contrast_tip": "andare a + città",
+                  "usages": [
+                    {
+                      "preposition": "a",
+                      "pattern": "andare a + città",
+                      "meaning_vi": "đi tới thành phố",
+                      "when_to_use": "Trước tên thành phố",
+                      "example_it": "Domani vado a Roma.",
+                      "example_vi": "Ngày mai tôi đi Rome."
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+            // Create 4 due verb cards with both conjugation & preposition data so session rotation hits both types
+            val verbCards = (1L..4L).map { id ->
+                WordWithDetails(
+                    word = WordEntity(
+                        id = id,
+                        italianWord = "andare",
+                        article = null,
+                        partOfSpeech = "verbo",
+                        meaningVi = "đi $id",
+                        examplesJson = """[{"italian":"Oggi vado al lavoro.","vietnamese":"Hôm nay tôi đi làm."}]""",
+                        prepositionGuideJson = prepJson
+                    ),
+                    verbConjugation = conjugation.copy(wordId = id),
+                    srsProgress = SrsProgressEntity(
+                        wordId = id,
+                        repetitions = 3,
+                        easeFactor = 2.5f,
+                        intervalDays = 6,
+                        nextReviewAt = today - (5L - id) * 10_000L,
+                        lastReviewedAt = today - 6L * SrsScheduler.ONE_DAY_MS,
+                        rememberCount = 3,
+                        forgetCount = 0,
+                        fsrsStability = 6.0,
+                        fsrsDifficulty = 5.0,
+                        fsrsState = FsrsState.REVIEW
+                    )
+                )
+            }
+
+            val wordDao = FakeWordDao(verbCards)
+            val reviewLogDao = FakeReviewLogDao()
+            val viewModel = StudyViewModel(
+                repository = WordRepository(wordDao = wordDao, reviewLogDao = reviewLogDao),
+                studyModeProvider = { StudyMode.MIXED },
+                clockMillisProvider = { today },
+                timeZone = tz
+            )
+
+            // Quick Practice must never insert review_logs even for grammar exercises
+            viewModel.startSession(isPracticeOnly = true)
+            advanceUntilIdle()
+            viewModel.rateCurrentCard(ReviewRating.GOOD)
+            advanceUntilIdle()
+            assertTrue(reviewLogDao.currentLogs().isEmpty())
+
+            // Normal SRS session records actual exerciseType (including CONJUGATION_TYPING / PREPOSITION_FILL)
+            viewModel.startSession(isPracticeOnly = false)
+            advanceUntilIdle()
+
+            val seenTypes = mutableListOf<String>()
+            repeat(4) {
+                val expectedType = ExerciseTypeKey.fromExercise(viewModel.uiState.value.currentExercise)
+                seenTypes += expectedType
+                viewModel.rateCurrentCard(ReviewRating.GOOD)
+                advanceUntilIdle()
+            }
+
+            val loggedTypes = reviewLogDao.currentLogs().map { it.exerciseType }
+            assertEquals(seenTypes, loggedTypes)
+            assertTrue(
+                "Expected CONJUGATION_TYPING or PREPOSITION_FILL in logged types, got $loggedTypes",
+                ExerciseTypeKey.CONJUGATION_TYPING in loggedTypes || ExerciseTypeKey.PREPOSITION_FILL in loggedTypes
+            )
+
+            // Undo removes the exact last inserted grammar review_log row
+            viewModel.undoLastSwipe()
+            advanceUntilIdle()
+            assertEquals(3, reviewLogDao.currentLogs().size)
+        }
+
     private class FakeReviewLogDao : ReviewLogDao {
         private var nextId = 1L
         private val logsFlow = MutableStateFlow<List<ReviewLogEntity>>(emptyList())

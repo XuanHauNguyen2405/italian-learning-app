@@ -1,9 +1,12 @@
 package com.example.italianlearningapp.domain.practice
 
 import com.example.italianlearningapp.data.local.BilingualExample
+import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.AiDictionaryService
+import com.example.italianlearningapp.data.remote.PrepositionGuide
+import com.example.italianlearningapp.data.remote.PrepositionUsage
 import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.domain.GrammaticalGender
 import com.example.italianlearningapp.domain.MemoryLevel
@@ -11,8 +14,13 @@ import com.example.italianlearningapp.domain.defaultSelectedGender
 import com.example.italianlearningapp.domain.resolveGenderForms
 import com.example.italianlearningapp.domain.toMemoryLevel
 import com.example.italianlearningapp.util.ItalianWordFormatter
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import java.text.Normalizer
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.random.Random
 
 /**
@@ -26,7 +34,7 @@ enum class StudyMode(
     MIXED(
         key = "mixed",
         label = "Hỗn hợp",
-        description = "Tự động chọn thẻ nhớ, trắc nghiệm, mạo từ, biến đổi giống/số và gõ điền khuyết theo cấp độ SRS."
+        description = "Tự động chọn thẻ nhớ, trắc nghiệm, mạo từ, biến đổi giống/số, chia động từ, giới từ và gõ điền khuyết theo cấp độ SRS."
     ),
     FLASHCARD_ONLY(
         key = "flashcard_only",
@@ -36,7 +44,7 @@ enum class StudyMode(
     TYPING_ONLY(
         key = "typing_only",
         label = "Chỉ gõ từ",
-        description = "Luôn luyện gõ điền khuyết theo câu ví dụ hoặc gõ trực tiếp từ tiếng Ý."
+        description = "Luyện gõ điền khuyết, chia động từ, điền giới từ và gõ trực tiếp từ tiếng Ý."
     );
 
     companion object {
@@ -89,6 +97,33 @@ sealed interface StudyExercise {
         val hintLetters: String
     ) : StudyExercise
 
+    data class ConjugationTyping(
+        val infinitive: String,
+        val meaningVietnamese: String,
+        val tenseName: String,
+        val subjectPronoun: String,
+        val expectedAnswer: String,
+        val spokenAnswer: String,
+        val auxiliaryNote: String,
+        val verbGroup: String,
+        val isIrregular: Boolean,
+        val hintLetters: String,
+        val tenseMiniForms: List<Pair<String, String>> = emptyList()
+    ) : StudyExercise
+
+    data class PrepositionFill(
+        val sentenceWithBlank: String,
+        val sentenceVietnamese: String,
+        val fullSentenceAudio: String,
+        val targetWordDisplay: String,
+        val expectedPreposition: String,
+        val options: List<String>,
+        val isTypingInput: Boolean = false,
+        val ruleNote: String = "",
+        val patternHint: String = "",
+        val hintLetters: String = ""
+    ) : StudyExercise
+
     companion object {
         val SINGULAR_DEFINITE_ARTICLES = listOf("il", "lo", "la", "l'")
     }
@@ -117,6 +152,9 @@ object AnswerGrader {
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val SPACE_AFTER_APOSTROPHE_REGEX = Regex("'\\s+")
     private val COMBINING_DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+    private val GENDER_SLASH_ENDING_REGEX = Regex("(\\p{L}{2,})([aeio])/([aeio])(?!\\p{L})")
+    private val GENDER_PAREN_ENDING_REGEX = Regex("(\\p{L}{2,})([aeio])\\s*\\(([aeio])\\)(?!\\p{L})")
+    private val WORD_SLASH_ALT_REGEX = Regex("(\\p{L}+)\\s*/\\s*(\\p{L}+)")
 
     fun grade(
         userInput: String,
@@ -124,11 +162,7 @@ object AnswerGrader {
         allowWithoutArticle: Boolean = true
     ): GradeResult {
         val normalizedInput = normalizeForGrading(userInput)
-        val displayExpected = expected
-            .replace('’', '\'')
-            .trim()
-            .replace(WHITESPACE_REGEX, " ")
-            .replace(SPACE_AFTER_APOSTROPHE_REGEX, "'")
+        val displayExpected = cleanDisplayExpected(expected)
 
         if (normalizedInput.isEmpty() || displayExpected.isEmpty()) {
             return GradeResult.Incorrect(displayExpected)
@@ -167,6 +201,120 @@ object AnswerGrader {
 
         return GradeResult.Incorrect(displayExpected)
     }
+
+    /**
+     * Grades an Italian verb conjugation response, gracefully accepting gendered compound
+     * participles such as `"sono andato/a"` or `"sono andato (a)"` when the learner types
+     * `"sono andato"`, `"sono andata"`, or the full normalized form, while preserving forgiving
+     * accent warnings (e.g. `"rendero"` -> [GradeResult.AccentWarning]).
+     */
+    fun gradeConjugation(
+        userInput: String,
+        expected: String
+    ): GradeResult {
+        val normalizedInput = normalizeForGrading(userInput)
+        val displayExpected = cleanDisplayExpected(expected)
+
+        if (normalizedInput.isEmpty() || displayExpected.isEmpty()) {
+            return GradeResult.Incorrect(displayExpected)
+        }
+
+        val acceptedForms = expandConjugationAcceptedForms(displayExpected)
+        if (normalizedInput in acceptedForms) {
+            return GradeResult.ExactMatch
+        }
+
+        val accentlessAccepted = acceptedForms.map { stripItalianAccents(it) }.toSet()
+        if (stripItalianAccents(normalizedInput) in accentlessAccepted) {
+            return GradeResult.AccentWarning(displayExpected)
+        }
+
+        return GradeResult.Incorrect(displayExpected)
+    }
+
+    /**
+     * Returns the primary natural spoken form of a stored conjugation (e.g. `"sono andato/a"` ->
+     * `"sono andato"`, `"sono andato (a)"` -> `"sono andato"`) so TTS never reads punctuation aloud.
+     */
+    internal fun primaryConjugationSpokenForm(raw: String): String {
+        val cleaned = cleanDisplayExpected(raw)
+        val afterSlash = GENDER_SLASH_ENDING_REGEX.replace(cleaned) { m ->
+            "${m.groupValues[1]}${m.groupValues[2]}"
+        }
+        val afterParen = GENDER_PAREN_ENDING_REGEX.replace(afterSlash) { m ->
+            "${m.groupValues[1]}${m.groupValues[2]}"
+        }
+        return afterParen.substringBefore("/").trim().ifEmpty { cleaned }
+    }
+
+    internal fun expandConjugationAcceptedForms(expected: String): Set<String> {
+        val forms = LinkedHashSet<String>()
+        val normalizedBase = normalizeForGrading(expected)
+        if (normalizedBase.isEmpty()) return forms
+        forms += normalizedBase
+
+        // Queue-based expansion handles compound forms with slashes/parentheses cleanly
+        val queue = ArrayDeque<String>()
+        queue.add(normalizedBase)
+
+        while (queue.isNotEmpty() && forms.size < 16) {
+            val current = queue.removeFirst()
+
+            // 1. Gendered slash suffix: e.g. "sono andato/a" -> "sono andato", "sono andata"
+            val slashGenderMatch = GENDER_SLASH_ENDING_REGEX.find(current)
+            if (slashGenderMatch != null) {
+                val stem = slashGenderMatch.groupValues[1]
+                val firstEnding = slashGenderMatch.groupValues[2]
+                val secondEnding = slashGenderMatch.groupValues[3]
+                val firstVariant = current.replaceRange(slashGenderMatch.range, "$stem$firstEnding")
+                val secondVariant = current.replaceRange(slashGenderMatch.range, "$stem$secondEnding")
+                if (forms.add(firstVariant)) queue.add(firstVariant)
+                if (forms.add(secondVariant)) queue.add(secondVariant)
+                continue
+            }
+
+            // 2. Gendered parenthetical suffix: e.g. "sono andato (a)" / "sono andato(a)"
+            val parenGenderMatch = GENDER_PAREN_ENDING_REGEX.find(current)
+            if (parenGenderMatch != null) {
+                val stem = parenGenderMatch.groupValues[1]
+                val firstEnding = parenGenderMatch.groupValues[2]
+                val secondEnding = parenGenderMatch.groupValues[3]
+                val firstVariant = normalizeForGrading(
+                    current.replaceRange(parenGenderMatch.range, "$stem$firstEnding")
+                )
+                val secondVariant = normalizeForGrading(
+                    current.replaceRange(parenGenderMatch.range, "$stem$secondEnding")
+                )
+                if (forms.add(firstVariant)) queue.add(firstVariant)
+                if (forms.add(secondVariant)) queue.add(secondVariant)
+                continue
+            }
+
+            // 3. Word-level slash alternatives: e.g. "devo / debbo" or "sono andato/andata"
+            val wordSlashMatch = WORD_SLASH_ALT_REGEX.find(current)
+            if (wordSlashMatch != null) {
+                val firstWord = wordSlashMatch.groupValues[1]
+                val secondWord = wordSlashMatch.groupValues[2]
+                val firstVariant = normalizeForGrading(
+                    current.replaceRange(wordSlashMatch.range, firstWord)
+                )
+                val secondVariant = normalizeForGrading(
+                    current.replaceRange(wordSlashMatch.range, secondWord)
+                )
+                if (forms.add(firstVariant)) queue.add(firstVariant)
+                if (forms.add(secondVariant)) queue.add(secondVariant)
+            }
+        }
+
+        return forms
+    }
+
+    private fun cleanDisplayExpected(expected: String): String = expected
+        .replace('’', '\'')
+        .replace('‘', '\'')
+        .trim()
+        .replace(WHITESPACE_REGEX, " ")
+        .replace(SPACE_AFTER_APOSTROPHE_REGEX, "'")
 
     private fun buildAcceptedForms(
         expected: String,
@@ -231,6 +379,64 @@ object ExerciseEngine {
     private val json = AiDictionaryService.defaultJson()
     private val SINGULAR_ARTICLE_SET = setOf("il", "lo", "la", "l'")
 
+    private val SIMPLE_PREPOSITIONS = listOf("a", "di", "da", "in", "con", "su", "per", "tra", "fra")
+    private val SIMPLE_PREPOSITION_SET = SIMPLE_PREPOSITIONS.toSet()
+
+    private val ARTICULATED_BY_BASE: Map<String, List<String>> = mapOf(
+        "a" to listOf("al", "allo", "alla", "all'", "ai", "agli", "alle"),
+        "di" to listOf("del", "dello", "della", "dell'", "dei", "degli", "delle"),
+        "da" to listOf("dal", "dallo", "dalla", "dall'", "dai", "dagli", "dalle"),
+        "in" to listOf("nel", "nello", "nella", "nell'", "nei", "negli", "nelle"),
+        "su" to listOf("sul", "sullo", "sulla", "sull'", "sui", "sugli", "sulle"),
+        "con" to listOf("col", "coi")
+    )
+
+    // Groups articulated prepositions by article agreement slot so distractors stay grammatically coherent
+    private val ARTICULATED_SLOT_GROUPS: List<List<String>> = listOf(
+        listOf("al", "del", "dal", "nel", "sul", "col"),
+        listOf("allo", "dello", "dallo", "nello", "sullo"),
+        listOf("alla", "della", "dalla", "nella", "sulla"),
+        listOf("all'", "dell'", "dall'", "nell'", "sull'"),
+        listOf("ai", "dei", "dai", "nei", "sui", "coi"),
+        listOf("agli", "degli", "dagli", "negli", "sugli"),
+        listOf("alle", "delle", "dalle", "nelle", "sulle")
+    )
+
+    private val ARTICULATED_TO_BASE: Map<String, String> = buildMap {
+        ARTICULATED_BY_BASE.forEach { (base, forms) ->
+            forms.forEach { put(it, base) }
+        }
+    }
+
+    private val ALL_RECOGNIZED_PREPOSITIONS: Set<String> =
+        SIMPLE_PREPOSITION_SET + ARTICULATED_TO_BASE.keys + setOf("ad", "d'")
+
+    private data class TenseSpec(
+        val jsonKey: String,
+        val displayName: String,
+        val tier: Int // 1 = core (Presente/Passato prossimo), 2 = intermediate, 3 = advanced
+    )
+
+    private val TENSE_SPECS = listOf(
+        TenseSpec("presente", "Presente", tier = 1),
+        TenseSpec("passato_prossimo", "Passato prossimo", tier = 1),
+        TenseSpec("imperfetto", "Imperfetto", tier = 2),
+        TenseSpec("futuro_semplice", "Futuro semplice", tier = 2),
+        TenseSpec("condizionale_presente", "Condizionale presente", tier = 2),
+        TenseSpec("congiuntivo_presente", "Congiuntivo presente", tier = 3),
+        TenseSpec("futuro_anteriore", "Futuro anteriore", tier = 3),
+        TenseSpec("congiuntivo_imperfetto", "Congiuntivo imperfetto", tier = 3)
+    )
+
+    private val PERSON_SPECS: List<Pair<String, String>> = listOf(
+        "io" to "io",
+        "tu" to "tu",
+        "lui_lei" to "lui/lei",
+        "noi" to "noi",
+        "voi" to "voi",
+        "loro" to "loro"
+    )
+
     /**
      * Picks up to [limit] words for Quick Practice, prioritizing lowest SRS memory levels
      * and most frequently / recently missed words.
@@ -253,46 +459,82 @@ object ExerciseEngine {
 
     /**
      * Generates an active-recall exercise for [target] according to [mode], SRS level,
-     * and available offline data in [allWords].
+     * [sessionIndex], and available offline data in [allWords].
      */
     fun generateExercise(
         target: WordWithDetails,
         allWords: List<WordWithDetails>,
         mode: StudyMode,
         isPracticeOnly: Boolean = false,
+        sessionIndex: Int = 0,
         random: Random = Random.Default
     ): StudyExercise {
         return when (mode) {
             StudyMode.FLASHCARD_ONLY -> StudyExercise.Flashcard
 
-            StudyMode.TYPING_ONLY -> buildClozeOrDirectTyping(target.word)
+            StudyMode.TYPING_ONLY -> generateTypingOnlyExercise(
+                target = target,
+                sessionIndex = sessionIndex,
+                random = random
+            )
 
             StudyMode.MIXED -> generateMixedExercise(
                 target = target,
                 allWords = allWords,
                 isPracticeOnly = isPracticeOnly,
+                sessionIndex = sessionIndex,
                 random = random
             )
         }
+    }
+
+    private fun generateTypingOnlyExercise(
+        target: WordWithDetails,
+        sessionIndex: Int,
+        random: Random
+    ): StudyExercise {
+        val candidates = buildList<StudyExercise> {
+            add(buildClozeOrDirectTyping(target.word))
+            buildConjugationTyping(target, sessionIndex)?.let { add(it) }
+            buildPrepositionFill(
+                word = target.word,
+                isTypingInput = true,
+                sessionIndex = sessionIndex,
+                random = random
+            )?.let { add(it) }
+        }
+        if (candidates.size == 1) return candidates.first()
+        val pickIndex = rotationIndex(target, sessionIndex) % candidates.size
+        return candidates[pickIndex]
     }
 
     private fun generateMixedExercise(
         target: WordWithDetails,
         allWords: List<WordWithDetails>,
         isPracticeOnly: Boolean,
+        sessionIndex: Int,
         random: Random
     ): StudyExercise {
         val level = target.srsProgress.toMemoryLevel()
+        val hasBeenSeen = hasCardBeenSeen(target)
 
         if (isPracticeOnly) {
             val interactiveCandidates = buildList<StudyExercise> {
+                buildConjugationTyping(target, sessionIndex)?.let { add(it) }
+                buildPrepositionFill(
+                    word = target.word,
+                    isTypingInput = false,
+                    sessionIndex = sessionIndex,
+                    random = random
+                )?.let { add(it) }
                 buildArticleReflex(target.word)?.let { add(it) }
                 buildGenderReflex(target.word, random)?.let { add(it) }
                 buildClozeTyping(target.word)?.let { add(it) }
                 buildMultipleChoice(target, allWords, random)?.let { add(it) }
             }
             if (interactiveCandidates.isNotEmpty()) {
-                return interactiveCandidates[random.nextInt(interactiveCandidates.size)]
+                val pickIndex = rotationIndex(target, sessionIndex) % interactiveCandidates.size
+                return interactiveCandidates[pickIndex]
             }
             return buildDirectTyping(target.word)
         }
@@ -300,9 +542,23 @@ object ExerciseEngine {
         return when (level) {
             MemoryLevel.LEVEL_1 -> {
                 val multipleChoice = buildMultipleChoice(target, allWords, random)
-                if (multipleChoice != null &&
-                    (target.srsProgress.rememberCount + target.srsProgress.forgetCount > 0 || random.nextBoolean())
-                ) {
+                if (hasBeenSeen) {
+                    val level1SeenCandidates = buildList<StudyExercise> {
+                        multipleChoice?.let { add(it) }
+                        buildPrepositionFill(
+                            word = target.word,
+                            isTypingInput = false,
+                            sessionIndex = sessionIndex,
+                            random = random
+                        )?.let { add(it) }
+                        buildConjugationTyping(target, sessionIndex)?.let { add(it) }
+                    }
+                    if (level1SeenCandidates.isNotEmpty()) {
+                        level1SeenCandidates[rotationIndex(target, sessionIndex) % level1SeenCandidates.size]
+                    } else {
+                        StudyExercise.Flashcard
+                    }
+                } else if (multipleChoice != null && random.nextBoolean()) {
                     multipleChoice
                 } else {
                     StudyExercise.Flashcard
@@ -313,10 +569,19 @@ object ExerciseEngine {
                 val level2Candidates = buildList<StudyExercise> {
                     buildArticleReflex(target.word)?.let { add(it) }
                     buildGenderReflex(target.word, random)?.let { add(it) }
+                    if (hasBeenSeen) {
+                        buildConjugationTyping(target, sessionIndex)?.let { add(it) }
+                        buildPrepositionFill(
+                            word = target.word,
+                            isTypingInput = false,
+                            sessionIndex = sessionIndex,
+                            random = random
+                        )?.let { add(it) }
+                    }
                     buildClozeMultipleChoice(target, allWords, random)?.let { add(it) }
                 }
                 if (level2Candidates.isNotEmpty()) {
-                    level2Candidates[random.nextInt(level2Candidates.size)]
+                    level2Candidates[rotationIndex(target, sessionIndex) % level2Candidates.size]
                 } else {
                     buildMultipleChoice(target, allWords, random)
                         ?: buildClozeOrDirectTyping(target.word)
@@ -325,8 +590,276 @@ object ExerciseEngine {
 
             MemoryLevel.LEVEL_3,
             MemoryLevel.LEVEL_4,
-            MemoryLevel.LEVEL_5 -> buildClozeOrDirectTyping(target.word)
+            MemoryLevel.LEVEL_5 -> {
+                val advancedCandidates = buildList<StudyExercise> {
+                    add(buildClozeOrDirectTyping(target.word))
+                    buildConjugationTyping(target, sessionIndex)?.let { add(it) }
+                    buildPrepositionFill(
+                        word = target.word,
+                        isTypingInput = false,
+                        sessionIndex = sessionIndex,
+                        random = random
+                    )?.let { add(it) }
+                }
+                if (advancedCandidates.size == 1) {
+                    advancedCandidates.first()
+                } else {
+                    advancedCandidates[rotationIndex(target, sessionIndex) % advancedCandidates.size]
+                }
+            }
         }
+    }
+
+    /**
+     * Builds an offline Italian verb conjugation typing drill from [VerbConjugationEntity] data.
+     * Deterministically chooses tense and pronoun based on card history, SRS level, and [sessionIndex].
+     */
+    fun buildConjugationTyping(
+        target: WordWithDetails,
+        sessionIndex: Int = 0
+    ): StudyExercise.ConjugationTyping? {
+        val word = target.word
+        val isVerb = word.partOfSpeech.trim().lowercase(Locale.ROOT).contains("verbo")
+        val conjugation = target.verbConjugation ?: return null
+        if (!isVerb || conjugation.tensesJson.isBlank()) return null
+
+        val parsedTenses = parseConjugationTenses(conjugation.tensesJson)
+        if (parsedTenses.isEmpty()) return null
+
+        val level = target.srsProgress.toMemoryLevel()
+        val reviewCount = target.srsProgress.rememberCount +
+            target.srsProgress.forgetCount +
+            target.srsProgress.repetitions
+
+        // Favor Presente / Passato prossimo for lower levels; mix Imperfetto / Futuro / Condizionale at higher levels
+        val preferredTenses = when {
+            level.levelNumber <= 2 && reviewCount < 3 -> {
+                parsedTenses.filter { it.spec.tier == 1 }.ifEmpty { parsedTenses }
+            }
+            level.levelNumber <= 3 -> {
+                parsedTenses.filter { it.spec.tier <= 2 }.ifEmpty { parsedTenses }
+            }
+            else -> {
+                parsedTenses.filter { it.spec.tier <= 3 }.ifEmpty { parsedTenses }
+            }
+        }
+
+        val seed = rotationIndex(target, sessionIndex)
+        val chosenTense = preferredTenses[seed % preferredTenses.size]
+        val validPersons = chosenTense.personForms.filter { (_, form) -> form.isNotBlank() }
+        if (validPersons.isEmpty()) return null
+
+        val personIndex = abs(seed / preferredTenses.size + sessionIndex) % validPersons.size
+        val (pronounLabel, rawExpectedForm) = validPersons[personIndex]
+        val expectedForm = rawExpectedForm.trim()
+        val spokenForm = AnswerGrader.primaryConjugationSpokenForm(expectedForm)
+
+        val infinitive = word.lemma?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ItalianWordFormatter.stripLeadingArticles(word.italianWord).trim()
+                .ifEmpty { word.italianWord.trim() }
+
+        val auxParts = buildList {
+            val aux = conjugation.auxiliaryVerb.trim()
+            if (aux.isNotEmpty()) add("Trợ động từ: $aux")
+            val pp = conjugation.pastParticiple.trim()
+            if (pp.isNotEmpty()) add("Phân từ: $pp")
+            val group = conjugation.verbGroup.trim()
+            if (group.isNotEmpty()) {
+                val irregularTag = if (conjugation.isIrregular) " (bất quy tắc)" else ""
+                add("Nhóm $group$irregularTag")
+            } else if (conjugation.isIrregular) {
+                add("Động từ bất quy tắc")
+            }
+        }
+
+        return StudyExercise.ConjugationTyping(
+            infinitive = infinitive,
+            meaningVietnamese = word.meaningVi.trim(),
+            tenseName = chosenTense.spec.displayName,
+            subjectPronoun = pronounLabel,
+            expectedAnswer = expectedForm,
+            spokenAnswer = spokenForm,
+            auxiliaryNote = auxParts.joinToString(" • "),
+            verbGroup = conjugation.verbGroup.trim(),
+            isIrregular = conjugation.isIrregular,
+            hintLetters = buildProgressiveHint(spokenForm, revealedCount = 1),
+            tenseMiniForms = validPersons
+        )
+    }
+
+    /**
+     * Builds an offline Italian preposition reflex/typing exercise from [WordEntity.prepositionGuideJson].
+     * Returns `null` if no usage produces an unambiguous preposition blank so callers can fall back safely.
+     */
+    fun buildPrepositionFill(
+        word: WordEntity,
+        isTypingInput: Boolean = false,
+        sessionIndex: Int = 0,
+        random: Random = Random.Default
+    ): StudyExercise.PrepositionFill? {
+        val guide = decodePrepositionGuide(word.prepositionGuideJson) ?: return null
+        val (_, cleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
+            rawWord = word.italianWord,
+            rawArticle = word.article
+        )
+        val anchorToken = word.lemma?.trim()?.takeIf { it.isNotEmpty() } ?: cleanWord
+
+        val validMatches = guide.usages.mapNotNull { usage ->
+            buildPrepositionCandidateForUsage(
+                usage = usage,
+                guide = guide,
+                anchorWord = anchorToken
+            )
+        }
+        if (validMatches.isEmpty()) return null
+
+        val seed = abs(word.id.toInt() * 17 + sessionIndex)
+        val chosen = validMatches[seed % validMatches.size]
+        val options = buildPrepositionOptions(
+            expectedPreposition = chosen.expectedPreposition,
+            guide = guide,
+            random = random
+        )
+        if (options.size < 4) return null
+
+        val ruleParts = buildList {
+            if (chosen.usage.pattern.isNotBlank()) add(chosen.usage.pattern.trim())
+            val detail = chosen.usage.whenToUse.trim().ifBlank { chosen.usage.meaningVi.trim() }
+            if (detail.isNotBlank()) add(detail)
+        }
+        val contrastTip = guide.contrastTip.trim()
+        val combinedRuleNote = buildString {
+            if (ruleParts.isNotEmpty()) append(ruleParts.joinToString(" — "))
+            if (contrastTip.isNotEmpty()) {
+                if (isNotEmpty()) append("\n")
+                append("💡 $contrastTip")
+            }
+        }
+
+        return StudyExercise.PrepositionFill(
+            sentenceWithBlank = chosen.sentenceWithBlank,
+            sentenceVietnamese = chosen.usage.exampleVi.trim()
+                .ifBlank { chosen.usage.meaningVi.trim() }
+                .ifBlank { word.meaningVi.trim() },
+            fullSentenceAudio = chosen.fullSentence,
+            targetWordDisplay = formatWord(word),
+            expectedPreposition = chosen.expectedPreposition,
+            options = options,
+            isTypingInput = isTypingInput,
+            ruleNote = combinedRuleNote,
+            patternHint = chosen.usage.pattern.trim(),
+            hintLetters = buildProgressiveHint(chosen.expectedPreposition, revealedCount = 1)
+        )
+    }
+
+    internal data class PrepositionMaskMatch(
+        val sentenceWithBlank: String,
+        val expectedPreposition: String,
+        val fullSentence: String
+    )
+
+    internal fun maskPrepositionInSentence(
+        sentence: String,
+        declaredPreposition: String,
+        anchorWord: String? = null
+    ): PrepositionMaskMatch? {
+        val normalizedSentence = sentence
+            .replace('’', '\'')
+            .replace('‘', '\'')
+            .trim()
+        if (normalizedSentence.isEmpty()) return null
+
+        val primaryToken = extractPrimaryPrepositionToken(declaredPreposition) ?: return null
+        val candidateTokens = buildTargetPrepositionCandidates(primaryToken)
+        if (candidateTokens.isEmpty()) return null
+
+        val anchorIndex = findAnchorPosition(normalizedSentence, anchorWord)
+        val allMatches = mutableListOf<MatchResult>()
+
+        for (token in candidateTokens) {
+            val regex = buildPrepositionBoundaryRegex(token)
+            regex.findAll(normalizedSentence).forEach { match ->
+                allMatches += match
+            }
+        }
+        if (allMatches.isEmpty()) return null
+
+        // Pick the match closest after the target word/verb if anchor is found; otherwise earliest match
+        val bestMatch = if (anchorIndex >= 0) {
+            allMatches
+                .filter { it.range.first > anchorIndex }
+                .minByOrNull { it.range.first - anchorIndex }
+                ?: allMatches.minByOrNull { it.range.first }
+        } else {
+            allMatches.minByOrNull { it.range.first }
+        } ?: return null
+
+        val matchedPrep = bestMatch.value.lowercase(Locale.ITALIAN)
+        val replacement = if (matchedPrep.endsWith("'")) "______ " else "______"
+        val masked = normalizedSentence.replaceRange(bestMatch.range, replacement)
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+
+        return PrepositionMaskMatch(
+            sentenceWithBlank = masked,
+            expectedPreposition = matchedPrep,
+            fullSentence = normalizedSentence
+        )
+    }
+
+    internal fun buildPrepositionOptions(
+        expectedPreposition: String,
+        guide: PrepositionGuide? = null,
+        random: Random = Random.Default
+    ): List<String> {
+        val normalizedExpected = expectedPreposition
+            .replace('’', '\'')
+            .trim()
+            .lowercase(Locale.ITALIAN)
+        if (normalizedExpected.isEmpty()) return emptyList()
+
+        val articulatedGroup = ARTICULATED_SLOT_GROUPS.firstOrNull { normalizedExpected in it }
+        val guideBaseTokens = guide?.usages
+            ?.mapNotNull { extractPrimaryPrepositionToken(it.preposition) }
+            ?.map { ARTICULATED_TO_BASE[it] ?: it }
+            ?.distinct()
+            .orEmpty()
+
+        val distractorPool = if (articulatedGroup != null) {
+            // Prioritize articulated forms corresponding to contrasting prepositions in this word's guide
+            val preferredFromGuide = guideBaseTokens.mapNotNull { base ->
+                articulatedGroup.firstOrNull { candidate ->
+                    candidate != normalizedExpected && ARTICULATED_TO_BASE[candidate] == base
+                }
+            }
+            val remainingInGroup = articulatedGroup.filter { candidate ->
+                candidate != normalizedExpected && candidate !in preferredFromGuide
+            }.shuffled(random)
+            preferredFromGuide + remainingInGroup
+        } else {
+            val excludedSynonyms = when (normalizedExpected) {
+                "tra" -> setOf("tra", "fra")
+                "fra" -> setOf("tra", "fra")
+                "ad" -> setOf("ad", "a")
+                "d'" -> setOf("d'", "di")
+                else -> setOf(normalizedExpected)
+            }
+            val preferredFromGuide = guideBaseTokens.filter { base ->
+                base in SIMPLE_PREPOSITION_SET && base !in excludedSynonyms
+            }
+            val remainingSimple = SIMPLE_PREPOSITIONS.filter { candidate ->
+                candidate !in excludedSynonyms && candidate !in preferredFromGuide
+            }.shuffled(random)
+            preferredFromGuide + remainingSimple
+        }
+
+        val distinctDistractors = distractorPool
+            .distinct()
+            .filter { it != normalizedExpected }
+            .take(3)
+        if (distinctDistractors.size < 3) return emptyList()
+
+        return (listOf(normalizedExpected) + distinctDistractors).shuffled(random)
     }
 
     fun buildMultipleChoice(
@@ -613,6 +1146,148 @@ object ExerciseEngine {
         }
 
         return null
+    }
+
+    private data class ParsedTenseEntry(
+        val spec: TenseSpec,
+        val personForms: List<Pair<String, String>>
+    )
+
+    private fun parseConjugationTenses(tensesJson: String): List<ParsedTenseEntry> {
+        val root = runCatching {
+            json.parseToJsonElement(tensesJson).jsonObject
+        }.getOrNull() ?: return emptyList()
+
+        return TENSE_SPECS.mapNotNull { spec ->
+            val tenseObj = root[spec.jsonKey] as? JsonObject ?: return@mapNotNull null
+            val personForms = PERSON_SPECS.mapNotNull { (personKey, pronounLabel) ->
+                val rawValue = (tenseObj[personKey] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (rawValue.isEmpty() || rawValue == "-" || rawValue == "—") {
+                    null
+                } else {
+                    pronounLabel to rawValue
+                }
+            }
+            if (personForms.isEmpty()) null else ParsedTenseEntry(spec, personForms)
+        }
+    }
+
+    private data class PrepositionUsageCandidate(
+        val usage: PrepositionUsage,
+        val sentenceWithBlank: String,
+        val expectedPreposition: String,
+        val fullSentence: String
+    )
+
+    private fun buildPrepositionCandidateForUsage(
+        usage: PrepositionUsage,
+        guide: PrepositionGuide,
+        anchorWord: String
+    ): PrepositionUsageCandidate? {
+        if (guide.usages.isEmpty()) return null
+        val declaredPrep = usage.preposition.trim()
+        if (declaredPrep.isEmpty()) return null
+
+        val sourceSentence = usage.exampleIt.trim().ifEmpty {
+            val pattern = usage.pattern.trim()
+            val hasPlaceholderChars = pattern.contains('+') ||
+                pattern.contains('/') ||
+                pattern.contains('(') ||
+                pattern.contains("...")
+            val wordCount = pattern.split(Regex("\\s+")).count { it.isNotBlank() }
+            if (!hasPlaceholderChars && wordCount >= 3) pattern else ""
+        }
+        if (sourceSentence.isEmpty()) return null
+
+        val masked = maskPrepositionInSentence(
+            sentence = sourceSentence,
+            declaredPreposition = declaredPrep,
+            anchorWord = anchorWord
+        ) ?: return null
+
+        return PrepositionUsageCandidate(
+            usage = usage,
+            sentenceWithBlank = masked.sentenceWithBlank,
+            expectedPreposition = masked.expectedPreposition,
+            fullSentence = masked.fullSentence
+        )
+    }
+
+    private fun decodePrepositionGuide(rawJson: String): PrepositionGuide? {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return null
+        val parsed = runCatching {
+            json.decodeFromString<PrepositionGuide>(trimmed)
+        }.getOrNull() ?: return null
+        return parsed.takeIf { it.usages.isNotEmpty() }
+    }
+
+    private fun extractPrimaryPrepositionToken(rawPreposition: String): String? {
+        val cleaned = rawPreposition
+            .replace('’', '\'')
+            .replace('‘', '\'')
+            .trim()
+            .lowercase(Locale.ITALIAN)
+        if (cleaned.isEmpty()) return null
+
+        val rawHead = cleaned
+            .substringBefore("+")
+            .substringBefore("/")
+            .substringBefore("(")
+            .substringBefore(",")
+            .trim()
+        if (rawHead in ALL_RECOGNIZED_PREPOSITIONS) return rawHead
+
+        val firstWord = rawHead.split(Regex("\\s+")).firstOrNull().orEmpty()
+        return firstWord.takeIf { it in ALL_RECOGNIZED_PREPOSITIONS }
+    }
+
+    private fun buildTargetPrepositionCandidates(primaryToken: String): List<String> {
+        if (primaryToken in ARTICULATED_TO_BASE) {
+            return listOf(primaryToken)
+        }
+        return buildList {
+            // Check longer articulated forms first, then simple form
+            ARTICULATED_BY_BASE[primaryToken]?.let { addAll(it) }
+            if (primaryToken == "a") add("ad")
+            if (primaryToken == "di") add("d'")
+            add(primaryToken)
+        }.distinct().sortedByDescending { it.length }
+    }
+
+    private fun buildPrepositionBoundaryRegex(token: String): Regex {
+        val escaped = Regex.escape(token)
+        return if (token.endsWith("'")) {
+            Regex("(?iu)(?<!\\p{L})$escaped(?=\\p{L})")
+        } else {
+            Regex("(?iu)(?<!\\p{L})$escaped(?!\\p{L}|')")
+        }
+    }
+
+    private fun findAnchorPosition(sentence: String, anchorWord: String?): Int {
+        val trimmed = anchorWord?.replace('’', '\'')?.trim().orEmpty()
+        if (trimmed.isEmpty()) return -1
+        Regex("(?iu)(?<!\\p{L})${Regex.escape(trimmed)}(?!\\p{L})")
+            .find(sentence)
+            ?.let { return it.range.first }
+
+        val stem = computeInflectionStem(trimmed) ?: return -1
+        return Regex("(?iu)(?<!\\p{L})${Regex.escape(stem)}\\p{L}{1,6}(?!\\p{L})")
+            .find(sentence)
+            ?.range
+            ?.first ?: -1
+    }
+
+    private fun hasCardBeenSeen(target: WordWithDetails): Boolean =
+        target.srsProgress.rememberCount +
+            target.srsProgress.forgetCount +
+            target.srsProgress.repetitions > 0 ||
+            target.srsProgress.lastReviewedAt != null
+
+    private fun rotationIndex(target: WordWithDetails, sessionIndex: Int): Int {
+        val progress = target.srsProgress
+        val reviewWeight = progress.rememberCount + progress.forgetCount + progress.repetitions
+        return abs((target.word.id * 31L + reviewWeight * 7L + sessionIndex * 13L).toInt())
     }
 
     private fun computeInflectionStem(word: String): String? {

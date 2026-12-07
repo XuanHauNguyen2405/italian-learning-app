@@ -80,7 +80,8 @@ private data class StudyUndoSnapshot(
     val previousRequeuedWordIds: Set<Long>,
     val previousSessionForgottenWordIds: Set<Long>,
     val previousCompletedCount: Int,
-    val previousHasSwipedFirstCard: Boolean
+    val previousHasSwipedFirstCard: Boolean,
+    val previousExerciseRotationIndex: Int
 )
 
 class StudyViewModel(
@@ -100,6 +101,7 @@ class StudyViewModel(
     private var requeuedWordIds = emptySet<Long>()
     private var sessionForgottenWordIds = emptySet<Long>()
     private var allWordsCache: List<WordWithDetails> = emptyList()
+    private var exerciseRotationIndex: Int = 0
 
     fun startSession(
         isPracticeOnly: Boolean = false,
@@ -170,6 +172,7 @@ class StudyViewModel(
             undoStack.clear()
             requeuedWordIds = emptySet()
             sessionForgottenWordIds = emptySet()
+            exerciseRotationIndex = 0
 
             val queueItems = sessionWords.map { StudyCardItem(wordWithDetails = it) }
             val firstWord = queueItems.firstOrNull()?.wordWithDetails
@@ -184,7 +187,8 @@ class StudyViewModel(
                     target = it,
                     allWords = allWordsCache,
                     mode = effectiveMode,
-                    isPracticeOnly = isPracticeOnly
+                    isPracticeOnly = isPracticeOnly,
+                    sessionIndex = exerciseRotationIndex
                 )
             } ?: StudyExercise.Flashcard
 
@@ -238,7 +242,8 @@ class StudyViewModel(
                     target = currentWord,
                     allWords = allWordsCache,
                     mode = mode,
-                    isPracticeOnly = state.isPracticeOnly
+                    isPracticeOnly = state.isPracticeOnly,
+                    sessionIndex = exerciseRotationIndex
                 )
             } else {
                 StudyExercise.Flashcard
@@ -267,13 +272,15 @@ class StudyViewModel(
 
             if (currentState.isPracticeOnly) {
                 // Practice-Only mode: NEVER modifies Room SRS progress, nextReviewAt, or streak.
+                exerciseRotationIndex += 1
                 val nextQueue = currentState.dueQueue.drop(1)
                 val nextExercise = nextQueue.firstOrNull()?.wordWithDetails?.let { nextWord ->
                     ExerciseEngine.generateExercise(
                         target = nextWord,
                         allWords = allWordsCache,
                         mode = currentState.studyMode,
-                        isPracticeOnly = true
+                        isPracticeOnly = true,
+                        sessionIndex = exerciseRotationIndex
                     )
                 } ?: StudyExercise.Flashcard
 
@@ -336,9 +343,11 @@ class StudyViewModel(
                     previousRequeuedWordIds = preReviewRequeuedIds,
                     previousSessionForgottenWordIds = preReviewForgottenIds,
                     previousCompletedCount = currentState.completedCount,
-                    previousHasSwipedFirstCard = currentState.hasSwipedFirstCard
+                    previousHasSwipedFirstCard = currentState.hasSwipedFirstCard,
+                    previousExerciseRotationIndex = exerciseRotationIndex
                 )
             )
+            exerciseRotationIndex += 1
 
             // Rescue Cohort reviews are strictly exempt from daily review quota slots
             val isRescueReview = currentState.isRescueOnly ||
@@ -405,7 +414,8 @@ class StudyViewModel(
                     target = it,
                     allWords = allWordsCache,
                     mode = currentState.studyMode,
-                    isPracticeOnly = false
+                    isPracticeOnly = false,
+                    sessionIndex = exerciseRotationIndex
                 )
             } ?: StudyExercise.Flashcard
 
@@ -450,6 +460,7 @@ class StudyViewModel(
             }
             requeuedWordIds = snapshot.previousRequeuedWordIds
             sessionForgottenWordIds = snapshot.previousSessionForgottenWordIds
+            exerciseRotationIndex = snapshot.previousExerciseRotationIndex
 
             val restoredWord = snapshot.previousQueue.firstOrNull()?.wordWithDetails
             val restoredPreview = restoredWord?.let {
@@ -463,7 +474,8 @@ class StudyViewModel(
                     target = it,
                     allWords = allWordsCache,
                     mode = currentState.studyMode,
-                    isPracticeOnly = false
+                    isPracticeOnly = false,
+                    sessionIndex = exerciseRotationIndex
                 )
             } ?: StudyExercise.Flashcard
 

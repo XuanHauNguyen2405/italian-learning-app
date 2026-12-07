@@ -3,6 +3,7 @@ package com.example.italianlearningapp.domain.practice
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.example.italianlearningapp.data.local.SrsProgressEntity
+import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.ui.study.insertItalianAccentAtCursor
@@ -24,8 +25,10 @@ class ExerciseEngineTest {
         meaningVi: String = "nghĩa $id",
         examplesJson: String = "[]",
         sensesJson: String = "[]",
+        prepositionGuideJson: String = "",
         genderFormsJson: String = "",
         lemma: String? = null,
+        verbConjugation: VerbConjugationEntity? = null,
         repetitions: Int = 0,
         intervalDays: Int = 0,
         rememberCount: Int = 0,
@@ -41,10 +44,11 @@ class ExerciseEngineTest {
             meaningVi = meaningVi,
             examplesJson = examplesJson,
             sensesJson = sensesJson,
+            prepositionGuideJson = prepositionGuideJson,
             genderFormsJson = genderFormsJson,
             lemma = lemma
         ),
-        verbConjugation = null,
+        verbConjugation = verbConjugation,
         srsProgress = SrsProgressEntity(
             wordId = id,
             repetitions = repetitions,
@@ -55,6 +59,55 @@ class ExerciseEngineTest {
             forgetCount = forgetCount
         )
     )
+
+    private fun sampleAndareConjugation(wordId: Long = 100L) = VerbConjugationEntity(
+        wordId = wordId,
+        verbGroup = "-are",
+        auxiliaryVerb = "essere",
+        pastParticiple = "andato",
+        isIrregular = true,
+        tensesJson = """
+            {
+              "presente": {"io":"vado","tu":"vai","lui_lei":"va","noi":"andiamo","voi":"andate","loro":"vanno"},
+              "passato_prossimo": {"io":"sono andato/a","tu":"sei andato/a","lui_lei":"è andato/a","noi":"siamo andati/e","voi":"siete andati/e","loro":"sono andati/e"},
+              "imperfetto": {"io":"andavo","tu":"andavi","lui_lei":"andava","noi":"andavamo","voi":"andavate","loro":"andavano"},
+              "futuro_semplice": {"io":"andrò","tu":"andrai","lui_lei":"andrà","noi":"andremo","voi":"andrete","loro":"andranno"},
+              "condizionale_presente": {"io":"andrei","tu":"andresti","lui_lei":"andrebbe","noi":"andremmo","voi":"andreste","loro":"andrebbero"}
+            }
+        """.trimIndent()
+    )
+
+    private fun sampleAndarePrepositionGuideJson(): String = """
+        {
+          "contrast_tip": "Dùng 'a' với thành phố/địa điểm gần, 'in' với quốc gia/vùng, 'da' với người.",
+          "usages": [
+            {
+              "preposition": "a",
+              "pattern": "andare a + thành phố",
+              "meaning_vi": "đi đến thành phố",
+              "when_to_use": "Dùng trước tên thành phố hoặc casa",
+              "example_it": "Domani vado a casa a studiare.",
+              "example_vi": "Ngày mai tôi về nhà học bài."
+            },
+            {
+              "preposition": "in",
+              "pattern": "andare in + quốc gia",
+              "meaning_vi": "đi đến quốc gia",
+              "when_to_use": "Dùng trước tên quốc gia, vùng miền",
+              "example_it": "L'anno prossimo andiamo in Italia con gli amici.",
+              "example_vi": "Năm sau chúng tôi đi Ý cùng bạn bè."
+            },
+            {
+              "preposition": "all'",
+              "pattern": "andare all' + địa điểm bắt đầu bằng nguyên âm",
+              "meaning_vi": "đi ra sân bay",
+              "when_to_use": "Giới từ kết hợp a + l'",
+              "example_it": "Devo andare all'aeroporto presto.",
+              "example_vi": "Tôi phải ra sân bay sớm."
+            }
+          ]
+        }
+    """.trimIndent()
 
     // --- AnswerGrader Tests ---
 
@@ -338,5 +391,224 @@ class ExerciseEngineTest {
         )
         assertEquals("città", replaceSel.text)
         assertEquals(TextRange(5), replaceSel.selection)
+    }
+
+    // --- ConjugationTyping & Gendered Compound Grading Tests ---
+
+    @Test
+    fun `buildConjugationTyping generates deterministic verb drills and favors core tenses for lower levels`() {
+        val lowerLevelVerb = wordWithDetails(
+            id = 100L,
+            italianWord = "andare",
+            partOfSpeech = "verbo",
+            meaningVi = "đi",
+            verbConjugation = sampleAndareConjugation(100L),
+            repetitions = 1,
+            intervalDays = 1,
+            rememberCount = 1
+        )
+
+        val lowerTenses = (0..5).mapNotNull { idx ->
+            ExerciseEngine.buildConjugationTyping(lowerLevelVerb, sessionIndex = idx)
+        }
+        assertEquals(6, lowerTenses.size)
+        assertTrue(lowerTenses.all { it.infinitive == "andare" })
+        assertTrue(lowerTenses.all { it.tenseName in setOf("Presente", "Passato prossimo") })
+        assertTrue(lowerTenses.all { it.auxiliaryNote.contains("essere") && it.auxiliaryNote.contains("andato") })
+        assertTrue(lowerTenses.all { it.tenseMiniForms.size == 6 })
+
+        // Higher-level verb mixes Imperfetto / Futuro semplice / Condizionale presente as well
+        val higherLevelVerb = lowerLevelVerb.copy(
+            srsProgress = lowerLevelVerb.srsProgress.copy(
+                repetitions = 5,
+                intervalDays = 14,
+                rememberCount = 5
+            )
+        )
+        val higherTenses = (0..10).mapNotNull { idx ->
+            ExerciseEngine.buildConjugationTyping(higherLevelVerb, sessionIndex = idx)?.tenseName
+        }.toSet()
+        assertTrue(
+            "Expected higher-level verb to mix non-core tenses, got $higherTenses",
+            higherTenses.any { it in setOf("Imperfetto", "Futuro semplice", "Condizionale presente") }
+        )
+
+        // Noun without verb partOfSpeech returns null
+        val noun = wordWithDetails(id = 101L, italianWord = "casa", partOfSpeech = "sostantivo")
+        assertNull(ExerciseEngine.buildConjugationTyping(noun))
+    }
+
+    @Test
+    fun `AnswerGrader gradeConjugation accepts gendered compound forms and warns gently on missing accents`() {
+        // Slash notation: "sono andato/a"
+        assertEquals(GradeResult.ExactMatch, AnswerGrader.gradeConjugation("sono andato", "sono andato/a"))
+        assertEquals(GradeResult.ExactMatch, AnswerGrader.gradeConjugation("sono andata", "sono andato/a"))
+        assertEquals(GradeResult.ExactMatch, AnswerGrader.gradeConjugation("sono andato/a", "sono andato/a"))
+
+        // Parenthetical notation: "sono andato (a)" and plural "ci siamo resi/e"
+        assertEquals(GradeResult.ExactMatch, AnswerGrader.gradeConjugation("sono andato", "sono andato (a)"))
+        assertEquals(GradeResult.ExactMatch, AnswerGrader.gradeConjugation("sono andata", "sono andato (a)"))
+        assertEquals(GradeResult.ExactMatch, AnswerGrader.gradeConjugation("ci siamo resi", "ci siamo resi/e"))
+        assertEquals(GradeResult.ExactMatch, AnswerGrader.gradeConjugation("ci siamo rese", "ci siamo resi/e"))
+
+        // Forgiving accent warning on missing accent in future / compound tenses
+        val futureAccent = AnswerGrader.gradeConjugation("andro", "andrò")
+        assertTrue(futureAccent is GradeResult.AccentWarning)
+        assertTrue(futureAccent.isPass)
+        assertEquals("andrò", (futureAccent as GradeResult.AccentWarning).correctForm)
+
+        val compoundAccent = AnswerGrader.gradeConjugation("e andata", "è andato/a")
+        assertTrue(compoundAccent is GradeResult.AccentWarning)
+        assertTrue(compoundAccent.isPass)
+        assertEquals("è andato/a", (compoundAccent as GradeResult.AccentWarning).correctForm)
+
+        // Wrong auxiliary or verb form fails
+        val wrongAux = AnswerGrader.gradeConjugation("ho andato", "sono andato/a")
+        assertTrue(wrongAux is GradeResult.Incorrect)
+        assertFalse(wrongAux.isPass)
+    }
+
+    // --- PrepositionFill Masking & Distractor Tests ---
+
+    @Test
+    fun `maskPrepositionInSentence masks simple and articulated prepositions without corrupting unrelated substrings`() {
+        // 'a' must NOT corrupt "andare", "casa", or "domani"
+        val simpleA = ExerciseEngine.maskPrepositionInSentence(
+            sentence = "Domani vado a casa con Marco.",
+            declaredPreposition = "a",
+            anchorWord = "andare"
+        )
+        assertNotNull(simpleA)
+        assertEquals("Domani vado ______ casa con Marco.", simpleA?.sentenceWithBlank)
+        assertEquals("a", simpleA?.expectedPreposition)
+
+        // 'in' must NOT corrupt "inizio" or "vino"
+        val simpleIn = ExerciseEngine.maskPrepositionInSentence(
+            sentence = "All'inizio bevo vino in Italia.",
+            declaredPreposition = "in",
+            anchorWord = "vino"
+        )
+        assertNotNull(simpleIn)
+        assertEquals("All'inizio bevo vino ______ Italia.", simpleIn?.sentenceWithBlank)
+        assertEquals("in", simpleIn?.expectedPreposition)
+
+        // Elided articulated preposition "all'" masked cleanly without swallowing "aeroporto"
+        val elidedAll = ExerciseEngine.maskPrepositionInSentence(
+            sentence = "Devo andare all'aeroporto presto.",
+            declaredPreposition = "a",
+            anchorWord = "andare"
+        )
+        assertNotNull(elidedAll)
+        assertEquals("Devo andare ______ aeroporto presto.", elidedAll?.sentenceWithBlank)
+        assertEquals("all'", elidedAll?.expectedPreposition)
+
+        // Articulated preposition "dell'" masked cleanly when guide declares "di"
+        val articulatedDell = ExerciseEngine.maskPrepositionInSentence(
+            sentence = "Parliamo dell'esame di domani.",
+            declaredPreposition = "di",
+            anchorWord = "parlare"
+        )
+        assertNotNull(articulatedDell)
+        assertEquals("Parliamo ______ esame di domani.", articulatedDell?.sentenceWithBlank)
+        assertEquals("dell'", articulatedDell?.expectedPreposition)
+    }
+
+    @Test
+    fun `buildPrepositionFill produces 4 unique style-matched distractors and falls back cleanly on unusable guides`() {
+        val verbWithPreps = wordWithDetails(
+            id = 200L,
+            italianWord = "andare",
+            partOfSpeech = "verbo",
+            meaningVi = "đi",
+            prepositionGuideJson = sampleAndarePrepositionGuideJson()
+        ).word
+
+        val drills = (0..2).mapNotNull { idx ->
+            ExerciseEngine.buildPrepositionFill(
+                word = verbWithPreps,
+                isTypingInput = false,
+                sessionIndex = idx,
+                random = Random(idx)
+            )
+        }
+        assertEquals(3, drills.size)
+
+        val elidedDrill = drills.first { it.expectedPreposition == "all'" }
+        assertEquals(4, elidedDrill.options.size)
+        assertEquals(4, elidedDrill.options.distinct().size)
+        assertTrue("all'" in elidedDrill.options)
+        // Style match: articulated elided preposition gets articulated elided distractors
+        assertTrue(elidedDrill.options.all { it.endsWith("'") })
+        assertTrue(elidedDrill.ruleNote.contains("a + l'"))
+
+        val simpleDrill = drills.first { it.expectedPreposition == "a" }
+        assertEquals(4, simpleDrill.options.size)
+        assertEquals(4, simpleDrill.options.distinct().size)
+        assertTrue("a" in simpleDrill.options)
+        assertTrue(simpleDrill.options.all { !it.endsWith("'") && it.length <= 3 })
+
+        // Unusable preposition guide (example does not contain declared preposition) -> returns null cleanly
+        val unusableGuideWord = wordWithDetails(
+            id = 201L,
+            italianWord = "parlare",
+            partOfSpeech = "verbo",
+            meaningVi = "nói",
+            prepositionGuideJson = """{"contrast_tip":"","usages":[{"preposition":"su","example_it":"Io parlo italiano.","example_vi":"Tôi nói tiếng Ý."}]}"""
+        ).word
+        assertNull(ExerciseEngine.buildPrepositionFill(unusableGuideWord))
+    }
+
+    @Test
+    fun `MIXED and TYPING_ONLY surface grammar drills for eligible cards while falling back safely for plain nouns`() {
+        val verbWithGrammar = wordWithDetails(
+            id = 300L,
+            italianWord = "andare",
+            partOfSpeech = "verbo",
+            meaningVi = "đi",
+            examplesJson = """[{"italian":"Oggi vado al lavoro.","vietnamese":"Hôm nay tôi đi làm."}]""",
+            prepositionGuideJson = sampleAndarePrepositionGuideJson(),
+            verbConjugation = sampleAndareConjugation(300L),
+            repetitions = 3,
+            intervalDays = 6,
+            rememberCount = 3
+        )
+        val plainNoun = wordWithDetails(
+            id = 301L,
+            italianWord = "tavolo",
+            article = "il",
+            partOfSpeech = "sostantivo",
+            meaningVi = "cái bàn",
+            examplesJson = """[{"italian":"Il tavolo è grande.","vietnamese":"Cái bàn rất lớn."}]""",
+            repetitions = 3,
+            intervalDays = 6,
+            rememberCount = 3
+        )
+        val pool = listOf(verbWithGrammar, plainNoun)
+
+        // FLASHCARD_ONLY remains unchanged
+        assertEquals(
+            StudyExercise.Flashcard,
+            ExerciseEngine.generateExercise(verbWithGrammar, pool, StudyMode.FLASHCARD_ONLY, sessionIndex = 0)
+        )
+
+        // MIXED surfaces ConjugationTyping and chip-based PrepositionFill across session rotation
+        val mixedGenerated = (0..5).map { idx ->
+            ExerciseEngine.generateExercise(verbWithGrammar, pool, StudyMode.MIXED, sessionIndex = idx, random = Random(idx))
+        }
+        assertTrue(mixedGenerated.any { it is StudyExercise.ConjugationTyping })
+        assertTrue(mixedGenerated.any { it is StudyExercise.PrepositionFill && !it.isTypingInput })
+
+        // TYPING_ONLY surfaces ConjugationTyping and typing-based PrepositionFill across session rotation
+        val typingGenerated = (0..5).map { idx ->
+            ExerciseEngine.generateExercise(verbWithGrammar, pool, StudyMode.TYPING_ONLY, sessionIndex = idx, random = Random(idx))
+        }
+        assertTrue(typingGenerated.any { it is StudyExercise.ConjugationTyping })
+        assertTrue(typingGenerated.any { it is StudyExercise.PrepositionFill && it.isTypingInput })
+
+        // Plain noun without conjugation/preposition falls back cleanly to ClozeTyping
+        val nounMixed = ExerciseEngine.generateExercise(plainNoun, pool, StudyMode.MIXED, sessionIndex = 1)
+        val nounTyping = ExerciseEngine.generateExercise(plainNoun, pool, StudyMode.TYPING_ONLY, sessionIndex = 1)
+        assertTrue(nounMixed is StudyExercise.ClozeTyping)
+        assertTrue(nounTyping is StudyExercise.ClozeTyping)
     }
 }

@@ -95,6 +95,7 @@ fun ActiveRecallExerciseView(
     var revealedHintCount by remember(exerciseKey) { mutableIntStateOf(0) }
     var selectedChoiceIndex by remember(exerciseKey) { mutableStateOf<Int?>(null) }
     var selectedArticle by remember(exerciseKey) { mutableStateOf<String?>(null) }
+    var selectedPreposition by remember(exerciseKey) { mutableStateOf<String?>(null) }
     var gradeResult by remember(exerciseKey) { mutableStateOf<GradeResult?>(null) }
 
     val exerciseTypeLabel = when (exercise) {
@@ -104,12 +105,17 @@ fun ActiveRecallExerciseView(
         is StudyExercise.GenderReflex -> "Biến đổi giống / số"
         is StudyExercise.ClozeTyping -> "Điền khuyết (Gõ từ)"
         is StudyExercise.DirectTyping -> "Gõ từ tiếng Ý"
+        is StudyExercise.ConjugationTyping -> "Chia động từ"
+        is StudyExercise.PrepositionFill ->
+            if (exercise.isTypingInput) "Điền giới từ (Gõ từ)" else "Phản xạ giới từ"
         StudyExercise.Flashcard -> "Thẻ nhớ"
     }
 
     fun playReinforcementAudio() {
         when (exercise) {
             is StudyExercise.ClozeTyping -> onSpeakSentence(exercise.fullSentenceAudio)
+            is StudyExercise.PrepositionFill -> onSpeakSentence(exercise.fullSentenceAudio)
+            is StudyExercise.ConjugationTyping -> onSpeakWord(exercise.spokenAnswer, null)
             is StudyExercise.MultipleChoice -> {
                 if (exercise.clozeSentence != null) {
                     onSpeakSentence(exercise.audioText)
@@ -124,14 +130,25 @@ fun ActiveRecallExerciseView(
         }
     }
 
-    fun submitTypingAnswer(expectedAnswer: String) {
+    fun submitTypingAnswer(
+        expectedAnswer: String,
+        allowWithoutArticle: Boolean = true,
+        isConjugation: Boolean = false
+    ) {
         if (gradeResult != null || inputValue.text.isBlank()) return
         keyboardController?.hide()
-        val result = AnswerGrader.grade(
-            userInput = inputValue.text,
-            expected = expectedAnswer,
-            allowWithoutArticle = true
-        )
+        val result = if (isConjugation) {
+            AnswerGrader.gradeConjugation(
+                userInput = inputValue.text,
+                expected = expectedAnswer
+            )
+        } else {
+            AnswerGrader.grade(
+                userInput = inputValue.text,
+                expected = expectedAnswer,
+                allowWithoutArticle = allowWithoutArticle
+            )
+        }
         gradeResult = result
         playReinforcementAudio()
     }
@@ -279,28 +296,105 @@ fun ActiveRecallExerciseView(
                             )
                         }
 
+                        is StudyExercise.ConjugationTyping -> {
+                            ConjugationTypingExerciseBody(
+                                exercise = exercise,
+                                inputValue = inputValue,
+                                revealedHintCount = revealedHintCount,
+                                isGraded = gradeResult != null,
+                                onInputChange = { inputValue = it },
+                                onInsertAccent = { ch ->
+                                    inputValue = insertItalianAccentAtCursor(inputValue, ch)
+                                },
+                                onRevealHint = { revealedHintCount += 1 },
+                                onSubmit = {
+                                    submitTypingAnswer(
+                                        expectedAnswer = exercise.expectedAnswer,
+                                        allowWithoutArticle = false,
+                                        isConjugation = true
+                                    )
+                                }
+                            )
+                        }
+
+                        is StudyExercise.PrepositionFill -> {
+                            PrepositionFillExerciseBody(
+                                exercise = exercise,
+                                selectedPreposition = selectedPreposition,
+                                inputValue = inputValue,
+                                revealedHintCount = revealedHintCount,
+                                isGraded = gradeResult != null,
+                                onSelectPreposition = { chosen ->
+                                    if (gradeResult != null) return@PrepositionFillExerciseBody
+                                    selectedPreposition = chosen
+                                    gradeResult = if (
+                                        AnswerGrader.normalizeForGrading(chosen) ==
+                                        AnswerGrader.normalizeForGrading(exercise.expectedPreposition)
+                                    ) {
+                                        GradeResult.ExactMatch
+                                    } else {
+                                        GradeResult.Incorrect(exercise.expectedPreposition)
+                                    }
+                                    playReinforcementAudio()
+                                },
+                                onInputChange = { inputValue = it },
+                                onInsertAccent = { ch ->
+                                    inputValue = insertItalianAccentAtCursor(inputValue, ch)
+                                },
+                                onRevealHint = { revealedHintCount += 1 },
+                                onSubmit = {
+                                    submitTypingAnswer(
+                                        expectedAnswer = exercise.expectedPreposition,
+                                        allowWithoutArticle = false,
+                                        isConjugation = false
+                                    )
+                                }
+                            )
+                        }
+
                         StudyExercise.Flashcard -> Unit
                     }
                 }
             }
 
-            // Result Feedback Banner + Inspect Detail Button
+            // Result Feedback Banner + Grammar Reference + Inspect Detail Button
             AnimatedVisibility(
                 visible = gradeResult != null,
                 enter = fadeIn() + slideInVertically(initialOffsetY = { it / 4 })
             ) {
                 gradeResult?.let { result ->
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ExerciseResultBanner(
-                            result = result,
-                            fullWordDisplay = ItalianWordFormatter.formatWithArticle(
+                        val bannerSubtitle = when (exercise) {
+                            is StudyExercise.ConjugationTyping ->
+                                "${exercise.subjectPronoun} ${exercise.expectedAnswer}"
+                            is StudyExercise.PrepositionFill ->
+                                "${exercise.targetWordDisplay} • giới từ: ${exercise.expectedPreposition}"
+                            else -> ItalianWordFormatter.formatWithArticle(
                                 word.article,
                                 word.italianWord
-                            ),
+                            )
+                        }
+                        val completedSentence = when (exercise) {
+                            is StudyExercise.ClozeTyping -> exercise.fullSentenceAudio
+                            is StudyExercise.PrepositionFill -> exercise.fullSentenceAudio
+                            else -> null
+                        }
+
+                        ExerciseResultBanner(
+                            result = result,
+                            fullWordDisplay = bannerSubtitle,
                             nuanceNote = word.nuanceNote,
-                            completedSentence = (exercise as? StudyExercise.ClozeTyping)?.fullSentenceAudio,
+                            completedSentence = completedSentence,
                             onReplayAudio = { playReinforcementAudio() }
                         )
+
+                        if (exercise is StudyExercise.ConjugationTyping) {
+                            ConjugationPostAnswerCard(exercise = exercise)
+                        }
+
+                        if (exercise is StudyExercise.PrepositionFill && exercise.ruleNote.isNotBlank()) {
+                            PrepositionRuleNoteCard(ruleNote = exercise.ruleNote)
+                        }
 
                         OutlinedButton(
                             onClick = onOpenWordDetail,
@@ -713,6 +807,327 @@ private fun DirectTypingExerciseBody(
             onRevealHint = onRevealHint,
             onSubmit = onSubmit
         )
+    }
+}
+
+@Composable
+private fun ConjugationTypingExerciseBody(
+    exercise: StudyExercise.ConjugationTyping,
+    inputValue: TextFieldValue,
+    revealedHintCount: Int,
+    isGraded: Boolean,
+    onInputChange: (TextFieldValue) -> Unit,
+    onInsertAccent: (String) -> Unit,
+    onRevealHint: () -> Unit,
+    onSubmit: () -> Unit
+) {
+    val colors = AppTheme.colors
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Infinitive + Vietnamese meaning
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = exercise.infinitive,
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = colors.textPrimary
+            )
+            if (exercise.meaningVietnamese.isNotBlank()) {
+                Text(
+                    text = exercise.meaningVietnamese,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.primaryGreen
+                )
+            }
+        }
+
+        // Tense + target pronoun chips
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ExerciseBadge(label = exercise.tenseName, color = SoftPurple)
+            ExerciseBadge(label = "Ngôi: ${exercise.subjectPronoun}", color = colors.warmOrange)
+        }
+
+        Surface(
+            color = colors.elevatedSurface,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, colors.cardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Chia động từ '${exercise.infinitive}' — ${exercise.tenseName} — ngôi '${exercise.subjectPronoun}'",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+            )
+        }
+
+        TypingInputSection(
+            placeholder = "Gõ dạng đã chia cho ngôi '${exercise.subjectPronoun}'...",
+            expectedAnswer = exercise.spokenAnswer,
+            inputValue = inputValue,
+            revealedHintCount = revealedHintCount,
+            isGraded = isGraded,
+            onInputChange = onInputChange,
+            onInsertAccent = onInsertAccent,
+            onRevealHint = onRevealHint,
+            onSubmit = onSubmit
+        )
+    }
+}
+
+@Composable
+private fun ConjugationPostAnswerCard(
+    exercise: StudyExercise.ConjugationTyping
+) {
+    val colors = AppTheme.colors
+
+    Surface(
+        color = colors.cardSurface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, colors.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Bảng nhanh • ${exercise.tenseName}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = SoftPurple
+                )
+                if (exercise.isIrregular) {
+                    ExerciseBadge(label = "Bất quy tắc", color = colors.warmOrange)
+                }
+            }
+
+            if (exercise.auxiliaryNote.isNotBlank()) {
+                Text(
+                    text = exercise.auxiliaryNote,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary
+                )
+            }
+
+            if (exercise.tenseMiniForms.isNotEmpty()) {
+                val rows = remember(exercise.tenseMiniForms) { exercise.tenseMiniForms.chunked(2) }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    rows.forEach { pairRow ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pairRow.forEach { (pronoun, form) ->
+                                val isTarget = pronoun == exercise.subjectPronoun
+                                Surface(
+                                    color = if (isTarget) {
+                                        colors.primaryGreen.copy(alpha = 0.14f)
+                                    } else {
+                                        colors.elevatedSurface
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = if (isTarget) {
+                                        BorderStroke(1.2.dp, colors.primaryGreen.copy(alpha = 0.6f))
+                                    } else {
+                                        null
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = pronoun,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isTarget) colors.primaryGreen else colors.textMuted
+                                        )
+                                        Text(
+                                            text = form,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (isTarget) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            if (pairRow.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrepositionFillExerciseBody(
+    exercise: StudyExercise.PrepositionFill,
+    selectedPreposition: String?,
+    inputValue: TextFieldValue,
+    revealedHintCount: Int,
+    isGraded: Boolean,
+    onSelectPreposition: (String) -> Unit,
+    onInputChange: (TextFieldValue) -> Unit,
+    onInsertAccent: (String) -> Unit,
+    onRevealHint: () -> Unit,
+    onSubmit: () -> Unit
+) {
+    val colors = AppTheme.colors
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (exercise.targetWordDisplay.isNotBlank()) {
+            ExerciseBadge(label = "Cụm từ: ${exercise.targetWordDisplay}", color = colors.warmOrange)
+        }
+
+        Surface(
+            color = colors.elevatedSurface,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, colors.cardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = formatClozeSentenceText(exercise.sentenceWithBlank, colors.skyBlue),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                if (exercise.sentenceVietnamese.isNotBlank()) {
+                    Text(
+                        text = exercise.sentenceVietnamese,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+        }
+
+        if (exercise.isTypingInput) {
+            TypingInputSection(
+                placeholder = "Gõ giới từ thích hợp (vd: a, in, della, all')...",
+                expectedAnswer = exercise.expectedPreposition,
+                inputValue = inputValue,
+                revealedHintCount = revealedHintCount,
+                isGraded = isGraded,
+                onInputChange = onInputChange,
+                onInsertAccent = onInsertAccent,
+                onRevealHint = onRevealHint,
+                onSubmit = onSubmit
+            )
+        } else {
+            // 2x2 quick-tap preposition chips
+            val rows = remember(exercise.options) { exercise.options.chunked(2) }
+            val isAnswered = selectedPreposition != null
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                rows.forEach { rowOptions ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowOptions.forEach { option ->
+                            val isSelected = selectedPreposition == option
+                            val isCorrect = AnswerGrader.normalizeForGrading(option) ==
+                                AnswerGrader.normalizeForGrading(exercise.expectedPreposition)
+                            val bgColor = when {
+                                !isAnswered -> colors.elevatedSurface
+                                isCorrect -> colors.primaryGreen.copy(alpha = 0.16f)
+                                isSelected -> colors.coralRed.copy(alpha = 0.16f)
+                                else -> colors.elevatedSurface.copy(alpha = 0.55f)
+                            }
+                            val borderColor = when {
+                                !isAnswered -> colors.skyBlue.copy(alpha = 0.45f)
+                                isCorrect -> colors.primaryGreen
+                                isSelected -> colors.coralRed
+                                else -> colors.cardBorder
+                            }
+                            val contentColor = when {
+                                !isAnswered -> colors.textPrimary
+                                isCorrect -> colors.primaryGreen
+                                isSelected -> colors.coralRed
+                                else -> colors.textMuted
+                            }
+
+                            Surface(
+                                onClick = { onSelectPreposition(option) },
+                                enabled = !isAnswered,
+                                color = bgColor,
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(
+                                    width = if (isAnswered && (isCorrect || isSelected)) 2.dp else 1.5.dp,
+                                    color = borderColor
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(60.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = option,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = contentColor
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrepositionRuleNoteCard(
+    ruleNote: String
+) {
+    val colors = AppTheme.colors
+    Surface(
+        color = colors.nuanceTintBg,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, colors.goldenBannerBorder.copy(alpha = 0.7f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "🔀 Quy tắc dùng giới từ",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = colors.warmOrange
+            )
+            Text(
+                text = ruleNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textPrimary
+            )
+        }
     }
 }
 
