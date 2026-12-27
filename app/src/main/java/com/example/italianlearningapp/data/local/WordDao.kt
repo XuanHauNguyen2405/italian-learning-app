@@ -139,6 +139,25 @@ interface WordDao {
     @Query("SELECT * FROM srs_progress WHERE wordId = :wordId LIMIT 1")
     suspend fun getSrsProgress(wordId: Long): SrsProgressEntity?
 
+    // Backup & Restore snapshot/atomic helpers (no schema change)
+    @Query("SELECT * FROM words ORDER BY id ASC")
+    suspend fun getAllWordEntitiesOnce(): List<WordEntity>
+
+    @Query("SELECT * FROM srs_progress ORDER BY wordId ASC")
+    suspend fun getAllSrsProgressOnce(): List<SrsProgressEntity>
+
+    @Query("SELECT * FROM verb_conjugations ORDER BY wordId ASC")
+    suspend fun getAllVerbConjugationsOnce(): List<VerbConjugationEntity>
+
+    @Query("DELETE FROM words")
+    suspend fun deleteAllWords()
+
+    @Query("DELETE FROM srs_progress")
+    suspend fun deleteAllSrsProgress()
+
+    @Query("DELETE FROM verb_conjugations")
+    suspend fun deleteAllVerbConjugations()
+
     @Transaction
     suspend fun insertWordWithDetails(
         word: WordEntity,

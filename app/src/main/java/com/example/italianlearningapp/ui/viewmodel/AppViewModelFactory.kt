@@ -3,11 +3,13 @@ package com.example.italianlearningapp.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.example.italianlearningapp.audio.AudioReviewSpeaker
+import com.example.italianlearningapp.data.backup.BackupManager
 import com.example.italianlearningapp.data.local.StudyStreakPreferences
 import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.domain.practice.StudyMode
 import com.example.italianlearningapp.notification.ReminderPreferences
 import com.example.italianlearningapp.ui.audio.AudioReviewViewModel
+import com.example.italianlearningapp.ui.settings.SettingsViewModel
 
 class AppViewModelFactory(
     private val repository: WordRepository,
@@ -17,7 +19,8 @@ class AppViewModelFactory(
     private val onDailyQuotaChanged: () -> Unit = {},
     private val studyModeProvider: () -> StudyMode = { StudyMode.MIXED },
     private val onStudyModeChanged: (StudyMode) -> Unit = {},
-    private val audioReviewSpeakerFactory: (() -> AudioReviewSpeaker)? = null
+    private val audioReviewSpeakerFactory: (() -> AudioReviewSpeaker)? = null,
+    private val backupManager: BackupManager? = null
 ) : ViewModelProvider.Factory {
 
     @Suppress("UNCHECKED_CAST")
@@ -49,6 +52,12 @@ class AppViewModelFactory(
                     speaker = speaker,
                     reminderPreferences = reminderPreferences
                 ) as T
+            }
+            modelClass.isAssignableFrom(SettingsViewModel::class.java) -> {
+                val manager = requireNotNull(backupManager) {
+                    "backupManager must be provided to instantiate SettingsViewModel"
+                }
+                SettingsViewModel(backupManager = manager) as T
             }
             else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }

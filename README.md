@@ -1,11 +1,16 @@
-# Italiano SRS (v1.4.1)
+# Italiano SRS (v1.4.2)
 
 [![Android CI](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml/badge.svg)](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **FSRS-6** spaced repetition, **Room** (non-destructive migrations up to v10), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
 
-## What's New in v1.4.1
+## What's New in v1.4.2
+- **Full JSON Backup & Restore via Android SAF (`BackupModels`, `BackupSerializer`, `BackupManager`, `SettingsViewModel`, `BackupRestoreSection`):** Export and restore your entire learning history offline using Android's Storage Access Framework (`CreateDocument` / `OpenDocument` — zero extra storage permissions required). Exports include `words` (with EN glosses, senses, examples, preposition guides, gender forms), FSRS-6 `srs_progress`, `verb_conjugations`, `review_logs`, `word_facets`, and optional study preferences inside a versioned, platform-agnostic JSON envelope (`format: "italiano_srs_backup"`, `backupVersion: 1`, `dbSchemaVersion: 10`) ready for future cross-platform iOS import.
+- **Safe `Merge` vs. Atomic `Replace All` Restore (`BackupManager`):** Both modes run inside a single atomic Room `withTransaction` so corrupt files or errors never leave partial state behind. **`Merge` (default safe mode)** matches existing entries by normalized article-stripped Italian headword (`WordRepository.normalizeItalianWordKey`), remaps all child foreign keys (`oldWordId → newWordId`) to prevent ID collisions, backfills only blank metadata (preserving richer local entries), keeps newer FSRS-6 `lastReviewedAt` progress (tie-breaking on review count/repetitions), deduplicates `review_logs` by `(wordId, reviewedAt, rating)`, and merges `word_facets` conservatively. **`Replace All`** requires a second confirmation dialog and atomically replaces all tables in FK-safe order before reconciling `SrsNotificationCoordinator`.
+- **Strict Security Allowlist & Validation (`BackupSerializer`, `BackupManager`):** Backup export and import strictly exclude API keys, Android Keystore ciphertext, `lastAlertedCardIds`, internal alarm IDs, and `lastBackupAtMillis`—restoring a backup never overwrites your device's saved AI key. Imports enforce a `25 MB` bounded stream limit, validate `format`, reject newer `dbSchemaVersion > 10` with a clear update prompt, validate required word fields, and handle omitted optional fields gracefully for backward compatibility. Room stays at schema version **`10`**.
+
+## Highlights from v1.4.1
 - **Tuned Spacing & Retrievability-Driven Adaptive Notifications (`SrsScheduler`, `ReminderPreferences`, `SrsNotificationCoordinator`):** Lowers default `desiredRetention` to `0.88` with expanded quick-pick presets (`85%`, `88%`, `90%`, `92%`, `95%`) and a concise spacing-impact note; enforces a `>= 1 day` (`24h`) floor for `NEW/LEARNING → HARD`; makes Rescue Batch delay configurable (`15 / 30 / 45 / 60 min`, default `45 min`); removes any fixed daily notification cap while adding 18-minute smart batching, fragile-card near-term priority, 2-hour mature-card folding, and retrievability-drop (`>= 2.5%`) unanswered-alert backoff.
 - **EN-Anchored AI Dictionary & L3 English Glosses (`AiDictionaryService`, `WordEntity`, `StudyAppearanceSection`, `AiConfigSection`):** Anchors AI generation with Wiktionary grounding, EN-first JSON (`english_meaning`, per-sense `english_meaning`, `false_friend_note`), and low temperature (`0.15`); adds a persisted **`Hiện dòng nghĩa tiếng Anh (L3)`** toggle (default ON) revealed strictly after answering/flipping, a manual **`Rà soát lại nghĩa bằng AI`** flow with optional context note and compact diff preview (preserving SRS/logs/facets), and resumable legacy EN-gloss backfill in **Settings**.
 - **Post-Answer Examples in Multiple Choice (`ExerciseComponents`):** Reveals a contextual example card strictly after selecting an option, showing the paired Italian sentence (target word highlighted + TTS replay button), Vietnamese translation, and optional muted `EN:` gloss line.
@@ -168,7 +173,7 @@ An Android Italian vocabulary learning app for Vietnamese learners (targeting B1
 
 - **Language**: Kotlin (`2.2.10`), Coroutines & Flow, Kotlinx Serialization (`1.9.0`)
 - **UI**: Jetpack Compose (BOM `2026.02.01`), Material 3, Light & Soft Dark themes
-- **Local Persistence**: Room (`2.8.5`) with KSP and non-destructive schema migrations `v1` → `v8` ([`AppDatabase.kt`](app/src/main/java/com/example/italianlearningapp/data/local/AppDatabase.kt))
+- **Local Persistence**: Room (`2.8.5`) with KSP and non-destructive schema migrations `v1` → `v10` ([`AppDatabase.kt`](app/src/main/java/com/example/italianlearningapp/data/local/AppDatabase.kt))
 - **Networking**: OkHttp (`5.5.1`) + Wiktionary REST v1 + OpenAI-compatible Chat Completions
 - **Background Scheduling**: `AlarmManager`, `WorkManager` (`2.12.0`), `BroadcastReceiver`
 - **Build & SDK**: AGP `9.5.3`, `minSdk 24`, `compileSdk 37`, `targetSdk 37`, Java 11

@@ -20,4 +20,13 @@ interface ReviewLogDao {
 
     @Query("SELECT * FROM review_logs ORDER BY reviewedAt DESC")
     fun observeAllLogs(): Flow<List<ReviewLogEntity>>
+
+    @Query("SELECT * FROM review_logs ORDER BY reviewedAt ASC, id ASC")
+    suspend fun getAllLogsOnce(): List<ReviewLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(logs: List<ReviewLogEntity>)
+
+    @Query("DELETE FROM review_logs")
+    suspend fun deleteAllLogs()
 }

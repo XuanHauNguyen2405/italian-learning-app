@@ -48,6 +48,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.italianlearningapp.audio.AndroidAudioReviewSpeaker
+import com.example.italianlearningapp.data.backup.BackupManager
 import com.example.italianlearningapp.data.local.AppDatabase
 import com.example.italianlearningapp.data.local.StudyStreakPreferences
 import com.example.italianlearningapp.data.remote.AiConfigPreferences
@@ -65,6 +66,7 @@ import com.example.italianlearningapp.ui.onboarding.PermissionOnboardingScreen
 import com.example.italianlearningapp.ui.onboarding.readOnboardingPermissionState
 import com.example.italianlearningapp.ui.onboarding.shouldShowPermissionOnboarding
 import com.example.italianlearningapp.ui.settings.SettingsScreen
+import com.example.italianlearningapp.ui.settings.SettingsViewModel
 import com.example.italianlearningapp.ui.study.StudyScreen
 import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.AppThemePreferences
@@ -148,6 +150,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val backupManager = BackupManager(
+            database = database,
+            reminderPreferences = reminderPreferences,
+            streakPreferences = streakPreferences,
+            onDataRestored = {
+                streakPreferences.refresh()
+                SrsNotificationCoordinator.syncAsync(applicationContext, isAlarmTrigger = false)
+            }
+        )
         val viewModelFactory = AppViewModelFactory(
             repository = repository,
             streakPreferences = streakPreferences,
@@ -158,7 +169,8 @@ class MainActivity : ComponentActivity() {
             },
             studyModeProvider = { reminderPreferences.getStudyMode() },
             onStudyModeChanged = { mode -> reminderPreferences.setStudyMode(mode) },
-            audioReviewSpeakerFactory = { AndroidAudioReviewSpeaker(applicationContext) }
+            audioReviewSpeakerFactory = { AndroidAudioReviewSpeaker(applicationContext) },
+            backupManager = backupManager
         )
 
         setContent {
@@ -237,6 +249,7 @@ private fun ItalianLearningAppRoot(
     val homeViewModel: HomeViewModel = viewModel(factory = viewModelFactory)
     val studyViewModel: StudyViewModel = viewModel(factory = viewModelFactory)
     val audioReviewViewModel: AudioReviewViewModel = viewModel(factory = viewModelFactory)
+    val settingsViewModel: SettingsViewModel = viewModel(factory = viewModelFactory)
     val ttsManager = rememberItalianTtsManager()
 
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
@@ -573,6 +586,7 @@ private fun ItalianLearningAppRoot(
                             englishBackfillState = homeUiState.englishBackfillState,
                             onStartEnglishBackfill = { homeViewModel.backfillMissingEnglishGlosses() },
                             onCancelEnglishBackfill = { homeViewModel.cancelEnglishBackfill() },
+                            settingsViewModel = settingsViewModel,
                             showBackButton = returnToStudyFromSettings,
                             onNavigateBack = {
                                 returnToStudyFromSettings = false

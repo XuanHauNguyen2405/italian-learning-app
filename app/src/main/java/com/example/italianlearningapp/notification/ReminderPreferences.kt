@@ -46,7 +46,8 @@ data class ReminderSettings(
     val audioReviewDirection: String = DEFAULT_AUDIO_REVIEW_DIRECTION,
     val audioThinkPauseSeconds: Int = DEFAULT_AUDIO_THINK_PAUSE_SECONDS,
     val audioSpeechRate: Float = DEFAULT_AUDIO_SPEECH_RATE,
-    val audioIncludeExample: Boolean = true
+    val audioIncludeExample: Boolean = true,
+    val lastBackupAtMillis: Long? = null
 ) {
     val rescueDelayMillis: Long
         get() = rescueDelayMinutes.coerceAtLeast(1) * 60L * 1000L
@@ -385,6 +386,24 @@ class ReminderPreferences internal constructor(
         _settings.value = readSettings(clockMillisProvider())
     }
 
+    // -------------------------------------------------------------------------
+    // Local Backup Metadata (v1.4.2) — never exported in JSON preferences
+    // -------------------------------------------------------------------------
+
+    fun getLastBackupAtMillis(): Long? =
+        storage.getLong(KEY_LAST_BACKUP_AT_MILLIS, 0L).takeIf { it > 0L }
+
+    fun setLastBackupAtMillis(timestampMillis: Long?) {
+        storage.edit {
+            if (timestampMillis == null || timestampMillis <= 0L) {
+                remove(KEY_LAST_BACKUP_AT_MILLIS)
+            } else {
+                putLong(KEY_LAST_BACKUP_AT_MILLIS, timestampMillis)
+            }
+        }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
     /**
      * Checks local date rollover, resets daily reviewed IDs and temporary bonus quota if a new
      * day has started, and refreshes [settings].
@@ -654,6 +673,7 @@ class ReminderPreferences internal constructor(
         val audioThinkPauseSeconds = getAudioThinkPauseSeconds()
         val audioSpeechRate = getAudioSpeechRate()
         val audioIncludeExample = isAudioIncludeExample()
+        val lastBackupAtMillis = getLastBackupAtMillis()
 
         return ReminderSettings(
             notificationsEnabled = enabled,
@@ -675,7 +695,8 @@ class ReminderPreferences internal constructor(
             audioReviewDirection = audioReviewDirection,
             audioThinkPauseSeconds = audioThinkPauseSeconds,
             audioSpeechRate = audioSpeechRate,
-            audioIncludeExample = audioIncludeExample
+            audioIncludeExample = audioIncludeExample,
+            lastBackupAtMillis = lastBackupAtMillis
         )
     }
 
@@ -712,6 +733,7 @@ class ReminderPreferences internal constructor(
         private const val KEY_AUDIO_THINK_PAUSE_SECONDS = "audio_think_pause_seconds"
         private const val KEY_AUDIO_SPEECH_RATE = "audio_speech_rate"
         private const val KEY_AUDIO_INCLUDE_EXAMPLE = "audio_include_example"
+        private const val KEY_LAST_BACKUP_AT_MILLIS = "last_backup_at_millis"
         private const val KEY_HAS_CLEANED_DUPLICATE_ARTICLES =
             "has_cleaned_duplicate_articles"
         private const val KEY_ARTICLE_CLEANUP_VERSION =

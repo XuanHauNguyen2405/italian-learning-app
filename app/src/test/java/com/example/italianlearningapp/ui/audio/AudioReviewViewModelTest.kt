@@ -510,6 +510,19 @@ class AudioReviewViewModelTest {
 
         override suspend fun getSrsProgress(wordId: Long): SrsProgressEntity? =
             wordsFlow.value.firstOrNull { it.word.id == wordId }?.srsProgress
+
+        override suspend fun getAllWordEntitiesOnce(): List<WordEntity> =
+            wordsFlow.value.map { it.word }
+
+        override suspend fun getAllSrsProgressOnce(): List<SrsProgressEntity> =
+            wordsFlow.value.map { it.srsProgress }
+
+        override suspend fun getAllVerbConjugationsOnce(): List<VerbConjugationEntity> =
+            wordsFlow.value.mapNotNull { it.verbConjugation }
+
+        override suspend fun deleteAllWords() = Unit
+        override suspend fun deleteAllSrsProgress() = Unit
+        override suspend fun deleteAllVerbConjugations() = Unit
     }
 
     private class RecordingReviewLogDao : ReviewLogDao {
@@ -532,5 +545,17 @@ class AudioReviewViewModelTest {
 
         override fun observeLogsSince(sinceMillis: Long): Flow<List<ReviewLogEntity>> =
             logsFlow.map { list -> list.filter { it.reviewedAt >= sinceMillis } }
+
+        override suspend fun getAllLogsOnce(): List<ReviewLogEntity> = insertedLogs.toList()
+
+        override suspend fun insertAll(logs: List<ReviewLogEntity>) {
+            insertedLogs.addAll(logs)
+            logsFlow.value = insertedLogs.toList()
+        }
+
+        override suspend fun deleteAllLogs() {
+            insertedLogs.clear()
+            logsFlow.value = emptyList()
+        }
     }
 }

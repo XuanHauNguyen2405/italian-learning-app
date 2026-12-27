@@ -519,5 +519,18 @@ class HomeViewModelTest {
         override suspend fun updateSrsProgress(progress: SrsProgressEntity) = Unit
         override suspend fun getSrsProgress(wordId: Long): SrsProgressEntity? =
             wordsFlow.value.firstOrNull { it.word.id == wordId }?.srsProgress
+
+        override suspend fun getAllWordEntitiesOnce(): List<WordEntity> =
+            wordsFlow.value.map { it.word }
+
+        override suspend fun getAllSrsProgressOnce(): List<SrsProgressEntity> =
+            wordsFlow.value.map { it.srsProgress }
+
+        override suspend fun getAllVerbConjugationsOnce(): List<VerbConjugationEntity> =
+            wordsFlow.value.mapNotNull { it.verbConjugation }
+
+        override suspend fun deleteAllWords() = Unit
+        override suspend fun deleteAllSrsProgress() = Unit
+        override suspend fun deleteAllVerbConjugations() = Unit
     }
 }

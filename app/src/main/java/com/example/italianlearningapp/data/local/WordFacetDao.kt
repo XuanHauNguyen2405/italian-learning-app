@@ -29,4 +29,10 @@ interface WordFacetDao {
 
     @Query("SELECT COUNT(*) FROM word_facets")
     suspend fun countFacets(): Int
+
+    @Query("SELECT * FROM word_facets ORDER BY wordId ASC, facetKey ASC")
+    suspend fun getAllFacetsOnce(): List<WordFacetEntity>
+
+    @Query("DELETE FROM word_facets")
+    suspend fun deleteAllFacets()
 }

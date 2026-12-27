@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.italianlearningapp.BuildConfig
 import com.example.italianlearningapp.R
+import com.example.italianlearningapp.data.backup.RestoreMode
 import com.example.italianlearningapp.data.remote.AiConfigPreferences
 import com.example.italianlearningapp.data.remote.AiConfigSettings
 import com.example.italianlearningapp.data.remote.AiDictionaryService
@@ -87,6 +89,7 @@ fun SettingsScreen(
         com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState(),
     onStartEnglishBackfill: () -> Unit = {},
     onCancelEnglishBackfill: () -> Unit = {},
+    settingsViewModel: SettingsViewModel? = null,
     showBackButton: Boolean = false,
     onNavigateBack: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -99,6 +102,34 @@ fun SettingsScreen(
 
     val reminderSettings by reminderPreferences.settings.collectAsStateWithLifecycle()
     val aiSettings by aiConfigPreferences.settings.collectAsStateWithLifecycle()
+    val backupState by settingsViewModel?.uiState?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(BackupRestoreUiState()) }
+
+    LaunchedEffect(backupState.feedbackMessage) {
+        val message = backupState.feedbackMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        settingsViewModel?.consumeFeedbackMessage()
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null && settingsViewModel != null) {
+            settingsViewModel.exportToStream {
+                context.contentResolver.openOutputStream(uri)
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && settingsViewModel != null) {
+            settingsViewModel.inspectFromStream {
+                context.contentResolver.openInputStream(uri)
+            }
+        }
+    }
 
     var apiKeyInput by remember(aiSettings.userApiKey) { mutableStateOf(aiSettings.userApiKey) }
     var modelIdInput by remember(aiSettings.modelId) { mutableStateOf(aiSettings.modelId) }
@@ -408,11 +439,56 @@ fun SettingsScreen(
         englishBackfillState = englishBackfillState,
         onStartEnglishBackfill = onStartEnglishBackfill,
         onCancelEnglishBackfill = onCancelEnglishBackfill,
+        backupUiState = backupState,
+        showBackupSection = settingsViewModel != null,
+        onExportBackup = {
+            if (settingsViewModel != null) {
+                exportBackupLauncher.launch(settingsViewModel.suggestedBackupFileName())
+            }
+        },
+        onImportBackup = {
+            if (settingsViewModel != null) {
+                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            }
+        },
         onTestTts = onTestTts,
         onSeedSampleWords = onSeedSampleWords,
         onNavigateBack = onNavigateBack,
         modifier = modifier
     )
+
+    val pendingPreview = backupState.pendingPreview
+    if (pendingPreview != null && settingsViewModel != null) {
+        BackupImportPreviewDialog(
+            preview = pendingPreview,
+            restorePreferencesChecked = backupState.restorePreferencesChecked,
+            isBusy = backupState.isBusy,
+            onToggleRestorePreferences = { checked ->
+                settingsViewModel.toggleRestorePreferences(checked)
+            },
+            onMergeConfirm = {
+                settingsViewModel.confirmImport(RestoreMode.MERGE)
+            },
+            onReplaceRequest = {
+                settingsViewModel.requestReplaceConfirmation()
+            },
+            onDismiss = {
+                settingsViewModel.dismissPreview()
+            }
+        )
+    }
+
+    if (backupState.showReplaceConfirmDialog && pendingPreview != null && settingsViewModel != null) {
+        ReplaceAllConfirmDialog(
+            wordsCount = pendingPreview.wordsCount,
+            onConfirmReplace = {
+                settingsViewModel.confirmImport(RestoreMode.REPLACE_ALL)
+            },
+            onDismiss = {
+                settingsViewModel.dismissReplaceConfirmation()
+            }
+        )
+    }
 
     if (quietHoursEditTarget != QuietHoursEditTarget.NONE) {
         val isStart = quietHoursEditTarget == QuietHoursEditTarget.START
@@ -497,6 +573,10 @@ fun SettingsScreenContent(
         com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState(),
     onStartEnglishBackfill: () -> Unit = {},
     onCancelEnglishBackfill: () -> Unit = {},
+    backupUiState: BackupRestoreUiState = BackupRestoreUiState(),
+    showBackupSection: Boolean = false,
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
     onTestTts: () -> Unit,
     onSeedSampleWords: () -> Unit,
     onNavigateBack: () -> Unit,
@@ -612,6 +692,16 @@ fun SettingsScreenContent(
                     onStartTestCountdown10s = onStartTestCountdown10s,
                     onSendTestNotification = onSendTestNotification
                 )
+
+                if (showBackupSection) {
+                    BackupRestoreSection(
+                        lastBackupAtMillis = reminderSettings.lastBackupAtMillis,
+                        isBusy = backupUiState.isBusy,
+                        busyLabel = backupUiState.busyLabel,
+                        onExportClick = onExportBackup,
+                        onImportClick = onImportBackup
+                    )
+                }
 
                 DiagnosticsAndAboutSection(
                     isTtsReady = isTtsReady,

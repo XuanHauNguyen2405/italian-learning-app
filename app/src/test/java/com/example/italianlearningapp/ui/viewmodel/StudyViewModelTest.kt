@@ -859,6 +859,16 @@ class StudyViewModelTest {
 
         override fun observeAllLogs(): Flow<List<ReviewLogEntity>> =
             logsFlow.map { list -> list.sortedByDescending { it.reviewedAt } }
+
+        override suspend fun getAllLogsOnce(): List<ReviewLogEntity> = logsFlow.value
+
+        override suspend fun insertAll(logs: List<ReviewLogEntity>) {
+            logsFlow.value = logsFlow.value + logs
+        }
+
+        override suspend fun deleteAllLogs() {
+            logsFlow.value = emptyList()
+        }
     }
 
     private class InMemoryStreakStorage : StreakStorage {
@@ -923,5 +933,18 @@ class StudyViewModelTest {
 
         override suspend fun getSrsProgress(wordId: Long): SrsProgressEntity? =
             wordsFlow.value.firstOrNull { it.word.id == wordId }?.srsProgress
+
+        override suspend fun getAllWordEntitiesOnce(): List<WordEntity> =
+            wordsFlow.value.map { it.word }
+
+        override suspend fun getAllSrsProgressOnce(): List<SrsProgressEntity> =
+            wordsFlow.value.map { it.srsProgress }
+
+        override suspend fun getAllVerbConjugationsOnce(): List<VerbConjugationEntity> =
+            wordsFlow.value.mapNotNull { it.verbConjugation }
+
+        override suspend fun deleteAllWords() = Unit
+        override suspend fun deleteAllSrsProgress() = Unit
+        override suspend fun deleteAllVerbConjugations() = Unit
     }
 }
