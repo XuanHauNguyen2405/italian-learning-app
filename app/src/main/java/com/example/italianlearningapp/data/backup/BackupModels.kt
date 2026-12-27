@@ -12,10 +12,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNames
 
 object BackupConstants {
-    const val FORMAT = "italiano_srs_backup"
+    const val FORMAT = "italian_srs_backup"
+    const val LEGACY_FORMAT = "italiano_srs_backup"
+    val SUPPORTED_FORMATS = setOf(FORMAT, LEGACY_FORMAT)
     const val BACKUP_VERSION = 1
     const val MAX_BACKUP_BYTES = 25 * 1024 * 1024 // 25 MB
-    const val DEFAULT_FILE_PREFIX = "italiano-srs-backup-"
+    const val DEFAULT_FILE_PREFIX = "italian-srs-backup-"
 }
 
 @Serializable

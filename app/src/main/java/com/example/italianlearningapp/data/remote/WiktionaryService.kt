@@ -296,7 +296,7 @@ class WiktionaryService(
     companion object {
         const val WIKTIONARY_DEFINITION_ENDPOINT =
             "https://en.wiktionary.org/api/rest_v1/page/definition"
-        const val USER_AGENT = "ItalianoSRS/1.1 (Android Italian Learning App)"
+        const val USER_AGENT = "ItalianSRS/1.4.3 (Android Italian SRS)"
         private const val TIMEOUT_SECONDS = 3L
         private const val MAX_LEMMA_HOPS = 2
         private const val MAX_DEFS_PER_POS = 5

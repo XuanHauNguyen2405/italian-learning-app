@@ -374,7 +374,7 @@ private fun DashboardHeader(
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "Italiano SRS • $totalCount từ trong sổ",
+                    text = "Italian SRS • $totalCount từ trong sổ",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textSecondary
                 )

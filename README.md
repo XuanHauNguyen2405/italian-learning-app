@@ -1,12 +1,17 @@
-# Italiano SRS (v1.4.2)
+# Italian SRS (v1.4.3)
 
 [![Android CI](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml/badge.svg)](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **FSRS-6** spaced repetition, **Room** (non-destructive migrations up to v10), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
 
-## What's New in v1.4.2
-- **Full JSON Backup & Restore via Android SAF (`BackupModels`, `BackupSerializer`, `BackupManager`, `SettingsViewModel`, `BackupRestoreSection`):** Export and restore your entire learning history offline using Android's Storage Access Framework (`CreateDocument` / `OpenDocument` — zero extra storage permissions required). Exports include `words` (with EN glosses, senses, examples, preposition guides, gender forms), FSRS-6 `srs_progress`, `verb_conjugations`, `review_logs`, `word_facets`, and optional study preferences inside a versioned, platform-agnostic JSON envelope (`format: "italiano_srs_backup"`, `backupVersion: 1`, `dbSchemaVersion: 10`) ready for future cross-platform iOS import.
+## What's New in v1.4.3
+- **Brand Refresh — `Italian SRS`:** Rebranded all user-facing labels, launcher name (`app_name`), onboarding/dashboard copy, notification titles, Wiktionary `User-Agent`, ProGuard header, and documentation from `Italiano SRS` to **`Italian SRS`**.
+- **APK & Backup Naming (Backward Compatible):** Switched release/debug APK archive prefix to `ItalianSRS-v<version>` (e.g., `ItalianSRS-v1.4.3-release.apk`) and default SAF backup filenames to `italian-srs-backup-YYYY-MM-DD.json`. New exports write `format: "italian_srs_backup"`, while imports continue accepting both `"italian_srs_backup"` and legacy `"italiano_srs_backup"` (`v1.4.2`) seamlessly.
+- **Safe In-Place Upgrades Preserved:** Unchanged `applicationId`, Kotlin `namespace`/packages, Room DB name & schema version **`10`**, `SharedPreferences`/Keystore aliases, notification channel IDs, release keystore, and empty release `BuildConfig.AI_API_KEY`.
+
+## Highlights from v1.4.2
+- **Full JSON Backup & Restore via Android SAF (`BackupModels`, `BackupSerializer`, `BackupManager`, `SettingsViewModel`, `BackupRestoreSection`):** Export and restore your entire learning history offline using Android's Storage Access Framework (`CreateDocument` / `OpenDocument` — zero extra storage permissions required). Exports include `words` (with EN glosses, senses, examples, preposition guides, gender forms), FSRS-6 `srs_progress`, `verb_conjugations`, `review_logs`, `word_facets`, and optional study preferences inside a versioned, platform-agnostic JSON envelope (`format: "italian_srs_backup"`, accepting legacy `"italiano_srs_backup"` on import, `backupVersion: 1`, `dbSchemaVersion: 10`) ready for future cross-platform iOS import.
 - **Safe `Merge` vs. Atomic `Replace All` Restore (`BackupManager`):** Both modes run inside a single atomic Room `withTransaction` so corrupt files or errors never leave partial state behind. **`Merge` (default safe mode)** matches existing entries by normalized article-stripped Italian headword (`WordRepository.normalizeItalianWordKey`), remaps all child foreign keys (`oldWordId → newWordId`) to prevent ID collisions, backfills only blank metadata (preserving richer local entries), keeps newer FSRS-6 `lastReviewedAt` progress (tie-breaking on review count/repetitions), deduplicates `review_logs` by `(wordId, reviewedAt, rating)`, and merges `word_facets` conservatively. **`Replace All`** requires a second confirmation dialog and atomically replaces all tables in FK-safe order before reconciling `SrsNotificationCoordinator`.
 - **Strict Security Allowlist & Validation (`BackupSerializer`, `BackupManager`):** Backup export and import strictly exclude API keys, Android Keystore ciphertext, `lastAlertedCardIds`, internal alarm IDs, and `lastBackupAtMillis`—restoring a backup never overwrites your device's saved AI key. Imports enforce a `25 MB` bounded stream limit, validate `format`, reject newer `dbSchemaVersion > 10` with a clear update prompt, validate required word fields, and handle omitted optional fields gracefully for backward compatibility. Room stays at schema version **`10`**.
 
@@ -157,7 +162,7 @@ An Android Italian vocabulary learning app for Vietnamese learners (targeting B1
 3. Bấm **Create API Key**, đặt tên bất kỳ rồi sao chép chuỗi key vừa tạo (bắt đầu bằng `gsk_...`).
 
 ### Bước 3: Nhập API Key vào ứng dụng
-1. Mở app **Italiano SRS** → chuyển sang tab **Cài đặt (⚙)**.
+1. Mở app **Italian SRS** → chuyển sang tab **Cài đặt (⚙)**.
 2. Kéo tới mục **Cấu hình AI (Groq / OpenAI-Compatible)**.
 3. Bấm nút **Dán** để dán nhanh chuỗi `gsk_...` vừa sao chép (hoặc tự nhập vào ô **API Key**).
 4. Giữ nguyên Model mặc định **`openai/gpt-oss-120b`** và bấm **Kiểm tra kết nối** để xác nhận hiển thị *"Kết nối thành công!"*.

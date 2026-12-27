@@ -210,7 +210,7 @@ object ReviewNotificationHelper {
                     openStudyDirectly = false
                 )
                 builder
-                    .setContentTitle("Italiano SRS")
+                    .setContentTitle("Italian SRS")
                     .setContentText("📚 Chưa có từ vựng nào — Thêm từ để bắt đầu SRS")
                     .setShowWhen(false)
                     .setUsesChronometer(false)

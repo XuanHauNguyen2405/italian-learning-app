@@ -233,7 +233,7 @@ class BackupManagerTest {
 
         val craftedJson = """
             {
-              "format": "italiano_srs_backup",
+              "format": "italian_srs_backup",
               "backupVersion": 1,
               "dbSchemaVersion": 10,
               "words": [

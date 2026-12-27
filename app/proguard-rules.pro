@@ -1,5 +1,5 @@
 # =====================================================================
-# Italiano SRS (v1.1.1) — R8 / ProGuard Keep Rules
+# Italian SRS (v1.4.3) — R8 / ProGuard Keep Rules
 # =====================================================================
 
 # --- Kotlinx Serialization (@Serializable models & generated serializers) ---

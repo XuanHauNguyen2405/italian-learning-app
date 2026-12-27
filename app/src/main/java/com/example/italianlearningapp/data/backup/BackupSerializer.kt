@@ -110,10 +110,10 @@ object BackupSerializer {
         payload: BackupPayload,
         maxSupportedSchemaVersion: Int = AppDatabase.CURRENT_VERSION
     ): Result<BackupPayload> {
-        if (payload.format != BackupConstants.FORMAT) {
+        if (payload.format !in BackupConstants.SUPPORTED_FORMATS) {
             return Result.failure(
                 IllegalArgumentException(
-                    "Định dạng tệp sao lưu không được hỗ trợ (không phải bản sao lưu Italiano SRS)."
+                    "Định dạng tệp sao lưu không được hỗ trợ (không phải bản sao lưu Italian SRS)."
                 )
             )
         }

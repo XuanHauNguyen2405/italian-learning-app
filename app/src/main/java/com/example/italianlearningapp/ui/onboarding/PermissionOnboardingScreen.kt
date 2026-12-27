@@ -341,7 +341,7 @@ internal fun PermissionOnboardingContent(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
-                    text = "Chào mừng đến với Italiano SRS!",
+                    text = "Chào mừng đến với Italian SRS!",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
                     color = colors.textPrimary,

@@ -119,7 +119,7 @@ class BackupSerializerTest {
 
         // Newer schema version (99)
         val futureSchema = BackupSerializer.parseAndValidate(
-            """{"format":"italiano_srs_backup","backupVersion":1,"dbSchemaVersion":99,"words":[]}"""
+            """{"format":"italian_srs_backup","backupVersion":1,"dbSchemaVersion":99,"words":[]}"""
         )
         assertTrue(futureSchema.isFailure)
         assertTrue(
@@ -128,19 +128,19 @@ class BackupSerializerTest {
 
         // Blank italianWord
         val blankWord = BackupSerializer.parseAndValidate(
-            """{"format":"italiano_srs_backup","backupVersion":1,"dbSchemaVersion":10,"words":[{"id":1,"italianWord":"  ","meaningVi":"xin chào"}]}"""
+            """{"format":"italian_srs_backup","backupVersion":1,"dbSchemaVersion":10,"words":[{"id":1,"italianWord":"  ","meaningVi":"xin chào"}]}"""
         )
         assertTrue(blankWord.isFailure)
 
         // Blank meaningVi
         val blankMeaning = BackupSerializer.parseAndValidate(
-            """{"format":"italiano_srs_backup","backupVersion":1,"dbSchemaVersion":10,"words":[{"id":1,"italianWord":"ciao","meaningVi":""}]}"""
+            """{"format":"italian_srs_backup","backupVersion":1,"dbSchemaVersion":10,"words":[{"id":1,"italianWord":"ciao","meaningVi":""}]}"""
         )
         assertTrue(blankMeaning.isFailure)
 
         // Blank facetKey
         val blankFacet = BackupSerializer.parseAndValidate(
-            """{"format":"italiano_srs_backup","backupVersion":1,"dbSchemaVersion":10,"words":[],"wordFacets":[{"wordId":1,"facetKey":"  "}]}"""
+            """{"format":"italian_srs_backup","backupVersion":1,"dbSchemaVersion":10,"words":[],"wordFacets":[{"wordId":1,"facetKey":"  "}]}"""
         )
         assertTrue(blankFacet.isFailure)
 
@@ -194,5 +194,28 @@ class BackupSerializerTest {
         assertFalse(reEncoded.contains("gsk_should_be_ignored"))
         assertFalse(reEncoded.contains("lastAlertedCardIds"))
         assertNotNull(BackupSerializer.parseAndValidate(reEncoded).getOrNull())
+    }
+
+    @Test
+    fun `accepts both italian_srs_backup and legacy italiano_srs_backup formats and exports new filename prefix`() {
+        val currentJson = """
+            {"format":"italian_srs_backup","backupVersion":1,"dbSchemaVersion":10,"words":[{"id":1,"italianWord":"ciao","meaningVi":"chào"}]}
+        """.trimIndent()
+        val legacyJson = """
+            {"format":"italiano_srs_backup","backupVersion":1,"dbSchemaVersion":10,"words":[{"id":1,"italianWord":"ciao","meaningVi":"chào"}]}
+        """.trimIndent()
+
+        val currentParsed = BackupSerializer.parseAndValidate(currentJson)
+        val legacyParsed = BackupSerializer.parseAndValidate(legacyJson)
+
+        assertTrue(currentParsed.isSuccess)
+        assertTrue(legacyParsed.isSuccess)
+        assertEquals("italian_srs_backup", currentParsed.getOrThrow().format)
+        assertEquals("italiano_srs_backup", legacyParsed.getOrThrow().format)
+        assertEquals("ciao", legacyParsed.getOrThrow().words.single().italianWord)
+
+        val defaultName = BackupManager.defaultBackupFileName(1_760_000_000_000L)
+        assertTrue(defaultName.startsWith("italian-srs-backup-"))
+        assertTrue(defaultName.endsWith(".json"))
     }
 }
