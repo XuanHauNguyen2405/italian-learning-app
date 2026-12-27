@@ -82,6 +82,11 @@ fun SettingsScreen(
     onTestAiConnection: suspend (apiKey: String, baseUrl: String, modelId: String) -> Result<String>,
     onTestTts: () -> Unit,
     onSeedSampleWords: () -> Unit,
+    englishGlossMissingCount: Int = 0,
+    englishBackfillState: com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState =
+        com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState(),
+    onStartEnglishBackfill: () -> Unit = {},
+    onCancelEnglishBackfill: () -> Unit = {},
     showBackButton: Boolean = false,
     onNavigateBack: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -177,11 +182,17 @@ fun SettingsScreen(
         onSelectDesiredRetention = { retention ->
             reminderPreferences.setDesiredRetention(retention)
         },
+        onSelectRescueDelayMinutes = { minutes ->
+            reminderPreferences.setRescueDelayMinutes(minutes)
+        },
         onToggleRequireCorrectionOnTypingError = { enabled ->
             reminderPreferences.setRequireCorrectionOnTypingError(enabled)
         },
         onToggleAtomicSensePrompts = { enabled ->
             reminderPreferences.setAtomicSensePromptsEnabled(enabled)
+        },
+        onToggleShowEnglishGloss = { enabled ->
+            reminderPreferences.setShowEnglishGlossEnabled(enabled)
         },
         onToggleNotifications = { enabled ->
             reminderPreferences.setNotificationsEnabled(enabled)
@@ -393,6 +404,10 @@ fun SettingsScreen(
         onToggleAutoAddLemma = { enabled ->
             aiConfigPreferences.setAutoAddLemmaEnabled(enabled)
         },
+        englishGlossMissingCount = englishGlossMissingCount,
+        englishBackfillState = englishBackfillState,
+        onStartEnglishBackfill = onStartEnglishBackfill,
+        onCancelEnglishBackfill = onCancelEnglishBackfill,
         onTestTts = onTestTts,
         onSeedSampleWords = onSeedSampleWords,
         onNavigateBack = onNavigateBack,
@@ -450,8 +465,10 @@ fun SettingsScreenContent(
     onSelectStudyMode: (StudyMode) -> Unit = {},
     onSelectDailyReviewLimit: (Int) -> Unit = {},
     onSelectDesiredRetention: (Double) -> Unit = {},
+    onSelectRescueDelayMinutes: (Int) -> Unit = {},
     onToggleRequireCorrectionOnTypingError: (Boolean) -> Unit = {},
     onToggleAtomicSensePrompts: (Boolean) -> Unit = {},
+    onToggleShowEnglishGloss: (Boolean) -> Unit = {},
     onToggleNotifications: (Boolean) -> Unit,
     onToggleLiveCountdown: (Boolean) -> Unit,
     onToggleKengSound: (Boolean) -> Unit,
@@ -475,6 +492,11 @@ fun SettingsScreenContent(
     onResetBaseUrl: () -> Unit,
     onTestConnection: () -> Unit,
     onToggleAutoAddLemma: (Boolean) -> Unit,
+    englishGlossMissingCount: Int = 0,
+    englishBackfillState: com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState =
+        com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState(),
+    onStartEnglishBackfill: () -> Unit = {},
+    onCancelEnglishBackfill: () -> Unit = {},
     onTestTts: () -> Unit,
     onSeedSampleWords: () -> Unit,
     onNavigateBack: () -> Unit,
@@ -531,14 +553,18 @@ fun SettingsScreenContent(
                     studyMode = reminderSettings.studyMode,
                     dailyReviewLimit = reminderSettings.dailyReviewLimit,
                     desiredRetention = reminderSettings.desiredRetention,
+                    rescueDelayMinutes = reminderSettings.rescueDelayMinutes,
                     requireCorrectionOnTypingError = reminderSettings.requireCorrectionOnTypingError,
                     atomicSensePrompts = reminderSettings.atomicSensePrompts,
+                    showEnglishGloss = reminderSettings.showEnglishGloss,
                     onToggleDarkTheme = onToggleDarkTheme,
                     onSelectStudyMode = onSelectStudyMode,
                     onSelectDailyReviewLimit = onSelectDailyReviewLimit,
                     onSelectDesiredRetention = onSelectDesiredRetention,
+                    onSelectRescueDelayMinutes = onSelectRescueDelayMinutes,
                     onToggleRequireCorrectionOnTypingError = onToggleRequireCorrectionOnTypingError,
-                    onToggleAtomicSensePrompts = onToggleAtomicSensePrompts
+                    onToggleAtomicSensePrompts = onToggleAtomicSensePrompts,
+                    onToggleShowEnglishGloss = onToggleShowEnglishGloss
                 )
 
                 AiConfigSection(
@@ -558,7 +584,11 @@ fun SettingsScreenContent(
                     onBaseUrlInputChange = onBaseUrlInputChange,
                     onResetBaseUrl = onResetBaseUrl,
                     onTestConnection = onTestConnection,
-                    onToggleAutoAddLemma = onToggleAutoAddLemma
+                    onToggleAutoAddLemma = onToggleAutoAddLemma,
+                    englishGlossMissingCount = englishGlossMissingCount,
+                    englishBackfillState = englishBackfillState,
+                    onStartEnglishBackfill = onStartEnglishBackfill,
+                    onCancelEnglishBackfill = onCancelEnglishBackfill
                 )
 
                 ReminderSettingsSection(

@@ -6,9 +6,11 @@ import com.example.italianlearningapp.data.local.ExerciseTypeKey
 import com.example.italianlearningapp.data.local.SrsProgressEntity
 import com.example.italianlearningapp.data.local.StudyStreakPreferences
 import com.example.italianlearningapp.data.local.StudyStreakSnapshot
+import com.example.italianlearningapp.data.local.WordFacetEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.domain.DailyReviewQueueSelector
+import com.example.italianlearningapp.domain.MasteryEvaluator
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.SwipeIntervalPreview
@@ -23,6 +25,7 @@ import com.example.italianlearningapp.domain.practice.TypingDiffHelper
 import com.example.italianlearningapp.domain.practice.TypingDiffResult
 import com.example.italianlearningapp.notification.DailyQuotaSnapshot
 import com.example.italianlearningapp.notification.ReminderPreferences
+import com.example.italianlearningapp.notification.ReminderSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,6 +47,7 @@ data class StudyUiState(
     val currentExercise: StudyExercise = StudyExercise.Flashcard,
     val currentSenseSelection: AtomicSenseSelection? = null,
     val atomicSensePrompts: Boolean = true,
+    val showEnglishGloss: Boolean = true,
     val dueQueue: List<StudyCardItem> = emptyList(),
     val initialTotalCount: Int = 0,
     val completedCount: Int = 0,
@@ -89,6 +93,8 @@ data class StudyUiState(
 private data class StudyUndoSnapshot(
     val previousProgress: SrsProgressEntity,
     val insertedReviewLogId: Long?,
+    val previousWordFacets: List<WordFacetEntity> = emptyList(),
+    val insertedFacetKeys: Set<Pair<Long, String>> = emptySet(),
     val previousStreakSnapshot: StudyStreakSnapshot?,
     val previousQuotaSnapshot: DailyQuotaSnapshot?,
     val previousStreakCount: Int,
@@ -117,6 +123,7 @@ class StudyViewModel(
     private var requeuedWordIds = emptySet<Long>()
     private var sessionForgottenWordIds = emptySet<Long>()
     private var allWordsCache: List<WordWithDetails> = emptyList()
+    private val facetsByWordId = mutableMapOf<Long, Map<String, WordFacetEntity>>()
     private var exerciseRotationIndex: Int = 0
     private var onPrimerCompletedCallback: (() -> Unit)? = null
     private var primerCompletedNotified: Boolean = false
@@ -180,7 +187,7 @@ class StudyViewModel(
                 sessionForgottenWordIds = emptySet()
                 repository.alignRescueBatch(
                     wordIds = pending,
-                    targetNextReviewAt = now + SrsScheduler.RESCUE_BATCH_DELAY_MILLIS
+                    targetNextReviewAt = now + currentRescueDelayMillis()
                 )
             }
 
@@ -214,6 +221,7 @@ class StudyViewModel(
             val desiredRetention = currentDesiredRetention()
             val requireCorrection = reminderPreferences?.isRequireCorrectionOnTypingError() ?: true
             val atomicEnabled = reminderPreferences?.isAtomicSensePromptsEnabled() ?: true
+            val showEnglishGloss = reminderPreferences?.isShowEnglishGlossEnabled() ?: true
             var effectiveRescueOnly = requestedRescueOnly
             val sessionWords = when {
                 isPrimerMode -> {
@@ -243,6 +251,14 @@ class StudyViewModel(
                     } else {
                         emptyList()
                     }
+                }
+            }
+
+            facetsByWordId.clear()
+            for (item in sessionWords) {
+                val wordFacets = repository.getFacetsForWord(item.word.id)
+                if (wordFacets.isNotEmpty()) {
+                    facetsByWordId[item.word.id] = wordFacets.associateBy { it.facetKey }
                 }
             }
 
@@ -276,6 +292,7 @@ class StudyViewModel(
                 currentExercise = firstExercise,
                 currentSenseSelection = firstSenseSelection,
                 atomicSensePrompts = atomicEnabled,
+                showEnglishGloss = showEnglishGloss,
                 dueQueue = queueItems,
                 initialTotalCount = queueItems.size,
                 completedCount = 0,
@@ -313,7 +330,8 @@ class StudyViewModel(
                 mode = mode,
                 isPracticeOnly = isPracticeOnly,
                 sessionIndex = exerciseRotationIndex,
-                atomicSensePrompts = atomicEnabled
+                atomicSensePrompts = atomicEnabled,
+                facetStates = if (isPracticeOnly) emptyMap() else facetsByWordId[target.word.id].orEmpty()
             )
         }
         val senseSelection = exercise.atomicSenseSelection ?: AtomicSenseSelector.selectSense(
@@ -468,7 +486,7 @@ class StudyViewModel(
         if (pendingIds.isEmpty()) return
 
         sessionForgottenWordIds = emptySet()
-        val alignTargetMillis = clockMillisProvider() + SrsScheduler.RESCUE_BATCH_DELAY_MILLIS
+        val alignTargetMillis = clockMillisProvider() + currentRescueDelayMillis()
         viewModelScope.launch {
             repository.alignRescueBatch(
                 wordIds = pendingIds,
@@ -596,10 +614,39 @@ class StudyViewModel(
             )
             val updatedProgress = recorded.updatedProgress
 
+            // Update Multi-Faceted Word Mastery ("Nhớ hẳn") on graded normal SRS reviews ONLY
+            val wordId = wordDetails.word.id
+            val existingWordFacetsList = repository.getFacetsForWord(wordId)
+            val existingWordFacetsMap = existingWordFacetsList.associateBy { it.facetKey }
+            val targetedFacetKeys = MasteryEvaluator.mapExerciseToFacetKeys(
+                exercise = currentState.currentExercise,
+                word = wordDetails.word,
+                conjugation = wordDetails.verbConjugation
+            )
+            val updatedFacets = MasteryEvaluator.applyReviewToFacets(
+                wordId = wordId,
+                facetKeys = targetedFacetKeys,
+                existingFacets = existingWordFacetsMap,
+                rating = rating,
+                nowMillis = now
+            )
+            val insertedFacetKeys = updatedFacets
+                .filter { it.facetKey !in existingWordFacetsMap }
+                .map { it.wordId to it.facetKey }
+                .toSet()
+            if (updatedFacets.isNotEmpty()) {
+                repository.upsertFacets(updatedFacets)
+                val mergedMap = existingWordFacetsMap.toMutableMap()
+                updatedFacets.forEach { mergedMap[it.facetKey] = it }
+                facetsByWordId[wordId] = mergedMap
+            }
+
             undoStack.addLast(
                 StudyUndoSnapshot(
                     previousProgress = wordDetails.srsProgress,
                     insertedReviewLogId = recorded.reviewLogId,
+                    previousWordFacets = existingWordFacetsList,
+                    insertedFacetKeys = insertedFacetKeys,
                     previousStreakSnapshot = preReviewStreakSnapshot,
                     previousQuotaSnapshot = preReviewQuotaSnapshot,
                     previousStreakCount = currentState.currentStreak,
@@ -656,13 +703,13 @@ class StudyViewModel(
                 currentState.completedCount + 1
             }
 
-            // When the session finishes naturally, unify all remaining forgotten words into one 15-min Rescue Batch
+            // When the session finishes naturally, unify all remaining forgotten words into one Rescue Batch
             if (nextQueue.isEmpty() && sessionForgottenWordIds.isNotEmpty()) {
                 val pendingRescueIds = sessionForgottenWordIds
                 sessionForgottenWordIds = emptySet()
                 repository.alignRescueBatch(
                     wordIds = pendingRescueIds,
-                    targetNextReviewAt = now + SrsScheduler.RESCUE_BATCH_DELAY_MILLIS
+                    targetNextReviewAt = now + currentRescueDelayMillis()
                 )
             }
 
@@ -722,6 +769,16 @@ class StudyViewModel(
                 progress = snapshot.previousProgress,
                 reviewLogIdToDelete = snapshot.insertedReviewLogId
             )
+            val undoneWordId = snapshot.previousProgress.wordId
+            repository.restoreFacets(
+                previousFacets = snapshot.previousWordFacets,
+                insertedFacetKeys = snapshot.insertedFacetKeys
+            )
+            if (snapshot.previousWordFacets.isEmpty()) {
+                facetsByWordId.remove(undoneWordId)
+            } else {
+                facetsByWordId[undoneWordId] = snapshot.previousWordFacets.associateBy { it.facetKey }
+            }
             val restoredStreakState = snapshot.previousStreakSnapshot?.let { streakSnap ->
                 streakPreferences?.restoreSnapshot(streakSnap, now)
             }
@@ -782,6 +839,11 @@ class StudyViewModel(
     private fun currentDesiredRetention(): Double {
         return reminderPreferences?.getDesiredRetention()
             ?: SrsScheduler.DEFAULT_DESIRED_RETENTION
+    }
+
+    private fun currentRescueDelayMillis(): Long {
+        return reminderPreferences?.getRescueDelayMillis()
+            ?: (ReminderSettings.DEFAULT_RESCUE_DELAY_MINUTES * 60L * 1000L)
     }
 
     fun openConjugationSheet() {

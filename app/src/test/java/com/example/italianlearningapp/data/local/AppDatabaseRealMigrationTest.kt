@@ -475,6 +475,85 @@ class AppDatabaseRealMigrationTest {
             }
         }
 
+    @Test
+    fun migrateV9ToV10AddsEnglishMeaningAndWordFacetsWithCascadeDelete() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dbName = "m910.db"
+            createdDbNames += dbName
+
+            val now = 1_700_000_000_000L
+            openRawSqliteDatabase(context, dbName, version = 9) { db ->
+                createV1Schema(db)
+                AppDatabase.MIGRATION_1_2.migrate(db)
+                AppDatabase.MIGRATION_2_3.migrate(db)
+                AppDatabase.MIGRATION_3_4.migrate(db)
+                AppDatabase.MIGRATION_4_5.migrate(db)
+                AppDatabase.MIGRATION_5_6.migrate(db)
+                AppDatabase.MIGRATION_6_7.migrate(db)
+                AppDatabase.MIGRATION_7_8.migrate(db)
+                AppDatabase.MIGRATION_8_9.migrate(db)
+
+                db.execSQL(
+                    """
+                    INSERT INTO words (id, italianWord, article, partOfSpeech, cefrLevel, meaningVi, nuanceNote, examplesJson, lemma, sensesJson, relatedWordsJson, prepositionGuideJson, enrichmentVersion, genderFormsJson, createdAt)
+                    VALUES (40, 'spesa', 'la', 'sostantivo', 'B1', 'chi phí', '', '[]', NULL, '[]', '[]', '', 1, '', ?)
+                    """.trimIndent(),
+                    arrayOf<Any>(now)
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO srs_progress (wordId, repetitions, easeFactor, intervalDays, nextReviewAt, lastReviewedAt, rememberCount, forgetCount, fsrsStability, fsrsDifficulty, fsrsState, lapses)
+                    VALUES (40, 4, 2.5, 14, ?, ?, 4, 0, 14.0, 4.8, 2, 0)
+                    """.trimIndent(),
+                    arrayOf<Any>(now, now - 14L * SrsScheduler.ONE_DAY_MS)
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO review_logs (wordId, reviewedAt, rating, previousState, newState, elapsedDays, scheduledDays, stabilityAfter, difficultyAfter, exerciseType)
+                    VALUES (40, ?, 3, 2, 2, 7.0, 14.0, 14.0, 4.8, 'FLASHCARD')
+                    """.trimIndent(),
+                    arrayOf<Any>(now - 14L * SrsScheduler.ONE_DAY_MS)
+                )
+            }
+
+            val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+                .addMigrations(*AppDatabase.ALL_MIGRATIONS)
+                .allowMainThreadQueries()
+                .build()
+
+            try {
+                val savedWord = migratedDb.wordDao().getAllWordsOnce().single()
+                assertEquals(40L, savedWord.word.id)
+                assertEquals("spesa", savedWord.word.italianWord)
+                assertEquals("", savedWord.word.englishMeaning)
+                assertEquals(14.0, savedWord.srsProgress.fsrsStability, 1e-6)
+                assertEquals(1, migratedDb.reviewLogDao().observeAllLogs().first().size)
+
+                // Upsert & read word_facets
+                migratedDb.wordFacetDao().upsert(
+                    WordFacetEntity(
+                        wordId = 40L,
+                        facetKey = "MEANING",
+                        passCount = 2,
+                        failCount = 0,
+                        isMastered = true,
+                        lastTestedAt = now
+                    )
+                )
+                assertEquals(1, migratedDb.wordFacetDao().countFacets())
+                assertTrue(migratedDb.wordFacetDao().getFacetsForWord(40L).single().isMastered)
+
+                // Deleting parent word cascades to both word_facets and review_logs
+                migratedDb.wordDao().deleteWordById(40L)
+                assertTrue(migratedDb.wordDao().getAllWordsOnce().isEmpty())
+                assertTrue(migratedDb.wordFacetDao().getFacetsForWord(40L).isEmpty())
+                assertTrue(migratedDb.reviewLogDao().observeAllLogs().first().isEmpty())
+            } finally {
+                migratedDb.close()
+            }
+        }
+
     private fun openRawSqliteDatabase(
         context: Context,
         dbName: String,

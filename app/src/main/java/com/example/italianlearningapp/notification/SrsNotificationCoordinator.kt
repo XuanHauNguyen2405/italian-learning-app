@@ -49,14 +49,17 @@ object SrsNotificationCoordinator {
     const val EXTRA_IS_TEST = "extra_is_test"
     const val EXTRA_IS_RESCUE_BATCH = "extra_is_rescue_batch"
 
-    // Cooldown, snooze, and smart-batching windows
+    // Cooldown, snooze, and adaptive coalescing windows (NO fixed daily notification cap)
     const val ALERT_DEBOUNCE_MILLIS = 20L * 1000L
     const val STRUGGLING_ALERT_COOLDOWN_MILLIS = 5L * 60L * 1000L
     const val ALERT_COOLDOWN_MILLIS = 15L * 60L * 1000L
     const val SNOOZE_DURATION_MILLIS = 30L * 60L * 1000L
     const val SMART_BATCH_MIN_INTERVAL_MILLIS = 30L * 60L * 1000L
-    const val SMART_BATCH_WINDOW_MILLIS = 5L * 60L * 1000L
-    const val UPCOMING_BATCH_WINDOW_MILLIS = 15L * 60L * 1000L
+    const val SMART_BATCH_WINDOW_MILLIS = 18L * 60L * 1000L
+    const val FRAGILE_STABILITY_THRESHOLD_DAYS = 3.0
+    const val MATURE_FOLD_WINDOW_MILLIS = 2L * 60L * 60L * 1000L
+    const val RETRIEVABILITY_DROP_THRESHOLD = 0.025
+    const val UPCOMING_BATCH_WINDOW_MILLIS = 18L * 60L * 1000L
 
     // Re-exported scheduler timing constants for compatibility with existing callers & tests
     const val ALARM_LEAD_COMPENSATION_MS = ReviewAlarmScheduler.ALARM_LEAD_COMPENSATION_MS
@@ -252,10 +255,88 @@ object SrsNotificationCoordinator {
     }
 
     /**
+     * Checks whether an unanswered active alert warrants a follow-up audible alert:
+     * - Returns `true` when a **new** rescue cohort or fragile card (`fsrsStability < 3.0`)
+     *   newly crosses due (its ID is absent from [lastAlertedCardIds]), OR
+     * - When the worst pending card's live FSRS-6 retrievability drops by at least
+     *   [RETRIEVABILITY_DROP_THRESHOLD] (2.5 percentage points) below [lastAlertMinRetrievability].
+     *
+     * Never uses a fixed timer or hardcoded daily notification cap.
+     */
+    internal fun shouldRepeatUnansweredAlert(
+        urgentDueCardIds: Set<Long>,
+        currentMinRetrievability: Double?,
+        lastAlertedCardIds: Set<Long>,
+        lastAlertMinRetrievability: Double?
+    ): Boolean {
+        if (urgentDueCardIds.any { it !in lastAlertedCardIds }) {
+            return true
+        }
+        if (currentMinRetrievability != null && lastAlertMinRetrievability != null) {
+            return (lastAlertMinRetrievability - currentMinRetrievability) >= RETRIEVABILITY_DROP_THRESHOLD
+        }
+        return false
+    }
+
+    /**
+     * Dynamic adaptive coalescing for upcoming review alerts:
+     * - Fragile due cards (`fsrsStability < 3.0` days): cluster within a 15–20 minute window
+     *   ([SMART_BATCH_WINDOW_MILLIS] = 18 min).
+     * - Mature due cards (`fsrsStability >= 3.0` days): if a rescue cohort or fragile card is
+     *   already scheduled within ~2 hours ([MATURE_FOLD_WINDOW_MILLIS]), fold the mature cards
+     *   into that upcoming alert instead of buzzing separately.
+     */
+    internal fun computeDynamicCoalescedTarget(
+        nowMillis: Long,
+        upcomingWords: List<WordWithDetails>,
+        earliestUpcomingRescueAt: Long? = null
+    ): Long? {
+        if (upcomingWords.isEmpty()) {
+            return earliestUpcomingRescueAt?.let { normalizeToSecondBoundary(it) }
+        }
+        val fragileWords = upcomingWords.filter {
+            it.srsProgress.fsrsStability < FRAGILE_STABILITY_THRESHOLD_DAYS
+        }
+        val matureWords = upcomingWords.filter {
+            it.srsProgress.fsrsStability >= FRAGILE_STABILITY_THRESHOLD_DAYS
+        }
+
+        val earliestFragileAt = fragileWords.minOfOrNull { it.srsProgress.nextReviewAt }
+        val earliestMatureAt = matureWords.minOfOrNull { it.srsProgress.nextReviewAt }
+
+        val anchorUrgentAt = listOfNotNull(earliestUpcomingRescueAt, earliestFragileAt).minOrNull()
+
+        // If mature cards are due first, fold them into an upcoming rescue/fragile alert within ~2h
+        if (earliestMatureAt != null &&
+            anchorUrgentAt != null &&
+            anchorUrgentAt >= earliestMatureAt &&
+            (anchorUrgentAt - earliestMatureAt) <= MATURE_FOLD_WINDOW_MILLIS
+        ) {
+            val fragileCluster = if (earliestFragileAt != null && earliestFragileAt == anchorUrgentAt) {
+                computeSmartBatchedUpcomingTarget(
+                    nowMillis = nowMillis,
+                    earliestNextReviewAt = earliestFragileAt,
+                    upcomingReviewTimestamps = fragileWords.map { it.srsProgress.nextReviewAt }
+                ) ?: anchorUrgentAt
+            } else {
+                anchorUrgentAt
+            }
+            return normalizeToSecondBoundary(fragileCluster)
+        }
+
+        val earliest = upcomingWords.minOfOrNull { it.srsProgress.nextReviewAt } ?: return null
+        return computeSmartBatchedUpcomingTarget(
+            nowMillis = nowMillis,
+            earliestNextReviewAt = earliest,
+            upcomingReviewTimestamps = upcomingWords.map { it.srsProgress.nextReviewAt }
+        )
+    }
+
+    /**
      * Smart batching for Case B (`dueCount == 0`):
      * If the earliest upcoming review is more than 30 minutes away and additional words become due
-     * within a 5-minute window after it, batch them together at the latest timestamp in that window
-     * so the user gets one combined review notification without double-ringing.
+     * within the coalescing window ([SMART_BATCH_WINDOW_MILLIS]) after it, batch them together at
+     * the latest timestamp in that window so the user gets one combined review notification.
      * Short intervals (<= 30 minutes) fire at the exact earliest timestamp without delay.
      */
     internal fun computeSmartBatchedUpcomingTarget(
@@ -297,9 +378,19 @@ object SrsNotificationCoordinator {
         dueRescueCount: Int = 0,
         upcomingRescueCount: Int = 0,
         earliestRescueAt: Long? = null,
+        urgentDueCardIds: Set<Long> = emptySet(),
+        currentMinRetrievability: Double? = null,
+        lastAlertedCardIds: Set<Long> = emptySet(),
+        lastAlertMinRetrievability: Double? = null,
         timeZone: TimeZone = TimeZone.getDefault()
     ): NotificationSyncPlan {
         val isDailyLimitExhausted = !settings.isDailyLimitUnlimited && remainingDailyQuota <= 0
+        val allowUnansweredFollowUp = isDueAlertActive && shouldRepeatUnansweredAlert(
+            urgentDueCardIds = urgentDueCardIds,
+            currentMinRetrievability = currentMinRetrievability,
+            lastAlertedCardIds = lastAlertedCardIds,
+            lastAlertMinRetrievability = lastAlertMinRetrievability
+        )
 
         // Case R1: Forgotten / Rescue Batch words are already due — checked BEFORE daily quota
         // exhaustion so forgotten words are never locked behind tomorrow's rollover, while still
@@ -362,6 +453,7 @@ object SrsNotificationCoordinator {
                     if (isDueAlertActive) AlertNotificationAction.UPDATE_SILENT
                     else AlertNotificationAction.NONE
                 }
+                isDueAlertActive && allowUnansweredFollowUp -> AlertNotificationAction.POST_LOUD
                 isDueAlertActive -> AlertNotificationAction.UPDATE_SILENT
                 isAlarmTrigger && cooldownPassed -> AlertNotificationAction.POST_LOUD
                 else -> AlertNotificationAction.NONE
@@ -598,6 +690,7 @@ object SrsNotificationCoordinator {
                     if (isDueAlertActive) AlertNotificationAction.UPDATE_SILENT
                     else AlertNotificationAction.NONE
                 }
+                isDueAlertActive && allowUnansweredFollowUp -> AlertNotificationAction.POST_LOUD
                 isDueAlertActive -> AlertNotificationAction.UPDATE_SILENT
                 isAlarmTrigger && cooldownPassed -> AlertNotificationAction.POST_LOUD
                 else -> AlertNotificationAction.NONE
@@ -813,14 +906,31 @@ object SrsNotificationCoordinator {
             !DailyReviewQueueSelector.isRescueWord(it.srsProgress) &&
                 it.srsProgress.nextReviewAt > nowMillis
         }
-        val rawEarliestNextReviewAt = regularUpcomingWords.minOfOrNull { it.srsProgress.nextReviewAt }
+        val rawEarliestNextReviewAt = computeDynamicCoalescedTarget(
+            nowMillis = nowMillis,
+            upcomingWords = regularUpcomingWords,
+            earliestUpcomingRescueAt = lanes.earliestUpcomingRescueAt
+        )
         val upcomingBatchWords = if (rawEarliestNextReviewAt != null) {
             val windowEnd = rawEarliestNextReviewAt + UPCOMING_BATCH_WINDOW_MILLIS
-            regularUpcomingWords.filter { it.srsProgress.nextReviewAt in rawEarliestNextReviewAt..windowEnd }
+            regularUpcomingWords.filter { it.srsProgress.nextReviewAt in 0L..windowEnd }
         } else {
             emptyList()
         }
         val upcomingTimestamps = upcomingBatchWords.map { it.srsProgress.nextReviewAt }
+
+        val pendingDueForMetrics = lanes.dueRescueWords + regularDueWords
+        val urgentDueCardIds = buildSet {
+            lanes.dueRescueWords.forEach { add(it.word.id) }
+            regularDueWords.filter {
+                it.srsProgress.fsrsStability < FRAGILE_STABILITY_THRESHOLD_DAYS
+            }.forEach { add(it.word.id) }
+        }
+        val currentMinRetrievability = pendingDueForMetrics
+            .filter { it.srsProgress.fsrsStability > 0.0 }
+            .minOfOrNull { SrsScheduler.currentRetrievability(it.srsProgress, nowMillis) }
+        val lastAlertedCardIds = prefs.getLastAlertedCardIds()
+        val lastAlertMinRetrievability = prefs.getLastAlertMinRetrievability()
 
         val plan = computeSyncPlan(
             nowMillis = nowMillis,
@@ -838,14 +948,25 @@ object SrsNotificationCoordinator {
             remainingDailyQuota = remainingDailyQuota,
             dueRescueCount = lanes.dueRescueWords.size,
             upcomingRescueCount = lanes.upcomingRescueWords.size,
-            earliestRescueAt = lanes.earliestUpcomingRescueAt
+            earliestRescueAt = lanes.earliestUpcomingRescueAt,
+            urgentDueCardIds = urgentDueCardIds,
+            currentMinRetrievability = currentMinRetrievability,
+            lastAlertedCardIds = lastAlertedCardIds,
+            lastAlertMinRetrievability = lastAlertMinRetrievability
         )
 
         if (plan.shouldClearSnooze) {
             prefs.clearSnoozeUntil()
         }
         if (plan.shouldResetAlertCooldown) {
-            prefs.clearLastAlertTimestamp()
+            prefs.clearLastAlertState()
+        }
+        if (plan.alertAction == AlertNotificationAction.POST_LOUD) {
+            prefs.recordAlertFiredState(
+                timestampMillis = nowMillis,
+                minRetrievability = currentMinRetrievability,
+                alertedCardIds = pendingDueForMetrics.map { it.word.id }.toSet()
+            )
         }
 
         // Step 1 & 2: Render Channel B (Due Alert) and Channel A (Countdown)

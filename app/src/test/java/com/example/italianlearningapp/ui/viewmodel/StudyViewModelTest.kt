@@ -18,6 +18,7 @@ import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.practice.StudyExercise
 import com.example.italianlearningapp.domain.practice.StudyMode
 import com.example.italianlearningapp.notification.ReminderPreferences
+import com.example.italianlearningapp.notification.ReminderSettings
 import com.example.italianlearningapp.notification.ReminderPreferencesDailyQuotaTest.InMemoryReminderStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -402,14 +403,14 @@ class StudyViewModelTest {
                 advanceUntilIdle()
             }
 
-            val expectedUnifiedBatchAt = clock + SrsScheduler.RESCUE_BATCH_DELAY_MILLIS
+            val expectedUnifiedBatchAt = clock + ReminderSettings.DEFAULT_RESCUE_DELAY_MINUTES * 60_000L
             assertTrue(viewModel.uiState.value.dueQueue.isEmpty())
 
             for (id in 1L..5L) {
                 val progress = dao.getSrsProgress(id)!!
                 assertEquals(FsrsState.RELEARNING, progress.fsrsState)
                 assertEquals(
-                    "Forgotten word $id must align to unified sessionEnd + 15m batch timestamp",
+                    "Forgotten word $id must align to unified sessionEnd + 45m default rescue delay",
                     expectedUnifiedBatchAt,
                     progress.nextReviewAt
                 )

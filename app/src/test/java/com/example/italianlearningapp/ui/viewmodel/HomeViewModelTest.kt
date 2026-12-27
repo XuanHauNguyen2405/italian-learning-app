@@ -136,14 +136,14 @@ class HomeViewModelTest {
             assertEquals(4, state.totalCount)
             assertEquals(2, state.dueCount)
             assertEquals(listOf(1L, 2L), state.dueWords.map { it.word.id })
-            assertEquals(1, state.masteredCount)
+            assertEquals(0, state.masteredCount)
             assertEquals(2, state.completeCount)
             assertEquals(2, state.incompleteCount)
             assertEquals(1, state.levelCounts[MemoryLevel.LEVEL_1])
             assertEquals(1, state.levelCounts[MemoryLevel.LEVEL_2])
             assertEquals(1, state.levelCounts[MemoryLevel.LEVEL_3])
-            assertEquals(0, state.levelCounts[MemoryLevel.LEVEL_4])
-            assertEquals(1, state.levelCounts[MemoryLevel.LEVEL_5])
+            assertEquals(1, state.levelCounts[MemoryLevel.LEVEL_4])
+            assertEquals(0, state.levelCounts[MemoryLevel.LEVEL_5])
             assertEquals(now + 30_000L, state.earliestUpcomingReviewAt)
 
             // Verify Notebook filters
@@ -155,9 +155,13 @@ class HomeViewModelTest {
             runCurrent()
             assertEquals(listOf(2L), viewModel.uiState.value.words.map { it.word.id })
 
-            viewModel.onFilterChange(NotebookFilter.LEVEL_5)
+            viewModel.onFilterChange(NotebookFilter.LEVEL_4)
             runCurrent()
             assertEquals(listOf(4L), viewModel.uiState.value.words.map { it.word.id })
+
+            viewModel.onFilterChange(NotebookFilter.LEVEL_5)
+            runCurrent()
+            assertTrue(viewModel.uiState.value.words.isEmpty())
 
             viewModel.onFilterChange(NotebookFilter.COMPLETE)
             runCurrent()

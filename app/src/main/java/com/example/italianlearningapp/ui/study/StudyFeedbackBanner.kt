@@ -133,7 +133,8 @@ internal fun ExerciseResultBanner(
     onReplayAudio: () -> Unit,
     typingDiff: TypingDiffResult? = null,
     correctionCompleted: Boolean = false,
-    correctionAccentNote: String? = null
+    correctionAccentNote: String? = null,
+    englishGlossLine: String? = null
 ) {
     val colors = AppTheme.colors
     val (bgColor, borderColor, accentColor, icon, headline, subtitle) = when (result) {
@@ -263,6 +264,16 @@ internal fun ExerciseResultBanner(
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary
+                )
+            }
+
+            if (!englishGlossLine.isNullOrBlank()) {
+                Text(
+                    text = "EN: $englishGlossLine",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 

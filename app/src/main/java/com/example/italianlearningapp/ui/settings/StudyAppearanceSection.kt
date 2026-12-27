@@ -52,14 +52,18 @@ internal fun StudyAppearanceSection(
     studyMode: StudyMode,
     dailyReviewLimit: Int,
     desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
+    rescueDelayMinutes: Int = ReminderSettings.DEFAULT_RESCUE_DELAY_MINUTES,
     requireCorrectionOnTypingError: Boolean = true,
     atomicSensePrompts: Boolean = true,
+    showEnglishGloss: Boolean = true,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectStudyMode: (StudyMode) -> Unit,
     onSelectDailyReviewLimit: (Int) -> Unit,
     onSelectDesiredRetention: (Double) -> Unit = {},
+    onSelectRescueDelayMinutes: (Int) -> Unit = {},
     onToggleRequireCorrectionOnTypingError: (Boolean) -> Unit = {},
-    onToggleAtomicSensePrompts: (Boolean) -> Unit = {}
+    onToggleAtomicSensePrompts: (Boolean) -> Unit = {},
+    onToggleShowEnglishGloss: (Boolean) -> Unit = {}
 ) {
     val colors = AppTheme.colors
 
@@ -211,6 +215,41 @@ internal fun StudyAppearanceSection(
                 )
             )
         }
+
+        HorizontalDivider(color = colors.cardBorder)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Hiện dòng nghĩa tiếng Anh (L3)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Hiển thị chú thích EN ngắn gọn sau khi lật thẻ hoặc trả lời câu hỏi.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+            Switch(
+                checked = showEnglishGloss,
+                onCheckedChange = onToggleShowEnglishGloss,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = OnActionGreen,
+                    checkedTrackColor = colors.primaryGreen,
+                    uncheckedThumbColor = colors.textMuted,
+                    uncheckedTrackColor = colors.elevatedSurface
+                )
+            )
+        }
     }
 
     // 1c. Daily Review Limit Selector Card
@@ -318,7 +357,49 @@ internal fun StudyAppearanceSection(
         }
 
         Text(
-            text = "Tỷ lệ nhớ cao hơn sẽ giúp nhớ chắc hơn nhưng tăng tần suất ôn tập mỗi ngày.",
+            text = "So với mức 90%: 85% giãn khoảng ~1.9×, 88% ~1.3× (cân bằng), 95% ~0.4× (ôn rất sát).",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary
+        )
+
+        HorizontalDivider(color = colors.cardBorder)
+
+        Text(
+            text = "Thời gian chờ ôn bù từ quên (Rescue)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textPrimary
+        )
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ReminderSettings.RESCUE_DELAY_OPTIONS.forEach { minutes ->
+                val isSelected = rescueDelayMinutes == minutes
+                Surface(
+                    onClick = { onSelectRescueDelayMinutes(minutes) },
+                    color = if (isSelected) colors.primaryGreen else colors.elevatedSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isSelected) colors.primaryGreen else colors.cardBorder
+                    )
+                ) {
+                    Text(
+                        text = "$minutes phút",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                        color = if (isSelected) OnActionGreen else colors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "Gom các từ vừa quên trong phiên thành 1 đợt nhắc duy nhất sau khi kết thúc.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary
         )

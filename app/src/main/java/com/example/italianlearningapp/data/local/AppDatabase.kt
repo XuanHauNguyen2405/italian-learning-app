@@ -12,7 +12,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WordEntity::class,
         VerbConjugationEntity::class,
         SrsProgressEntity::class,
-        ReviewLogEntity::class
+        ReviewLogEntity::class,
+        WordFacetEntity::class
     ],
     version = AppDatabase.CURRENT_VERSION,
     exportSchema = true
@@ -23,9 +24,11 @@ abstract class AppDatabase : RoomDatabase() {
 
     abstract fun reviewLogDao(): ReviewLogDao
 
+    abstract fun wordFacetDao(): WordFacetDao
+
     companion object {
         private const val DATABASE_NAME = "italian_learning.db"
-        const val CURRENT_VERSION = 9
+        const val CURRENT_VERSION = 10
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -143,6 +146,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE words ADD COLUMN englishMeaning TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `word_facets` (
+                        `wordId` INTEGER NOT NULL,
+                        `facetKey` TEXT NOT NULL,
+                        `passCount` INTEGER NOT NULL DEFAULT 0,
+                        `failCount` INTEGER NOT NULL DEFAULT 0,
+                        `isMastered` INTEGER NOT NULL DEFAULT 0,
+                        `lastTestedAt` INTEGER,
+                        PRIMARY KEY(`wordId`, `facetKey`),
+                        FOREIGN KEY(`wordId`) REFERENCES `words`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_word_facets_wordId` ON `word_facets` (`wordId`)"
+                )
+            }
+        }
+
         /**
          * Complete, strictly non-destructive migration chain from schema v1 through [CURRENT_VERSION].
          * NEVER add fallbackToDestructiveMigration() — every future schema bump must append an
@@ -156,7 +184,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_5_6,
             MIGRATION_6_7,
             MIGRATION_7_8,
-            MIGRATION_8_9
+            MIGRATION_8_9,
+            MIGRATION_9_10
         )
 
         @Volatile

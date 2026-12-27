@@ -48,19 +48,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.italianlearningapp.data.local.BilingualExample
 import com.example.italianlearningapp.data.local.SrsProgressEntity
 import com.example.italianlearningapp.data.local.WordEntity
+import com.example.italianlearningapp.data.local.WordFacetEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.data.remote.WordSense
+import com.example.italianlearningapp.domain.MasteryEvaluator
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.conjugationVerbTitle
 import com.example.italianlearningapp.domain.hasConjugation
 import com.example.italianlearningapp.domain.resolveGenderForms
+import com.example.italianlearningapp.domain.senseCount
 import com.example.italianlearningapp.ui.components.ChunkyButton
 import com.example.italianlearningapp.ui.components.ConjugationBottomSheet
 import com.example.italianlearningapp.ui.components.GenderFormsDetailCard
@@ -89,6 +93,10 @@ fun WordDetailEditSheet(
     onSpeakSentence: (String) -> Unit = { onSpeak(it, null) },
     onEnrichWithAi: (() -> Unit)? = null,
     isEnrichingWithAi: Boolean = false,
+    facetStates: Map<String, WordFacetEntity> = emptyMap(),
+    showEnglishGloss: Boolean = true,
+    onPreviewReEnrichWithAi: ((String?, (Result<WordWithDetails>) -> Unit) -> Unit)? = null,
+    onApplyReEnrichPreview: ((WordWithDetails) -> Unit)? = null,
     existingWordsByNormalizedKey: Map<String, WordWithDetails> = emptyMap(),
     queuedRelatedNormalizedKeys: Set<String> = emptySet(),
     onOpenRelatedWord: ((WordWithDetails) -> Unit)? = null,
@@ -114,6 +122,10 @@ fun WordDetailEditSheet(
             onSpeakSentence = onSpeakSentence,
             onEnrichWithAi = onEnrichWithAi,
             isEnrichingWithAi = isEnrichingWithAi,
+            facetStates = facetStates,
+            showEnglishGloss = showEnglishGloss,
+            onPreviewReEnrichWithAi = onPreviewReEnrichWithAi,
+            onApplyReEnrichPreview = onApplyReEnrichPreview,
             onOpenConjugation = { showConjugationSheet = true },
             existingWordsByNormalizedKey = existingWordsByNormalizedKey,
             queuedRelatedNormalizedKeys = queuedRelatedNormalizedKeys,
@@ -144,6 +156,10 @@ fun WordDetailEditSheetContent(
     onSpeakSentence: (String) -> Unit = { onSpeak(it, null) },
     onEnrichWithAi: (() -> Unit)? = null,
     isEnrichingWithAi: Boolean = false,
+    facetStates: Map<String, WordFacetEntity> = emptyMap(),
+    showEnglishGloss: Boolean = true,
+    onPreviewReEnrichWithAi: ((String?, (Result<WordWithDetails>) -> Unit) -> Unit)? = null,
+    onApplyReEnrichPreview: ((WordWithDetails) -> Unit)? = null,
     onOpenConjugation: () -> Unit = {},
     existingWordsByNormalizedKey: Map<String, WordWithDetails> = emptyMap(),
     queuedRelatedNormalizedKeys: Set<String> = emptySet(),
@@ -204,6 +220,10 @@ fun WordDetailEditSheetContent(
     }
     var senses by remember(initialSenses) { mutableStateOf(initialSenses) }
     var isEditingSenses by remember(initialWord?.id) { mutableStateOf(false) }
+    var reEnrichExpanded by remember(initialWord?.id) { mutableStateOf(false) }
+    var reEnrichContextNote by remember(initialWord?.id) { mutableStateOf("") }
+    var reEnrichPreview by remember(initialWord?.id) { mutableStateOf<WordWithDetails?>(null) }
+    var reEnrichError by remember(initialWord?.id) { mutableStateOf<String?>(null) }
 
     val textFieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = colors.primaryGreen,
@@ -276,6 +296,16 @@ fun WordDetailEditSheetContent(
                         }
                     }
                 }
+                val detailEnglishGloss = initialWord?.englishMeaning?.trim().orEmpty()
+                if (showEnglishGloss && detailEnglishGloss.isNotBlank()) {
+                    Text(
+                        text = "EN: $detailEnglishGloss",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             Row {
                 if (italianWord.isNotBlank()) {
@@ -303,6 +333,14 @@ fun WordDetailEditSheetContent(
             (progressForInsight.fsrsStability > 0.0 || progressForInsight.lastReviewedAt != null)
         ) {
             FsrsInsightRow(progress = progressForInsight)
+        }
+
+        // Multi-Faceted Mastery ("Nhớ hẳn") Checklist
+        if (existingWord != null) {
+            MasteryFacetChecklistCard(
+                item = existingWord,
+                facetStates = facetStates
+            )
         }
 
         // One-tap Wiktionary + AI multi-sense enrichment for already-saved words (preserves SRS progress)
@@ -344,6 +382,45 @@ fun WordDetailEditSheetContent(
                     )
                 }
             }
+        }
+
+        // Manual AI re-check with optional context note + diff preview before overwriting
+        if (existingWord != null && onPreviewReEnrichWithAi != null && onApplyReEnrichPreview != null) {
+            ReEnrichWithPreviewCard(
+                existingWord = existingWord,
+                expanded = reEnrichExpanded,
+                contextNote = reEnrichContextNote,
+                previewWord = reEnrichPreview,
+                errorMessage = reEnrichError,
+                isLoading = isEnrichingWithAi,
+                textFieldColors = textFieldColors,
+                onToggleExpanded = {
+                    reEnrichExpanded = !reEnrichExpanded
+                    reEnrichError = null
+                },
+                onContextNoteChange = { reEnrichContextNote = it },
+                onRequestPreview = {
+                    reEnrichError = null
+                    onPreviewReEnrichWithAi(reEnrichContextNote.trim().ifBlank { null }) { result ->
+                        result.onSuccess { preview ->
+                            reEnrichPreview = preview
+                        }.onFailure { err ->
+                            reEnrichError = err.message ?: "Không thể rà soát lúc này."
+                        }
+                    }
+                },
+                onConfirmPreview = {
+                    val preview = reEnrichPreview ?: return@ReEnrichWithPreviewCard
+                    onApplyReEnrichPreview(preview)
+                    reEnrichPreview = null
+                    reEnrichContextNote = ""
+                    reEnrichExpanded = false
+                },
+                onCancelPreview = {
+                    reEnrichPreview = null
+                    reEnrichError = null
+                }
+            )
         }
 
         Row(
@@ -614,6 +691,7 @@ fun WordDetailEditSheetContent(
                         partOfSpeech = partOfSpeech,
                         cefrLevel = cefrLevel.trim().ifBlank { "B1" },
                         meaningVi = meaningVi.trim(),
+                        englishMeaning = initialWord?.englishMeaning.orEmpty(),
                         nuanceNote = nuanceNote.trim(),
                         examplesJson = json.encodeToString(updatedExamples),
                         lemma = cleanLemma,
@@ -725,6 +803,255 @@ private fun FsrsInsightMetric(
             style = MaterialTheme.typography.labelSmall,
             color = colors.textSecondary
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MasteryFacetChecklistCard(
+    item: WordWithDetails,
+    facetStates: Map<String, WordFacetEntity>
+) {
+    val colors = AppTheme.colors
+    val status = remember(item, facetStates) {
+        MasteryEvaluator.evaluate(item, facetStates)
+    }
+
+    Surface(
+        color = colors.elevatedSurface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(
+            1.dp,
+            when {
+                status.isFullyMastered -> colors.primaryGreen.copy(alpha = 0.45f)
+                status.isCappedAtLevel4 -> colors.warmOrange.copy(alpha = 0.55f)
+                else -> colors.cardBorder
+            }
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Tiến độ nhớ hẳn",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = status.progressLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = when {
+                        status.isFullyMastered -> colors.primaryGreen
+                        status.isCappedAtLevel4 -> colors.warmOrange
+                        else -> colors.skyBlue
+                    }
+                )
+            }
+
+            if (status.isCappedAtLevel4) {
+                Text(
+                    text = "⚠ ${MasteryEvaluator.CAPPED_LEVEL_4_LABEL}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.warmOrange
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                status.requiredFacets.forEach { facetKey ->
+                    val isDone = facetStates[facetKey]?.isMastered == true
+                    val chipColor = if (isDone) colors.primaryGreen else colors.textMuted
+                    Surface(
+                        color = if (isDone) colors.primaryGreen.copy(alpha = 0.14f) else colors.cardSurface,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isDone) colors.primaryGreen.copy(alpha = 0.4f) else colors.cardBorder
+                        )
+                    ) {
+                        Text(
+                            text = "${if (isDone) "✓" else "○"} ${MasteryEvaluator.buildFacetLabel(facetKey)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isDone) FontWeight.Bold else FontWeight.Medium,
+                            color = chipColor,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReEnrichWithPreviewCard(
+    existingWord: WordWithDetails,
+    expanded: Boolean,
+    contextNote: String,
+    previewWord: WordWithDetails?,
+    errorMessage: String?,
+    isLoading: Boolean,
+    textFieldColors: androidx.compose.material3.TextFieldColors,
+    onToggleExpanded: () -> Unit,
+    onContextNoteChange: (String) -> Unit,
+    onRequestPreview: () -> Unit,
+    onConfirmPreview: () -> Unit,
+    onCancelPreview: () -> Unit
+) {
+    val colors = AppTheme.colors
+
+    Surface(
+        color = colors.elevatedSurface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, colors.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Rà soát lại nghĩa bằng AI",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                OutlinedButton(
+                    onClick = onToggleExpanded,
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text(
+                        text = if (expanded) "Thu gọn" else "Mở",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            if (expanded) {
+                OutlinedTextField(
+                    value = contextNote,
+                    onValueChange = onContextNoteChange,
+                    singleLine = true,
+                    label = { Text("Ghi chú ngữ cảnh (tuỳ chọn)") },
+                    placeholder = { Text("VD: nghĩa tài chính, từ lóng, phản thân...") },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = textFieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.coralRed
+                    )
+                }
+
+                if (previewWord == null) {
+                    OutlinedButton(
+                        onClick = onRequestPreview,
+                        enabled = !isLoading,
+                        border = BorderStroke(1.2.dp, colors.skyBlue.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.skyBlue),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isLoading) "Đang tạo bản xem trước..." else "Xem trước bản rà soát",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    val oldSenseCount = existingWord.word.senseCount()
+                    val newSenseCount = previewWord.word.senseCount()
+                    Surface(
+                        color = colors.cardSurface,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.primaryGreen.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "So sánh thay đổi (giữ nguyên SRS & lịch sử)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = colors.primaryGreen
+                            )
+                            Text(
+                                text = "EN: ${existingWord.word.englishMeaning.ifBlank { "—" }} → ${previewWord.word.englishMeaning.ifBlank { "—" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Text(
+                                text = "VI: ${existingWord.word.meaningVi} → ${previewWord.word.meaningVi}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Số trường nghĩa: $oldSenseCount → $newSenseCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onCancelPreview,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Hủy", style = MaterialTheme.typography.labelMedium)
+                                }
+                                ChunkyButton(
+                                    onClick = onConfirmPreview,
+                                    containerColor = colors.primaryGreen,
+                                    depthColor = colors.primaryGreenDepth,
+                                    contentColor = OnActionGreen,
+                                    minHeight = 40.dp,
+                                    cornerRadius = 10.dp,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = "Áp dụng",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

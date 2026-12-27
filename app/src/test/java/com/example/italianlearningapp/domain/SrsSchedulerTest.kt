@@ -293,4 +293,30 @@ class SrsSchedulerTest {
             )
         )
     }
+
+    @Test
+    fun `default desiredRetention is 0_88 and NEW or LEARNING HARD enforces 1-day floor`() {
+        assertEquals(0.88, SrsScheduler.DEFAULT_DESIRED_RETENTION, 1e-9)
+
+        val newCard = progress()
+        val newHard = SrsScheduler.schedule(newCard, ReviewRating.HARD, fixedNow)
+        assertEquals(FsrsState.REVIEW, newHard.fsrsState)
+        assertTrue("NEW->HARD intervalDays must be >= 1, got ${newHard.intervalDays}", newHard.intervalDays >= 1)
+        assertTrue(
+            "NEW->HARD delay must be >= 24h",
+            newHard.nextReviewAt - fixedNow >= SrsScheduler.ONE_DAY_MS
+        )
+
+        val learningCard = SrsScheduler.schedule(newCard, ReviewRating.AGAIN, fixedNow)
+        val learningHard = SrsScheduler.schedule(learningCard, ReviewRating.HARD, fixedNow + SrsScheduler.TEN_MINUTES_MS)
+        assertEquals(FsrsState.REVIEW, learningHard.fsrsState)
+        assertTrue(
+            "LEARNING->HARD intervalDays must be >= 1, got ${learningHard.intervalDays}",
+            learningHard.intervalDays >= 1
+        )
+        assertTrue(
+            "LEARNING->HARD delay must be >= 24h",
+            learningHard.nextReviewAt - (fixedNow + SrsScheduler.TEN_MINUTES_MS) >= SrsScheduler.ONE_DAY_MS
+        )
+    }
 }

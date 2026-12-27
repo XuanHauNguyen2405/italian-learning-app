@@ -61,7 +61,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.example.italianlearningapp.data.local.BilingualExample
 import com.example.italianlearningapp.data.local.WordWithDetails
+import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.practice.AnswerGrader
@@ -96,7 +98,8 @@ fun ActiveRecallExerciseView(
     correctionAttemptError: String? = null,
     onSubmitTypingAnswer: (String) -> GradeResult? = { null },
     onSubmitCorrection: (String) -> GradeResult? = { null },
-    onSkipCorrection: () -> Unit = {}
+    onSkipCorrection: () -> Unit = {},
+    showEnglishGloss: Boolean = true
 ) {
     val colors = AppTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -241,8 +244,33 @@ fun ActiveRecallExerciseView(
 
                     when (exercise) {
                         is StudyExercise.MultipleChoice -> {
+                            val fallbackExample = remember(word.examplesJson) {
+                                runCatching {
+                                    AiDictionaryService.defaultJson()
+                                        .decodeFromString<List<BilingualExample>>(word.examplesJson)
+                                }.getOrDefault(emptyList()).firstOrNull { it.italian.isNotBlank() }
+                            }
+                            val mcExampleIt = exercise.senseSelection?.targetSense?.exampleIt
+                                ?.trim()
+                                ?.ifBlank { fallbackExample?.italian.orEmpty() }
+                                ?: fallbackExample?.italian.orEmpty()
+                            val mcExampleVi = exercise.senseSelection?.targetSense?.exampleVi
+                                ?.trim()
+                                ?.ifBlank { fallbackExample?.vietnamese.orEmpty() }
+                                ?: fallbackExample?.vietnamese.orEmpty()
+                            val mcEnglishGloss = exercise.senseSelection?.targetSense?.englishMeaning
+                                ?.trim()
+                                ?.ifBlank { word.englishMeaning.trim() }
+                                ?: word.englishMeaning.trim()
+
                             MultipleChoiceExerciseBody(
                                 exercise = exercise,
+                                targetWord = word.italianWord,
+                                exampleIt = mcExampleIt,
+                                exampleVi = mcExampleVi,
+                                englishGloss = mcEnglishGloss,
+                                showEnglishGloss = showEnglishGloss,
+                                onSpeakSentence = onSpeakSentence,
                                 selectedChoiceIndex = selectedChoiceIndex,
                                 onSelectChoice = { idx ->
                                     if (gradeResult != null) return@MultipleChoiceExerciseBody
@@ -404,6 +432,17 @@ fun ActiveRecallExerciseView(
                             else -> null
                         }
 
+                        val postAnswerEnglishGloss = if (showEnglishGloss &&
+                            exercise !is StudyExercise.MultipleChoice
+                        ) {
+                            exercise.atomicSenseSelection?.targetSense?.englishMeaning
+                                ?.trim()
+                                ?.ifBlank { word.englishMeaning.trim() }
+                                ?: word.englishMeaning.trim()
+                        } else {
+                            null
+                        }
+
                         ExerciseResultBanner(
                             result = result,
                             fullWordDisplay = bannerSubtitle,
@@ -412,7 +451,8 @@ fun ActiveRecallExerciseView(
                             onReplayAudio = { playReinforcementAudio() },
                             typingDiff = typingDiff,
                             correctionCompleted = correctionCompleted,
-                            correctionAccentNote = if (correctionCompleted) correctionAttemptError else null
+                            correctionAccentNote = if (correctionCompleted) correctionAttemptError else null,
+                            englishGlossLine = postAnswerEnglishGloss?.takeIf { it.isNotBlank() }
                         )
 
                         if (awaitingCorrection) {
@@ -632,6 +672,12 @@ private fun ActiveErrorCorrectionCard(
 @Composable
 private fun MultipleChoiceExerciseBody(
     exercise: StudyExercise.MultipleChoice,
+    targetWord: String,
+    exampleIt: String,
+    exampleVi: String,
+    englishGloss: String,
+    showEnglishGloss: Boolean,
+    onSpeakSentence: (String) -> Unit,
     selectedChoiceIndex: Int?,
     onSelectChoice: (Int) -> Unit
 ) {
@@ -722,6 +768,85 @@ private fun MultipleChoiceExerciseBody(
                             color = textColor,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+            }
+        }
+
+        // Contextual example + optional EN gloss revealed strictly after selecting an option
+        AnimatedVisibility(
+            visible = isAnswered && (exampleIt.isNotBlank() || (showEnglishGloss && englishGloss.isNotBlank())),
+            enter = fadeIn() + slideInVertically(initialOffsetY = { it / 4 })
+        ) {
+            Surface(
+                color = colors.elevatedSurface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, colors.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (exampleIt.isNotBlank()) {
+                            Text(
+                                text = "Ví dụ ngữ cảnh",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textMuted
+                            )
+                            Text(
+                                text = highlightTargetWordInSentence(
+                                    sentence = exampleIt,
+                                    targetWord = targetWord,
+                                    highlightColor = colors.primaryGreen
+                                ),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.textPrimary
+                            )
+                            if (exampleVi.isNotBlank()) {
+                                Text(
+                                    text = exampleVi,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                        if (showEnglishGloss && englishGloss.isNotBlank()) {
+                            Text(
+                                text = "EN: $englishGloss",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (exampleIt.isNotBlank()) {
+                        Surface(
+                            onClick = { onSpeakSentence(exampleIt) },
+                            color = colors.cardSurface,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = "Nghe câu ví dụ",
+                                    tint = colors.skyBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }

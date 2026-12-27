@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordEntity
+import com.example.italianlearningapp.data.local.WordFacetEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.AiRateLimitStatus
 import com.example.italianlearningapp.data.remote.AiDictionaryService
@@ -12,11 +13,11 @@ import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.data.repository.AddAiWordResult
 import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.domain.DailyReviewQueueSelector
+import com.example.italianlearningapp.domain.MasteryEvaluator
 import com.example.italianlearningapp.domain.MemoryLevel
 import com.example.italianlearningapp.domain.RetentionAnalytics
 import com.example.italianlearningapp.domain.RetentionAnalyticsSummary
 import com.example.italianlearningapp.domain.isFullyEnriched
-import com.example.italianlearningapp.domain.toMemoryLevel
 import com.example.italianlearningapp.notification.ReminderPreferences
 import com.example.italianlearningapp.notification.ReminderSettings
 import com.example.italianlearningapp.ui.dashboard.formatLiveCountdownDuration
@@ -160,7 +161,11 @@ data class HomeUiState(
     val relatedQueueProgress: RelatedQueueProgress? = null,
     val queuedRelatedNormalizedKeys: Set<String> = emptySet(),
     val batchEnrichmentState: BatchEnrichmentState = BatchEnrichmentState(),
-    val enrichingWordIds: Set<Long> = emptySet()
+    val enrichingWordIds: Set<Long> = emptySet(),
+    val facetsByWordId: Map<Long, Map<String, WordFacetEntity>> = emptyMap(),
+    val englishGlossMissingCount: Int = 0,
+    val englishBackfillState: BatchEnrichmentState = BatchEnrichmentState(),
+    val showEnglishGloss: Boolean = true
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -183,7 +188,14 @@ class HomeViewModel(
     private val _relatedQueueProgress = MutableStateFlow<RelatedQueueProgress?>(null)
     private val _queuedRelatedNormalizedKeys = MutableStateFlow<Set<String>>(emptySet())
     private val _batchEnrichmentState = MutableStateFlow(BatchEnrichmentState())
+    private val _englishBackfillState = MutableStateFlow(BatchEnrichmentState())
     private val _enrichingWordIds = MutableStateFlow<Set<Long>>(emptySet())
+    private val allFacetsFlow: Flow<Map<Long, Map<String, WordFacetEntity>>> =
+        repository.observeAllFacets().map { facets ->
+            facets.groupBy { it.wordId }.mapValues { (_, list) ->
+                list.associateBy { it.facetKey }
+            }
+        }
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
@@ -212,6 +224,7 @@ class HomeViewModel(
     private val pendingRelatedQueue = ArrayDeque<String>()
     private var relatedQueueJob: Job? = null
     private var batchEnrichmentJob: Job? = null
+    private var englishBackfillJob: Job? = null
     private var batchTotalCount = 0
     private var batchProcessedCount = 0
     private var batchAddedCount = 0
@@ -294,10 +307,19 @@ class HomeViewModel(
 
     private val enrichmentUiFlow = combine(
         _batchEnrichmentState,
-        _enrichingWordIds
-    ) { batchState, enrichingIds ->
-        batchState to enrichingIds
+        _enrichingWordIds,
+        allFacetsFlow,
+        _englishBackfillState
+    ) { batchState, enrichingIds, facetsMap, englishBackfill ->
+        Quadruple(batchState, enrichingIds, facetsMap, englishBackfill)
     }
+
+    private data class Quadruple<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D
+    )
 
     val uiState: StateFlow<HomeUiState> = combine(
         _searchQuery,
@@ -324,14 +346,28 @@ class HomeViewModel(
         @Suppress("UNCHECKED_CAST")
         val relatedTriple = values[7] as Triple<RelatedSuggestionsPrompt?, RelatedQueueProgress?, Set<String>>
         @Suppress("UNCHECKED_CAST")
-        val enrichmentPair = values[8] as Pair<BatchEnrichmentState, Set<Long>>
+        val enrichmentQuad = values[8] as Quadruple<
+            BatchEnrichmentState,
+            Set<Long>,
+            Map<Long, Map<String, WordFacetEntity>>,
+            BatchEnrichmentState
+            >
         @Suppress("UNCHECKED_CAST")
         val evaluationPair = values[9] as Pair<Long, ReminderSettings>
         val now = evaluationPair.first
         val reminderSettings = evaluationPair.second
+        val facetsByWordId = enrichmentQuad.third
 
-        val levelCounts = MemoryLevel.countByLevel(allWords)
-        val filteredWords = applyFilter(searchedWords, selectedFilter, now)
+        val levelCounts = MemoryLevel.countByLevel(
+            words = allWords,
+            facetsByWordId = facetsByWordId
+        )
+        val filteredWords = applyFilter(
+            words = searchedWords,
+            filter = selectedFilter,
+            now = now,
+            facetsByWordId = facetsByWordId
+        )
         val remainingQuota = reminderSettings.remainingDailyQuota()
         val reviewLanes = DailyReviewQueueSelector.selectReviewLanes(
             allWords = allWords,
@@ -352,6 +388,7 @@ class HomeViewModel(
         }
         val completeCount = allWords.count { it.word.isFullyEnriched() }
         val incompleteCount = allWords.size - completeCount
+        val englishGlossMissingCount = allWords.count { it.word.englishMeaning.isBlank() }
         val normalizedMap = LinkedHashMap<String, WordWithDetails>(allWords.size)
         for (item in allWords) {
             val key = WordRepository.normalizeItalianWordKey(item.word.italianWord)
@@ -392,8 +429,12 @@ class HomeViewModel(
             relatedSuggestionsPrompt = relatedTriple.first,
             relatedQueueProgress = relatedTriple.second,
             queuedRelatedNormalizedKeys = relatedTriple.third,
-            batchEnrichmentState = enrichmentPair.first,
-            enrichingWordIds = enrichmentPair.second
+            batchEnrichmentState = enrichmentQuad.first,
+            enrichingWordIds = enrichmentQuad.second,
+            facetsByWordId = facetsByWordId,
+            englishGlossMissingCount = englishGlossMissingCount,
+            englishBackfillState = enrichmentQuad.fourth,
+            showEnglishGloss = reminderSettings.showEnglishGloss
         )
     }.stateIn(
         scope = viewModelScope,
@@ -768,6 +809,45 @@ class HomeViewModel(
         _showMissingApiKeyDialog.value = false
     }
 
+    fun previewReEnrichWordWithAi(
+        existing: WordWithDetails,
+        contextNote: String? = null,
+        onComplete: (Result<WordWithDetails>) -> Unit
+    ) {
+        if (!repository.hasAiApiKey()) {
+            _showMissingApiKeyDialog.value = true
+            onComplete(
+                Result.failure(
+                    IllegalStateException("Chưa có AI_API_KEY. Vào Cài đặt để nhập API Key.")
+                )
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            _enrichingWordIds.value = _enrichingWordIds.value + existing.word.id
+            try {
+                val result = repository.previewReEnrichWordWithAi(existing, contextNote)
+                result.onFailure { error -> handleAiError(error) }
+                onComplete(result)
+            } finally {
+                _enrichingWordIds.value = _enrichingWordIds.value - existing.word.id
+            }
+        }
+    }
+
+    fun applyReEnrichPreview(
+        existing: WordWithDetails,
+        preview: WordWithDetails,
+        onComplete: (WordWithDetails) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val saved = repository.applyEnrichedWordPreservingSrs(existing, preview)
+            _snackbarEvents.emit("Đã cập nhật nghĩa mới cho \"${saved.word.italianWord}\" (giữ nguyên lịch SRS)!")
+            onComplete(saved)
+        }
+    }
+
     fun enrichExistingWordWithAi(
         existing: WordWithDetails,
         onComplete: (Result<WordWithDetails>) -> Unit
@@ -960,6 +1040,83 @@ class HomeViewModel(
         batchEnrichmentJob?.cancel()
     }
 
+    /**
+     * Backfills `englishMeaning` for legacy words in safe batches (`1.5s` pause between calls)
+     * without touching SRS progress, review logs, or word facets.
+     */
+    fun backfillMissingEnglishGlosses(batchLimit: Int = 10) {
+        if (englishBackfillJob?.isActive == true) return
+        if (!repository.hasAiApiKey()) {
+            _showMissingApiKeyDialog.value = true
+            return
+        }
+
+        englishBackfillJob = viewModelScope.launch {
+            val targets = repository.getAllWordsOnce()
+                .filter { it.word.englishMeaning.isBlank() }
+                .take(batchLimit.coerceIn(1, 50))
+            if (targets.isEmpty()) {
+                _snackbarEvents.emit("Tất cả từ vựng đều đã có nghĩa tiếng Anh (L3)!")
+                return@launch
+            }
+
+            val total = targets.size
+            var succeeded = 0
+            var failed = 0
+            var wasCanceled = false
+            var missingKeyHit = false
+
+            try {
+                for ((index, target) in targets.withIndex()) {
+                    _englishBackfillState.value = BatchEnrichmentState(
+                        isRunning = true,
+                        currentIndex = index + 1,
+                        totalCount = total,
+                        currentWord = target.word.italianWord,
+                        currentWordId = target.word.id,
+                        succeededCount = succeeded,
+                        failedCount = failed
+                    )
+                    val result = repository.backfillEnglishGlossForWord(target)
+                    result.onSuccess {
+                        succeeded++
+                    }.onFailure { error ->
+                        val msg = error.message.orEmpty()
+                        if (msg.contains("AI_API_KEY", ignoreCase = true) ||
+                            msg.contains("GEMINI_API_KEY", ignoreCase = true)
+                        ) {
+                            missingKeyHit = true
+                            _showMissingApiKeyDialog.value = true
+                        } else {
+                            failed++
+                        }
+                    }
+                    if (missingKeyHit) break
+                    if (index < targets.lastIndex) {
+                        delay(1_500L)
+                    }
+                }
+            } catch (e: CancellationException) {
+                wasCanceled = true
+                throw e
+            } finally {
+                _englishBackfillState.value = BatchEnrichmentState()
+                if (!missingKeyHit && (succeeded > 0 || failed > 0 || wasCanceled)) {
+                    val summary = when {
+                        wasCanceled -> "Đã dừng bổ sung EN ($succeeded/$total từ)."
+                        failed > 0 -> "Đã bổ sung EN: $succeeded/$total từ ($failed lỗi)."
+                        else -> "Đã bổ sung nghĩa tiếng Anh cho $succeeded/$total từ!"
+                    }
+                    _snackbarEvents.tryEmit(summary)
+                }
+            }
+        }
+    }
+
+    fun cancelEnglishBackfill() {
+        englishBackfillJob?.cancel()
+    }
+
     private suspend fun runBatchCooldownCountdown(
         seconds: Int,
         currentIndex: Int,
@@ -1049,7 +1206,8 @@ class HomeViewModel(
     private fun applyFilter(
         words: List<WordWithDetails>,
         filter: NotebookFilter,
-        now: Long
+        now: Long,
+        facetsByWordId: Map<Long, Map<String, WordFacetEntity>> = emptyMap()
     ): List<WordWithDetails> {
         return when (filter) {
             NotebookFilter.ALL -> words
@@ -1065,7 +1223,12 @@ class HomeViewModel(
             NotebookFilter.LEVEL_4,
             NotebookFilter.LEVEL_5 -> {
                 val targetLevel = filter.toMemoryLevelOrNull()
-                words.filter { it.srsProgress.toMemoryLevel() == targetLevel }
+                words.filter { item ->
+                    MasteryEvaluator.evaluate(
+                        item = item,
+                        facetStates = facetsByWordId[item.word.id].orEmpty()
+                    ).effectiveMemoryLevel == targetLevel
+                }
             }
         }
     }

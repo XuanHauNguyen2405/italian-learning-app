@@ -14,6 +14,8 @@ import kotlin.math.abs
  */
 data class AtomicSense(
     val meaningVi: String,
+    val englishMeaning: String = "",
+    val falseFriendNote: String = "",
     val partOfSpeech: String = "",
     val usageContext: String = "",
     val exampleIt: String = "",
@@ -81,6 +83,8 @@ object AtomicSenseSelector {
 
             normalized += AtomicSense(
                 meaningVi = meaning,
+                englishMeaning = raw.englishMeaning.trim(),
+                falseFriendNote = raw.falseFriendNote.trim(),
                 partOfSpeech = raw.partOfSpeech.trim().ifBlank { word.partOfSpeech.trim() },
                 usageContext = raw.usageContext.trim(),
                 exampleIt = raw.exampleIt.trim(),
@@ -94,6 +98,7 @@ object AtomicSenseSelector {
             return listOf(
                 AtomicSense(
                     meaningVi = fallbackMeaning,
+                    englishMeaning = word.englishMeaning.trim(),
                     partOfSpeech = word.partOfSpeech.trim(),
                     usageContext = "",
                     exampleIt = firstFallbackExample?.italian?.trim().orEmpty(),
@@ -160,6 +165,7 @@ object AtomicSenseSelector {
             return AtomicSenseSelection(
                 targetSense = AtomicSense(
                     meaningVi = word.meaningVi.trim(),
+                    englishMeaning = word.englishMeaning.trim(),
                     partOfSpeech = word.partOfSpeech.trim(),
                     usageContext = "",
                     exampleIt = matchedExample?.italian?.trim().orEmpty(),

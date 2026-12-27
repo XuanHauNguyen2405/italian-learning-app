@@ -7,8 +7,12 @@ import kotlinx.serialization.Serializable
 data class WordSense(
     @SerialName("part_of_speech")
     val partOfSpeech: String = "",
+    @SerialName("english_meaning")
+    val englishMeaning: String = "",
     @SerialName("meaning_vi")
     val meaningVi: String = "",
+    @SerialName("false_friend_note")
+    val falseFriendNote: String = "",
     @SerialName("usage_context")
     val usageContext: String = "",
     val collocations: List<String> = emptyList(),
@@ -73,6 +77,8 @@ data class GeminiFlashcardResponse(
     val partOfSpeech: String = "sostantivo",
     @SerialName("cefr_level")
     val cefrLevel: String = "B1",
+    @SerialName("english_meaning")
+    val englishMeaning: String = "",
     @SerialName("meaning_vi")
     val meaningVi: String = "",
     @SerialName("nuance_note")

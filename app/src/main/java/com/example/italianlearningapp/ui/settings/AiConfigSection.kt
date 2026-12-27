@@ -96,7 +96,12 @@ internal fun AiConfigSection(
     onBaseUrlInputChange: (String) -> Unit,
     onResetBaseUrl: () -> Unit,
     onTestConnection: () -> Unit,
-    onToggleAutoAddLemma: (Boolean) -> Unit
+    onToggleAutoAddLemma: (Boolean) -> Unit,
+    englishGlossMissingCount: Int = 0,
+    englishBackfillState: com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState =
+        com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState(),
+    onStartEnglishBackfill: () -> Unit = {},
+    onCancelEnglishBackfill: () -> Unit = {}
 ) {
     val colors = AppTheme.colors
     var isApiKeyVisible by remember { mutableStateOf(false) }
@@ -505,6 +510,86 @@ internal fun AiConfigSection(
                     uncheckedTrackColor = colors.elevatedSurface
                 )
             )
+        }
+
+        HorizontalDivider(color = colors.cardBorder)
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Bổ sung nghĩa tiếng Anh cho từ cũ",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = if (englishGlossMissingCount > 0) {
+                            "Còn $englishGlossMissingCount từ chưa có nghĩa EN (chạy lô an toàn, giữ nguyên lịch SRS)"
+                        } else {
+                            "Tất cả từ vựng đều đã có nghĩa tiếng Anh (L3)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+
+            if (englishBackfillState.isRunning) {
+                val progress = if (englishBackfillState.totalCount > 0) {
+                    englishBackfillState.currentIndex.toFloat() /
+                        englishBackfillState.totalCount.toFloat()
+                } else {
+                    0f
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        color = colors.skyBlue,
+                        trackColor = colors.elevatedSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Đang xử lý ${englishBackfillState.currentIndex}/${englishBackfillState.totalCount}: ${englishBackfillState.currentWord}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.skyBlue,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onCancelEnglishBackfill) {
+                            Text("Hủy", color = colors.coralRed, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else if (englishGlossMissingCount > 0) {
+                OutlinedButton(
+                    onClick = onStartEnglishBackfill,
+                    border = BorderStroke(1.3.dp, colors.skyBlue.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.skyBlue),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Bổ sung nghĩa tiếng Anh cho từ cũ",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
 
         Text(

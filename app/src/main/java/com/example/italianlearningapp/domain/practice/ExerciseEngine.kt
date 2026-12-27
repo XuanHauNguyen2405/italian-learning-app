@@ -521,7 +521,8 @@ object ExerciseEngine {
         isPracticeOnly: Boolean = false,
         sessionIndex: Int = 0,
         random: Random = Random.Default,
-        atomicSensePrompts: Boolean = true
+        atomicSensePrompts: Boolean = true,
+        facetStates: Map<String, com.example.italianlearningapp.data.local.WordFacetEntity> = emptyMap()
     ): StudyExercise {
         return when (mode) {
             StudyMode.FLASHCARD_ONLY -> StudyExercise.Flashcard
@@ -539,7 +540,8 @@ object ExerciseEngine {
                 isPracticeOnly = isPracticeOnly,
                 sessionIndex = sessionIndex,
                 random = random,
-                atomicSensePrompts = atomicSensePrompts
+                atomicSensePrompts = atomicSensePrompts,
+                facetStates = facetStates
             )
         }
     }
@@ -584,11 +586,40 @@ object ExerciseEngine {
         isPracticeOnly: Boolean,
         sessionIndex: Int,
         random: Random,
-        atomicSensePrompts: Boolean
+        atomicSensePrompts: Boolean,
+        facetStates: Map<String, com.example.italianlearningapp.data.local.WordFacetEntity> = emptyMap()
     ): StudyExercise {
         val level = target.srsProgress.toMemoryLevel()
         val hasBeenSeen = hasCardBeenSeen(target)
         val reviewSeed = AtomicSenseSelector.computeReviewSeed(target, cardIndex = sessionIndex)
+
+        // Facet-driven prioritization for non-practice MIXED reviews of words seen at least once:
+        // prefer unmastered skill facets (conjugation, preposition, article/gender, cloze sense)
+        // over repeating passive Flashcard/MultipleChoice when MEANING is already mastered.
+        if (!isPracticeOnly && hasBeenSeen && facetStates.isNotEmpty()) {
+            val mastery = com.example.italianlearningapp.domain.MasteryEvaluator.evaluate(
+                item = target,
+                facetStates = facetStates
+            )
+            val meaningMastered = facetStates[com.example.italianlearningapp.domain.MasteryEvaluator.FACET_MEANING]?.isMastered == true
+            val missingNonMeaning = mastery.missingFacets.filter {
+                it != com.example.italianlearningapp.domain.MasteryEvaluator.FACET_MEANING
+            }
+            if (meaningMastered && missingNonMeaning.isNotEmpty()) {
+                val chosenFacet = missingNonMeaning[rotationIndex(target, sessionIndex) % missingNonMeaning.size]
+                val targetedExercise = buildExerciseForFacet(
+                    facetKey = chosenFacet,
+                    target = target,
+                    sessionIndex = sessionIndex,
+                    random = random,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
+                )
+                if (targetedExercise != null) {
+                    return targetedExercise
+                }
+            }
+        }
 
         if (isPracticeOnly) {
             val interactiveCandidates = buildList<StudyExercise> {
@@ -765,14 +796,90 @@ object ExerciseEngine {
         }
     }
 
+    private fun buildExerciseForFacet(
+        facetKey: String,
+        target: WordWithDetails,
+        sessionIndex: Int,
+        random: Random,
+        reviewSeed: Int,
+        atomicSensePrompts: Boolean
+    ): StudyExercise? {
+        return when {
+            facetKey.startsWith(com.example.italianlearningapp.domain.MasteryEvaluator.FACET_CONJ_PREFIX) -> {
+                val tenseDisplay = com.example.italianlearningapp.domain.MasteryEvaluator.tenseDisplayNameForFacet(facetKey)
+                buildConjugationTyping(
+                    target = target,
+                    sessionIndex = sessionIndex,
+                    atomicSensePrompts = atomicSensePrompts,
+                    preferredTenseName = tenseDisplay
+                )
+            }
+            facetKey == com.example.italianlearningapp.domain.MasteryEvaluator.FACET_PREPOSITION -> {
+                buildPrepositionFill(
+                    word = target.word,
+                    isTypingInput = false,
+                    sessionIndex = sessionIndex,
+                    random = random,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
+                )
+            }
+            facetKey == com.example.italianlearningapp.domain.MasteryEvaluator.FACET_ARTICLE_GENDER -> {
+                buildArticleReflex(
+                    word = target.word,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
+                ) ?: buildGenderReflex(
+                    word = target.word,
+                    random = random,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
+                )
+            }
+            facetKey.startsWith(com.example.italianlearningapp.domain.MasteryEvaluator.FACET_SENSE_PREFIX) -> {
+                val senseIdx = facetKey
+                    .removePrefix(com.example.italianlearningapp.domain.MasteryEvaluator.FACET_SENSE_PREFIX)
+                    .toIntOrNull()
+                if (senseIdx != null) {
+                    buildClozeTyping(
+                        word = target.word,
+                        reviewSeed = reviewSeed,
+                        atomicSensePrompts = true,
+                        preferredSenseIndex = senseIdx
+                    ) ?: buildDirectTyping(
+                        word = target.word,
+                        reviewSeed = reviewSeed,
+                        atomicSensePrompts = true
+                    )
+                } else {
+                    buildClozeTyping(
+                        word = target.word,
+                        reviewSeed = reviewSeed,
+                        atomicSensePrompts = atomicSensePrompts
+                    )
+                }
+            }
+            facetKey == com.example.italianlearningapp.domain.MasteryEvaluator.FACET_CLOZE_CONTEXT -> {
+                buildClozeTyping(
+                    word = target.word,
+                    reviewSeed = reviewSeed,
+                    atomicSensePrompts = atomicSensePrompts
+                )
+            }
+            else -> null
+        }
+    }
+
     /**
      * Builds an offline Italian verb conjugation typing drill from [VerbConjugationEntity] data.
      * Deterministically chooses tense and pronoun based on card history, SRS level, and [sessionIndex].
+     * When [preferredTenseName] matches an available tense, targets that exact tense (used for facet mastery).
      */
     fun buildConjugationTyping(
         target: WordWithDetails,
         sessionIndex: Int = 0,
-        atomicSensePrompts: Boolean = true
+        atomicSensePrompts: Boolean = true,
+        preferredTenseName: String? = null
     ): StudyExercise.ConjugationTyping? {
         val word = target.word
         val isVerb = word.partOfSpeech.trim().lowercase(Locale.ROOT).contains("verbo")
@@ -789,6 +896,11 @@ object ExerciseEngine {
 
         // Favor Presente / Passato prossimo for lower levels; mix Imperfetto / Futuro / Condizionale at higher levels
         val preferredTenses = when {
+            !preferredTenseName.isNullOrBlank() -> {
+                parsedTenses.filter {
+                    it.spec.displayName.equals(preferredTenseName.trim(), ignoreCase = true)
+                }.ifEmpty { parsedTenses }
+            }
             level.levelNumber <= 2 && reviewCount < 3 -> {
                 parsedTenses.filter { it.spec.tier == 1 }.ifEmpty { parsedTenses }
             }
@@ -1232,7 +1344,8 @@ object ExerciseEngine {
     fun buildClozeTyping(
         word: WordEntity,
         reviewSeed: Int = 0,
-        atomicSensePrompts: Boolean = true
+        atomicSensePrompts: Boolean = true,
+        preferredSenseIndex: Int? = null
     ): StudyExercise.ClozeTyping? {
         val (cleanArticle, cleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
             rawWord = word.italianWord,
@@ -1240,20 +1353,49 @@ object ExerciseEngine {
         )
         if (cleanWord.isBlank()) return null
 
-        val senseSelection = AtomicSenseSelector.selectSense(
-            word = word,
-            reviewSeed = reviewSeed,
-            preferWithExample = true,
-            atomicEnabled = atomicSensePrompts,
-            exampleMatcher = { candidateSentence ->
-                maskTargetInSentence(
-                    sentence = candidateSentence,
-                    cleanWord = cleanWord,
-                    cleanArticle = cleanArticle,
-                    lemma = word.lemma
-                ) != null
+        val senseSelection = if (preferredSenseIndex != null && atomicSensePrompts) {
+            val allSenses = AtomicSenseSelector.extractSenses(word)
+            val safeIdx = preferredSenseIndex.coerceIn(0, (allSenses.size - 1).coerceAtLeast(0))
+            if (allSenses.size >= 2) {
+                AtomicSenseSelection(
+                    targetSense = allSenses[safeIdx],
+                    targetIndex = safeIdx,
+                    totalSenses = allSenses.size,
+                    otherSenses = allSenses.filterIndexed { i, _ -> i != safeIdx },
+                    isAtomicActive = true
+                )
+            } else {
+                AtomicSenseSelector.selectSense(
+                    word = word,
+                    reviewSeed = reviewSeed,
+                    preferWithExample = true,
+                    atomicEnabled = atomicSensePrompts,
+                    exampleMatcher = { candidateSentence ->
+                        maskTargetInSentence(
+                            sentence = candidateSentence,
+                            cleanWord = cleanWord,
+                            cleanArticle = cleanArticle,
+                            lemma = word.lemma
+                        ) != null
+                    }
+                )
             }
-        )
+        } else {
+            AtomicSenseSelector.selectSense(
+                word = word,
+                reviewSeed = reviewSeed,
+                preferWithExample = true,
+                atomicEnabled = atomicSensePrompts,
+                exampleMatcher = { candidateSentence ->
+                    maskTargetInSentence(
+                        sentence = candidateSentence,
+                        cleanWord = cleanWord,
+                        cleanArticle = cleanArticle,
+                        lemma = word.lemma
+                    ) != null
+                }
+            )
+        }
 
         // When atomic mode is active on a polysemous word, strictly align 1-to-1 with the chosen
         // target sense's own example sentence so Sense A's meaning never pairs with Sense B's sentence.

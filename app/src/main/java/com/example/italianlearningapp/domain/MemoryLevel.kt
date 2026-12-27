@@ -42,7 +42,7 @@ enum class MemoryLevel(
     LEVEL_5(
         levelNumber = 5,
         shortLabel = "Cấp 5",
-        displayName = "Thành thạo",
+        displayName = "Nhớ hẳn",
         color = MemoryLevel5Color
     );
 
@@ -57,10 +57,20 @@ enum class MemoryLevel(
             }
         }
 
-        fun countByLevel(words: List<WordWithDetails>): Map<MemoryLevel, Int> {
+        fun countByLevel(
+            words: List<WordWithDetails>,
+            facetsByWordId: Map<Long, Map<String, com.example.italianlearningapp.data.local.WordFacetEntity>>? = null
+        ): Map<MemoryLevel, Int> {
             val counts = entries.associateWith { 0 }.toMutableMap()
             words.forEach { item ->
-                val level = fromProgress(item.srsProgress)
+                val level = if (facetsByWordId != null) {
+                    MasteryEvaluator.evaluate(
+                        item = item,
+                        facetStates = facetsByWordId[item.word.id].orEmpty()
+                    ).effectiveMemoryLevel
+                } else {
+                    fromProgress(item.srsProgress)
+                }
                 counts[level] = (counts[level] ?: 0) + 1
             }
             return counts

@@ -72,7 +72,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.italianlearningapp.data.local.WordEntity
+import com.example.italianlearningapp.data.local.WordFacetEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
+import com.example.italianlearningapp.domain.MasteryEvaluator
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.conjugationVerbTitle
 import com.example.italianlearningapp.domain.defaultSelectedGender
@@ -83,7 +85,6 @@ import com.example.italianlearningapp.domain.isEligibleForConjugation
 import com.example.italianlearningapp.domain.isFullyEnriched
 import com.example.italianlearningapp.domain.resolveGenderForms
 import com.example.italianlearningapp.domain.senseCount
-import com.example.italianlearningapp.domain.toMemoryLevel
 import com.example.italianlearningapp.ui.components.ChunkyButton
 import com.example.italianlearningapp.ui.components.ConjugationBottomSheet
 import com.example.italianlearningapp.ui.components.GenderTogglePillBar
@@ -168,6 +169,8 @@ fun HomeScreen(
             onSpeak = onSpeakWord,
             onSpeakSentence = onSpeakSentence,
             isEnrichingWithAi = isEnrichingSelectedWord,
+            facetStates = currentSelected?.word?.id?.let { uiState.facetsByWordId[it] }.orEmpty(),
+            showEnglishGloss = uiState.showEnglishGloss,
             existingWordsByNormalizedKey = uiState.wordsByNormalizedKey,
             queuedRelatedNormalizedKeys = uiState.queuedRelatedNormalizedKeys,
             onOpenRelatedWord = { targetExisting ->
@@ -184,6 +187,22 @@ fun HomeScreen(
                         result.onSuccess { enriched ->
                             selectedWordForEdit = enriched
                         }
+                    }
+                }
+            },
+            onPreviewReEnrichWithAi = { contextNote, onComplete ->
+                if (currentSelected != null && !isEnrichingSelectedWord) {
+                    isEnrichingSelectedWord = true
+                    viewModel.previewReEnrichWordWithAi(currentSelected, contextNote) { result ->
+                        isEnrichingSelectedWord = false
+                        onComplete(result)
+                    }
+                }
+            },
+            onApplyReEnrichPreview = { preview ->
+                if (currentSelected != null) {
+                    viewModel.applyReEnrichPreview(currentSelected, preview) { saved ->
+                        selectedWordForEdit = saved
                     }
                 }
             },
@@ -637,6 +656,8 @@ fun HomeScreenContent(
                             (batchState.isRunning && batchState.currentWordId == item.word.id)
                         VocabularyCard(
                             item = item,
+                            facetStates = uiState.facetsByWordId[item.word.id].orEmpty(),
+                            showEnglishGloss = uiState.showEnglishGloss,
                             isEnriching = isWordEnriching,
                             onClick = { onWordClick(item) },
                             onSpeak = { spokenWord, spokenArticle ->
@@ -849,6 +870,8 @@ private fun BatchEnrichmentBannerCard(
 @Composable
 private fun VocabularyCard(
     item: WordWithDetails,
+    facetStates: Map<String, WordFacetEntity> = emptyMap(),
+    showEnglishGloss: Boolean = true,
     isEnriching: Boolean,
     onClick: () -> Unit,
     onSpeak: (String, String?) -> Unit,
@@ -857,7 +880,10 @@ private fun VocabularyCard(
 ) {
     val colors = AppTheme.colors
     val word = item.word
-    val memoryLevel = remember(item.srsProgress) { item.srsProgress.toMemoryLevel() }
+    val masteryStatus = remember(item, facetStates) {
+        MasteryEvaluator.evaluate(item, facetStates)
+    }
+    val memoryLevel = masteryStatus.effectiveMemoryLevel
     val isEnriched = remember(word.enrichmentVersion, word.sensesJson) { word.isFullyEnriched() }
     val senseCount = remember(word.sensesJson) { word.senseCount() }
     val hasPreps = remember(word.prepositionGuideJson) { word.hasPrepositionGuide() }
@@ -971,10 +997,46 @@ private fun VocabularyCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
+                if (showEnglishGloss && word.englishMeaning.isNotBlank()) {
+                    Text(
+                        text = "EN: ${word.englishMeaning}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val fractionAccent = when {
+                        masteryStatus.isFullyMastered -> colors.primaryGreen
+                        masteryStatus.isCappedAtLevel4 -> colors.warmOrange
+                        else -> colors.textSecondary
+                    }
+                    Surface(
+                        color = fractionAccent.copy(alpha = if (masteryStatus.isFullyMastered || masteryStatus.isCappedAtLevel4) 0.14f else 0.08f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            fractionAccent.copy(alpha = if (masteryStatus.isFullyMastered || masteryStatus.isCappedAtLevel4) 0.45f else 0.2f)
+                        )
+                    ) {
+                        val prefix = when {
+                            masteryStatus.isFullyMastered -> "✓ "
+                            masteryStatus.isCappedAtLevel4 -> "⚠ "
+                            else -> ""
+                        }
+                        Text(
+                            text = "$prefix${masteryStatus.progressLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = fractionAccent,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
                     Surface(
                         color = colors.skyBlue.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(8.dp)

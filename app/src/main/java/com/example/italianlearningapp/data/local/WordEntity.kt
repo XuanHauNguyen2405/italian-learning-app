@@ -26,6 +26,7 @@ data class WordEntity(
     val partOfSpeech: String, // "verbo", "sostantivo", "aggettivo", "avverbio", "espressione"
     val cefrLevel: String = "B1",
     val meaningVi: String,
+    val englishMeaning: String = "",
     val nuanceNote: String = "",
     val examplesJson: String = "[]",
     val lemma: String? = null,

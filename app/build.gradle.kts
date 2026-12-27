@@ -69,7 +69,7 @@ gradle.taskGraph.whenReady {
     }
 }
 
-val appVersionName = "1.4.0"
+val appVersionName = "1.4.1"
 
 base {
     archivesName.set("ItalianoSRS-v$appVersionName")
@@ -91,7 +91,7 @@ android {
         targetSdk = 37
         // IMPORTANT: Increment versionCode by +1 before building EVERY new Release APK
         // so Android installs in-place and invalidates launcher/app caches cleanly.
-        versionCode = 15
+        versionCode = 16
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -76,6 +76,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordEntity
+import com.example.italianlearningapp.data.local.WordFacetEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.PrepositionGuide
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
@@ -124,6 +125,9 @@ fun StudyScreen(
     queuedRelatedNormalizedKeys: Set<String> = emptySet(),
     onEnqueueRelatedWord: (RelatedWordSuggestion) -> Unit = {},
     onEnrichWordWithAi: ((WordWithDetails, (Result<WordWithDetails>) -> Unit) -> Unit)? = null,
+    onPreviewReEnrichWithAi: ((WordWithDetails, String?, (Result<WordWithDetails>) -> Unit) -> Unit)? = null,
+    onApplyReEnrichPreview: ((WordWithDetails, WordWithDetails, (WordWithDetails) -> Unit) -> Unit)? = null,
+    facetsByWordId: Map<Long, Map<String, WordFacetEntity>> = emptyMap(),
     onSaveEditedWord: ((WordEntity, VerbConjugationEntity?) -> Unit)? = null,
     onDeleteWord: ((Long) -> Unit)? = null
 ) {
@@ -200,6 +204,8 @@ fun StudyScreen(
             onSpeak = onSpeakWord,
             onSpeakSentence = onSpeakSentence,
             isEnrichingWithAi = isEnrichingRelatedWord,
+            facetStates = facetsByWordId[target.word.id].orEmpty(),
+            showEnglishGloss = uiState.showEnglishGloss,
             existingWordsByNormalizedKey = existingWordsByNormalizedKey,
             queuedRelatedNormalizedKeys = queuedRelatedNormalizedKeys,
             onOpenRelatedWord = { nextExisting -> inspectedRelatedWord = nextExisting },
@@ -212,6 +218,24 @@ fun StudyScreen(
                             isEnrichingRelatedWord = false
                             result.onSuccess { enriched -> inspectedRelatedWord = enriched }
                         }
+                    }
+                }
+            },
+            onPreviewReEnrichWithAi = onPreviewReEnrichWithAi?.let { previewer ->
+                { contextNote, onComplete ->
+                    if (!isEnrichingRelatedWord) {
+                        isEnrichingRelatedWord = true
+                        previewer(target, contextNote) { result ->
+                            isEnrichingRelatedWord = false
+                            onComplete(result)
+                        }
+                    }
+                }
+            },
+            onApplyReEnrichPreview = onApplyReEnrichPreview?.let { applier ->
+                { preview ->
+                    applier(target, preview) { saved ->
+                        inspectedRelatedWord = saved
                     }
                 }
             },
@@ -396,6 +420,7 @@ fun StudyScreenContent(
                         onSubmitTypingAnswer = onSubmitTypingAnswer,
                         onSubmitCorrection = onSubmitCorrection,
                         onSkipCorrection = onSkipCorrection,
+                        showEnglishGloss = uiState.showEnglishGloss,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -663,7 +688,8 @@ fun StudyScreenContent(
                                             },
                                             onOpenConjugation = onOpenConjugation,
                                             onOpenAiDialog = onOpenAiDialog,
-                                            senseSelection = uiState.currentSenseSelection
+                                            senseSelection = uiState.currentSenseSelection,
+                                            showEnglishGloss = uiState.showEnglishGloss
                                         )
                                     }
                                 }

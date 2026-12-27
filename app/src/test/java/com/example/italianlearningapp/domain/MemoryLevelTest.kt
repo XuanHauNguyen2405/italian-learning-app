@@ -101,4 +101,9 @@ class MemoryLevelTest {
 
         assertEquals(d1 + 1L, d2)
     }
+
+    @Test
+    fun `LEVEL_5 displayName matches honest mastery label`() {
+        assertEquals("Nhớ hẳn", MemoryLevel.LEVEL_5.displayName)
+    }
 }

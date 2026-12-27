@@ -843,4 +843,41 @@ class AiDictionaryServiceTest {
             assertTrue(errMsg.contains("[REDACTED]"))
             assertEquals(false, errMsg.contains("gsk_super_secret_999999"))
         }
+
+    @Test
+    fun `parseFlashcardJson extracts and sanitizes EN glosses and false_friend_note while staying backward compatible`() {
+        val withEnglishJson = """
+            {
+              "italian_word": "attuale",
+              "part_of_speech": "aggettivo",
+              "cefr_level": "B1",
+              "english_meaning": "current; present-day\nextra noise line",
+              "meaning_vi": "hiện tại",
+              "senses": [
+                {
+                  "part_of_speech": "aggettivo",
+                  "english_meaning": "current, present",
+                  "false_friend_note": "attuale ≠ actual (thực tế = effettivo)",
+                  "meaning_vi": "hiện tại, đương thời",
+                  "example_it": "La situazione attuale è complessa.",
+                  "example_vi": "Tình hình hiện tại rất phức tạp."
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = service.parseFlashcardJson(withEnglishJson)
+        assertEquals("current; present-day extra noise line", parsed.englishMeaning)
+        assertEquals("current, present", parsed.senses.single().englishMeaning)
+        assertEquals("attuale ≠ actual (thực tế = effettivo)", parsed.senses.single().falseFriendNote)
+
+        val prompt = service.buildFlashcardUserPrompt(
+            inputWord = "attuale",
+            wiktionaryReference = "aggettivo: presente",
+            contextNote = "nghĩa thời sự"
+        )
+        assertTrue(prompt.contains("english_meaning"))
+        assertTrue(prompt.contains("nghĩa thời sự"))
+        assertTrue(prompt.contains("Wiktionary"))
+        assertEquals("short gloss", service.sanitizeSingleLineEnglishGloss("  short\ngloss  "))
+    }
 }

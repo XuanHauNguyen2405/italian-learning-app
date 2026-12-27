@@ -1,5 +1,9 @@
 package com.example.italianlearningapp.notification
 
+import com.example.italianlearningapp.data.local.SrsProgressEntity
+import com.example.italianlearningapp.data.local.WordEntity
+import com.example.italianlearningapp.data.local.WordWithDetails
+import com.example.italianlearningapp.domain.FsrsState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1076,5 +1080,88 @@ class ReminderSchedulerTest {
         assertTrue(dueQuietPlan.isRescueBatch)
         assertEquals(AlertNotificationAction.NONE, dueQuietPlan.alertAction)
         assertEquals(expectedQuietEnd, dueQuietPlan.nextAlertAlarmTargetMillis)
+    }
+
+    @Test
+    fun `adaptive notifications have no daily cap and fold mature cards into near-term rescue alerts`() {
+        val now = timeAt(day = 27, hour = 9, minute = 0)
+        val settings = ReminderSettings(
+            notificationsEnabled = true,
+            quietHoursEnabled = false,
+            rescueDelayMinutes = 45
+        )
+        assertEquals(45, settings.rescueDelayMinutes)
+        assertEquals(45L * 60_000L, settings.rescueDelayMillis)
+
+        // 3 spaced urgent alerts fire with zero fixed daily cap
+        listOf(0L, 60L, 120L).forEach { offsetMin ->
+            val t = now + offsetMin * 60_000L
+            val plan = SrsNotificationCoordinator.computeSyncPlan(
+                nowMillis = t,
+                totalWordCount = 30,
+                dueCount = 2,
+                earliestNextReviewAt = null,
+                settings = settings,
+                lastAlertTimestamp = if (offsetMin == 0L) 0L else t - 60L * 60_000L,
+                snoozeUntilMillis = 0L,
+                isDueAlertActive = false,
+                isReviewingInForeground = false,
+                isAlarmTrigger = true,
+                remainingDailyQuota = 10,
+                dueRescueCount = 1,
+                upcomingRescueCount = 0,
+                earliestRescueAt = null,
+                timeZone = tz
+            )
+            assertEquals("Alert at +${offsetMin}m must fire loudly", AlertNotificationAction.POST_LOUD, plan.alertAction)
+        }
+
+        // Mature card (S=30d) due in 30m folds into upcoming rescue alert at 75m (within 2h window)
+        val matureCard = WordWithDetails(
+            word = WordEntity(id = 99L, italianWord = "tempo", partOfSpeech = "sostantivo", meaningVi = "thời gian"),
+            verbConjugation = null,
+            srsProgress = SrsProgressEntity(
+                wordId = 99L,
+                repetitions = 6,
+                intervalDays = 30,
+                nextReviewAt = now + 30L * 60_000L,
+                fsrsStability = 30.0,
+                fsrsDifficulty = 5.0,
+                fsrsState = FsrsState.REVIEW
+            )
+        )
+        val rescueTarget = now + 75L * 60_000L
+        val foldedTarget = SrsNotificationCoordinator.computeDynamicCoalescedTarget(
+            nowMillis = now,
+            upcomingWords = listOf(matureCard),
+            earliestUpcomingRescueAt = rescueTarget
+        )
+        assertEquals(rescueTarget, foldedTarget)
+
+        // Unanswered alert backoff: suppress tiny 0.005 drop, re-alert on >= 0.025 drop or new urgent ID
+        assertFalse(
+            SrsNotificationCoordinator.shouldRepeatUnansweredAlert(
+                urgentDueCardIds = setOf(1L),
+                currentMinRetrievability = 0.875,
+                lastAlertedCardIds = setOf(1L),
+                lastAlertMinRetrievability = 0.880
+            )
+        )
+        assertTrue(
+            SrsNotificationCoordinator.shouldRepeatUnansweredAlert(
+                urgentDueCardIds = setOf(1L),
+                currentMinRetrievability = 0.850,
+                lastAlertedCardIds = setOf(1L),
+                lastAlertMinRetrievability = 0.880
+            )
+        )
+        assertTrue(
+            SrsNotificationCoordinator.shouldRepeatUnansweredAlert(
+                urgentDueCardIds = setOf(1L, 2L),
+                currentMinRetrievability = 0.879,
+                lastAlertedCardIds = setOf(1L),
+                lastAlertMinRetrievability = 0.880
+            )
+        )
     }
 }

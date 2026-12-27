@@ -43,7 +43,7 @@ object SrsScheduler {
     const val MAX_EASE_FACTOR = 3.0f
     const val DEFAULT_EASE_FACTOR = 2.5f
 
-    const val DEFAULT_DESIRED_RETENTION = 0.90
+    const val DEFAULT_DESIRED_RETENTION = 0.88
     const val MIN_DESIRED_RETENTION = 0.70
     const val MAX_DESIRED_RETENTION = 0.97
 
@@ -516,15 +516,14 @@ object SrsScheduler {
         val sEasy = initialStability(ReviewRating.EASY)
         val dEasy = initialDifficulty(ReviewRating.EASY)
 
-        val hardRawDays = max(0.5, nextInterval(sHard, desiredRetention))
+        val hardRawDays = max(1.0, nextInterval(sHard, desiredRetention))
         val goodRawDays = max(1, nextInterval(sGood, desiredRetention).roundToInt())
             .coerceAtMost(MAX_INTERVAL_DAYS)
         val easyRawDays = max(1, nextInterval(sEasy, desiredRetention).roundToInt())
             .coerceAtMost(MAX_INTERVAL_DAYS)
 
-        val hardIsIntraday = hardRawDays < 1.0
-        val hardDaysInt = if (hardIsIntraday) 0 else hardRawDays.roundToInt().coerceIn(1, MAX_INTERVAL_DAYS)
-        val goodDays = if (!hardIsIntraday && goodRawDays < hardDaysInt) {
+        val hardDaysInt = hardRawDays.roundToInt().coerceIn(1, MAX_INTERVAL_DAYS)
+        val goodDays = if (goodRawDays < hardDaysInt) {
             hardDaysInt
         } else {
             goodRawDays
@@ -535,14 +534,10 @@ object SrsScheduler {
             easyRawDays
         }
 
-        val hardDelayMs = if (hardIsIntraday) {
-            (hardRawDays * ONE_DAY_MS).roundToLong().coerceAtLeast(TWELVE_HOURS_MS)
-        } else {
-            hardDaysInt * ONE_DAY_MS
-        }
+        val hardDelayMs = (hardDaysInt * ONE_DAY_MS).coerceAtLeast(ONE_DAY_MS)
 
         val hardEntity = progress.copy(
-            repetitions = if (hardIsIntraday) 0 else 1,
+            repetitions = 1,
             easeFactor = difficultyToLegacyEase(dHard),
             intervalDays = hardDaysInt,
             nextReviewAt = now + hardDelayMs,
@@ -550,7 +545,7 @@ object SrsScheduler {
             rememberCount = progress.rememberCount + 1,
             fsrsStability = sHard,
             fsrsDifficulty = dHard,
-            fsrsState = if (hardIsIntraday) FsrsState.LEARNING else FsrsState.REVIEW
+            fsrsState = FsrsState.REVIEW
         )
 
         val goodEntity = progress.copy(
@@ -629,15 +624,14 @@ object SrsScheduler {
         val sEasy = nextS(ReviewRating.EASY)
         val dEasy = nextDifficulty(d, ReviewRating.EASY)
 
-        val hardRawDays = max(0.5, nextInterval(sHard, desiredRetention))
+        val hardRawDays = max(1.0, nextInterval(sHard, desiredRetention))
         val goodRawDays = max(1, nextInterval(sGood, desiredRetention).roundToInt())
             .coerceAtMost(MAX_INTERVAL_DAYS)
         val easyRawDays = max(1, nextInterval(sEasy, desiredRetention).roundToInt())
             .coerceAtMost(MAX_INTERVAL_DAYS)
 
-        val hardIsIntraday = hardRawDays < 1.0
-        val hardDaysInt = if (hardIsIntraday) 0 else hardRawDays.roundToInt().coerceIn(1, MAX_INTERVAL_DAYS)
-        val goodDays = if (!hardIsIntraday && goodRawDays < hardDaysInt) {
+        val hardDaysInt = hardRawDays.roundToInt().coerceIn(1, MAX_INTERVAL_DAYS)
+        val goodDays = if (goodRawDays < hardDaysInt) {
             hardDaysInt
         } else {
             goodRawDays
@@ -648,14 +642,10 @@ object SrsScheduler {
             easyRawDays
         }
 
-        val hardDelayMs = if (hardIsIntraday) {
-            (hardRawDays * ONE_DAY_MS).roundToLong().coerceAtLeast(TWELVE_HOURS_MS)
-        } else {
-            hardDaysInt * ONE_DAY_MS
-        }
+        val hardDelayMs = (hardDaysInt * ONE_DAY_MS).coerceAtLeast(ONE_DAY_MS)
 
         val hardEntity = progress.copy(
-            repetitions = if (hardIsIntraday) 0 else max(1, progress.repetitions + 1),
+            repetitions = max(1, progress.repetitions + 1),
             easeFactor = difficultyToLegacyEase(dHard),
             intervalDays = hardDaysInt,
             nextReviewAt = now + hardDelayMs,
@@ -663,7 +653,7 @@ object SrsScheduler {
             rememberCount = progress.rememberCount + 1,
             fsrsStability = sHard,
             fsrsDifficulty = dHard,
-            fsrsState = if (hardIsIntraday) FsrsState.LEARNING else FsrsState.REVIEW
+            fsrsState = FsrsState.REVIEW
         )
 
         val goodEntity = progress.copy(

@@ -39,13 +39,17 @@ data class ReminderSettings(
     val dailyReviewedWordIds: Set<Long> = emptySet(),
     val dailyBonusQuota: Int = 0,
     val desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
+    val rescueDelayMinutes: Int = DEFAULT_RESCUE_DELAY_MINUTES,
     val requireCorrectionOnTypingError: Boolean = true,
     val atomicSensePrompts: Boolean = true,
+    val showEnglishGloss: Boolean = true,
     val audioReviewDirection: String = DEFAULT_AUDIO_REVIEW_DIRECTION,
     val audioThinkPauseSeconds: Int = DEFAULT_AUDIO_THINK_PAUSE_SECONDS,
     val audioSpeechRate: Float = DEFAULT_AUDIO_SPEECH_RATE,
     val audioIncludeExample: Boolean = true
 ) {
+    val rescueDelayMillis: Long
+        get() = rescueDelayMinutes.coerceAtLeast(1) * 60L * 1000L
     val isDailyLimitUnlimited: Boolean
         get() = dailyReviewLimit <= 0
 
@@ -74,11 +78,14 @@ data class ReminderSettings(
         const val UNLIMITED_DAILY_REVIEW_LIMIT = 0
         val DAILY_LIMIT_PRESETS = listOf(10, 15, 20, 30, 50, UNLIMITED_DAILY_REVIEW_LIMIT)
         val DESIRED_RETENTION_PRESETS = listOf(
-            DesiredRetentionPreset(0.85, "85% (Nhẹ)"),
+            DesiredRetentionPreset(0.85, "85% (Thư thả)"),
+            DesiredRetentionPreset(0.88, "88% (Cân bằng)"),
             DesiredRetentionPreset(0.90, "90% (Chuẩn)"),
             DesiredRetentionPreset(0.92, "92% (Chắc)"),
-            DesiredRetentionPreset(0.95, "95% (Sâu)")
+            DesiredRetentionPreset(0.95, "95% (Rất sát)")
         )
+        const val DEFAULT_RESCUE_DELAY_MINUTES = 45
+        val RESCUE_DELAY_OPTIONS = listOf(15, 30, 45, 60)
         const val AUDIO_DIRECTION_VI_TO_IT = "VI_TO_IT"
         const val AUDIO_DIRECTION_IT_TO_VI = "IT_TO_VI"
         const val DEFAULT_AUDIO_REVIEW_DIRECTION = AUDIO_DIRECTION_VI_TO_IT
@@ -249,6 +256,43 @@ class ReminderPreferences internal constructor(
     fun setDesiredRetention(retention: Double) {
         val clamped = SrsScheduler.clampDesiredRetention(retention)
         storage.edit { putString(KEY_DESIRED_RETENTION, clamped.toString()) }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    // -------------------------------------------------------------------------
+    // Short-Term Rescue Delay (v1.4.1)
+    // -------------------------------------------------------------------------
+
+    fun getRescueDelayMinutes(): Int {
+        val raw = storage.getInt(KEY_RESCUE_DELAY_MINUTES, ReminderSettings.DEFAULT_RESCUE_DELAY_MINUTES)
+        return if (raw in ReminderSettings.RESCUE_DELAY_OPTIONS) {
+            raw
+        } else {
+            ReminderSettings.DEFAULT_RESCUE_DELAY_MINUTES
+        }
+    }
+
+    fun getRescueDelayMillis(): Long = getRescueDelayMinutes() * 60L * 1000L
+
+    fun setRescueDelayMinutes(minutes: Int) {
+        val sanitized = if (minutes in ReminderSettings.RESCUE_DELAY_OPTIONS) {
+            minutes
+        } else {
+            ReminderSettings.DEFAULT_RESCUE_DELAY_MINUTES
+        }
+        storage.edit { putInt(KEY_RESCUE_DELAY_MINUTES, sanitized) }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    // -------------------------------------------------------------------------
+    // L3 English Gloss Toggle (v1.4.1)
+    // -------------------------------------------------------------------------
+
+    fun isShowEnglishGlossEnabled(): Boolean =
+        storage.getBoolean(KEY_SHOW_ENGLISH_GLOSS, true)
+
+    fun setShowEnglishGlossEnabled(enabled: Boolean) {
+        storage.edit { putBoolean(KEY_SHOW_ENGLISH_GLOSS, enabled) }
         _settings.value = readSettings(clockMillisProvider())
     }
 
@@ -446,6 +490,53 @@ class ReminderPreferences internal constructor(
         setLastAlertTimestamp(0L)
     }
 
+    fun getLastAlertMinRetrievability(): Double? =
+        storage.getString(KEY_LAST_ALERT_MIN_RETRIEVABILITY, null)?.toDoubleOrNull()
+
+    fun setLastAlertMinRetrievability(retrievability: Double?) {
+        storage.edit {
+            if (retrievability == null) {
+                remove(KEY_LAST_ALERT_MIN_RETRIEVABILITY)
+            } else {
+                putString(KEY_LAST_ALERT_MIN_RETRIEVABILITY, retrievability.coerceIn(0.0, 1.0).toString())
+            }
+        }
+    }
+
+    fun getLastAlertedCardIds(): Set<Long> =
+        decodeWordIds(storage.getString(KEY_LAST_ALERTED_CARD_IDS, "").orEmpty())
+
+    fun setLastAlertedCardIds(cardIds: Set<Long>) {
+        storage.edit { putString(KEY_LAST_ALERTED_CARD_IDS, encodeWordIds(cardIds)) }
+    }
+
+    fun recordAlertFiredState(
+        timestampMillis: Long,
+        minRetrievability: Double?,
+        alertedCardIds: Set<Long>
+    ) {
+        storage.edit {
+            putLong(KEY_LAST_NOTIFIED_AT, timestampMillis)
+            if (minRetrievability == null) {
+                remove(KEY_LAST_ALERT_MIN_RETRIEVABILITY)
+            } else {
+                putString(
+                    KEY_LAST_ALERT_MIN_RETRIEVABILITY,
+                    minRetrievability.coerceIn(0.0, 1.0).toString()
+                )
+            }
+            putString(KEY_LAST_ALERTED_CARD_IDS, encodeWordIds(alertedCardIds))
+        }
+    }
+
+    fun clearLastAlertState() {
+        storage.edit {
+            putLong(KEY_LAST_NOTIFIED_AT, 0L)
+            remove(KEY_LAST_ALERT_MIN_RETRIEVABILITY)
+            putString(KEY_LAST_ALERTED_CARD_IDS, "")
+        }
+    }
+
     fun getLastNotifiedAt(): Long = getLastAlertTimestamp()
 
     fun markNotifiedNow(now: Long = clockMillisProvider()) {
@@ -555,8 +646,10 @@ class ReminderPreferences internal constructor(
         val reviewedIds = readStoredReviewedWordIds()
         val bonusQuota = storage.getInt(KEY_DAILY_BONUS_QUOTA, 0).coerceAtLeast(0)
         val desiredRetention = getDesiredRetention()
+        val rescueDelayMinutes = getRescueDelayMinutes()
         val requireCorrectionOnTypingError = isRequireCorrectionOnTypingError()
         val atomicSensePrompts = isAtomicSensePromptsEnabled()
+        val showEnglishGloss = isShowEnglishGlossEnabled()
         val audioReviewDirection = getAudioReviewDirection()
         val audioThinkPauseSeconds = getAudioThinkPauseSeconds()
         val audioSpeechRate = getAudioSpeechRate()
@@ -575,8 +668,10 @@ class ReminderPreferences internal constructor(
             dailyReviewedWordIds = reviewedIds,
             dailyBonusQuota = bonusQuota,
             desiredRetention = desiredRetention,
+            rescueDelayMinutes = rescueDelayMinutes,
             requireCorrectionOnTypingError = requireCorrectionOnTypingError,
             atomicSensePrompts = atomicSensePrompts,
+            showEnglishGloss = showEnglishGloss,
             audioReviewDirection = audioReviewDirection,
             audioThinkPauseSeconds = audioThinkPauseSeconds,
             audioSpeechRate = audioSpeechRate,
@@ -595,6 +690,8 @@ class ReminderPreferences internal constructor(
         private const val KEY_QUIET_END_HOUR = "quiet_end_hour"
         private const val KEY_QUIET_END_MINUTE = "quiet_end_minute"
         private const val KEY_LAST_NOTIFIED_AT = "last_notified_at"
+        private const val KEY_LAST_ALERT_MIN_RETRIEVABILITY = "last_alert_min_retrievability"
+        private const val KEY_LAST_ALERTED_CARD_IDS = "last_alerted_card_ids"
         private const val KEY_SNOOZE_UNTIL_MILLIS = "snooze_until_millis"
         private const val KEY_EXPECTED_ALARM_TARGET_MILLIS = "expected_alarm_target_millis"
         private const val KEY_EXPECTED_COUNTDOWN_TARGET_MILLIS = "expected_countdown_target_millis"
@@ -606,6 +703,8 @@ class ReminderPreferences internal constructor(
         private const val KEY_DAILY_REVIEWED_WORD_IDS = "daily_reviewed_word_ids"
         private const val KEY_DAILY_BONUS_QUOTA = "daily_bonus_quota"
         private const val KEY_DESIRED_RETENTION = "fsrs_desired_retention"
+        private const val KEY_RESCUE_DELAY_MINUTES = "rescue_delay_minutes"
+        private const val KEY_SHOW_ENGLISH_GLOSS = "show_english_gloss"
         private const val KEY_REQUIRE_CORRECTION_ON_TYPING_ERROR =
             "require_correction_on_typing_error"
         private const val KEY_ATOMIC_SENSE_PROMPTS = "atomic_sense_prompts"

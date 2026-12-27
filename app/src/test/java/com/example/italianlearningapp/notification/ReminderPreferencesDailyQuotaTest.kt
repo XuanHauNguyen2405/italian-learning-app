@@ -150,8 +150,8 @@ class ReminderPreferencesDailyQuotaTest {
             clockMillisProvider = { now }
         )
 
-        assertEquals(0.90, prefs.getDesiredRetention(), 1e-6)
-        assertEquals(0.90, prefs.settings.value.desiredRetention, 1e-6)
+        assertEquals(0.88, prefs.getDesiredRetention(), 1e-6)
+        assertEquals(0.88, prefs.settings.value.desiredRetention, 1e-6)
 
         prefs.setDesiredRetention(0.95)
         assertEquals(0.95, prefs.getDesiredRetention(), 1e-6)

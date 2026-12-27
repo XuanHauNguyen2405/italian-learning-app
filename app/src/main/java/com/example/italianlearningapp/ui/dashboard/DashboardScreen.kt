@@ -431,7 +431,7 @@ private fun DashboardHeader(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "$masteredCount thành thạo",
+                        text = "$masteredCount nhớ hẳn",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary

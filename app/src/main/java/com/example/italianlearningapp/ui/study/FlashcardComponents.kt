@@ -251,7 +251,8 @@ internal fun FlashcardBack(
     onOpenPrepositionGuide: (PrepositionGuide) -> Unit,
     onOpenConjugation: () -> Unit,
     onOpenAiDialog: () -> Unit,
-    senseSelection: AtomicSenseSelection? = null
+    senseSelection: AtomicSenseSelection? = null,
+    showEnglishGloss: Boolean = true
 ) {
     val colors = AppTheme.colors
     val word = item.word
@@ -397,6 +398,22 @@ internal fun FlashcardBack(
                 fontWeight = FontWeight.ExtraBold,
                 color = colors.primaryGreen
             )
+
+            // Optional L3 English gloss line (revealed strictly on Flashcard Back)
+            val resolvedEnglishGloss = if (isAtomicFocused) {
+                senseSelection.targetSense.englishMeaning.trim().ifBlank { word.englishMeaning.trim() }
+            } else {
+                word.englishMeaning.trim()
+            }
+            if (showEnglishGloss && resolvedEnglishGloss.isNotBlank()) {
+                Text(
+                    text = "EN: $resolvedEnglishGloss",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             // Expandable multi-sense dictionary pill button when NOT in atomic mode and > 1 sense exists
             if (!isAtomicFocused && senses.size > 1) {

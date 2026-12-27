@@ -76,7 +76,10 @@ class AiDictionaryService(
         latestRateLimitStatus = AiRateLimitStatus()
     }
 
-    suspend fun generateFlashcard(inputWord: String): Result<GeminiFlashcardResponse> {
+    suspend fun generateFlashcard(
+        inputWord: String,
+        contextNote: String? = null
+    ): Result<GeminiFlashcardResponse> {
         val trimmed = inputWord.trim()
         if (trimmed.isEmpty()) {
             return Result.failure(IllegalArgumentException("Input word cannot be empty"))
@@ -102,12 +105,13 @@ class AiDictionaryService(
         val resolvedModel = modelIdProvider().trim().ifBlank { MODEL_ID }
         val userPrompt = buildFlashcardUserPrompt(
             inputWord = trimmed,
-            wiktionaryReference = wiktionaryReference
+            wiktionaryReference = wiktionaryReference,
+            contextNote = contextNote
         )
 
         val requestPayload = buildJsonObject {
             put("model", resolvedModel)
-            put("temperature", 0.2)
+            put("temperature", 0.15)
             put("reasoning_effort", REASONING_EFFORT)
             put("max_completion_tokens", MAX_COMPLETION_TOKENS)
             putJsonObject("response_format") {
@@ -136,32 +140,31 @@ class AiDictionaryService(
 
     internal fun buildFlashcardUserPrompt(
         inputWord: String,
-        wiktionaryReference: String?
+        wiktionaryReference: String?,
+        contextNote: String? = null
     ): String = buildString {
         appendLine("Target Italian word: \"$inputWord\"")
+        val cleanContext = contextNote?.trim().orEmpty()
+        if (cleanContext.isNotEmpty()) {
+            appendLine("Learner context note (prioritize accurate meaning for this context): \"$cleanContext\"")
+        }
         if (!wiktionaryReference.isNullOrBlank()) {
             appendLine()
             appendLine("Wiktionary Italian dictionary reference:")
             appendLine(wiktionaryReference.take(WiktionaryService.MAX_REFERENCE_CHARS))
-            appendLine()
-            append(
-                "Capture ALL common meanings/POS in `senses` using natural Vietnamese (no literal calques). " +
-                    "Put article ONLY in `article` and ONLY the bare word in `italian_word`. " +
-                    "Set `lemma` if inflected, populate `conjugation` for the infinitive if a verb, " +
-                    "populate `gender_forms` ONLY for adjectives or gendered noun pairs (else null), " +
-                    "populate `preposition_guide` ONLY if the word/lemma has important preposition contrasts (else null), " +
-                    "and list 3-5 `related_words` (lemma first if inflected, include noun articles, exclude the input word)."
-            )
-        } else {
-            append(
-                "Capture ALL common meanings/POS in `senses` using natural Vietnamese (no literal calques). " +
-                    "Put article ONLY in `article` and ONLY the bare word in `italian_word`. " +
-                    "Set `lemma` if inflected, populate `conjugation` for the infinitive if a verb, " +
-                    "populate `gender_forms` ONLY for adjectives or gendered noun pairs (else null), " +
-                    "populate `preposition_guide` ONLY if the word/lemma has important preposition contrasts (else null), " +
-                    "and list 3-5 `related_words` (lemma first if inflected, include noun articles, exclude the input word)."
-            )
         }
+        appendLine()
+        append(
+            "Generate `english_meaning` and each sense's `english_meaning` FIRST (concise everyday English glosses), " +
+                "then write natural Vietnamese ordered strictly by everyday spoken Italian frequency (B1-B2 first; rare/archaic last). " +
+                "Include `false_friend_note` when relevant (e.g. 'attuale -> EN: current (≠ actual)'). " +
+                "Use natural idiomatic/reflexive Vietnamese (no word-for-word calques) and verify verb transitivity/auxiliary (essere vs avere). " +
+                "Put article ONLY in `article` and ONLY the bare word in `italian_word`. " +
+                "Set `lemma` if inflected, populate `conjugation` for the infinitive if a verb, " +
+                "populate `gender_forms` ONLY for adjectives or gendered noun pairs (else null), " +
+                "populate `preposition_guide` ONLY if the word/lemma has important preposition contrasts (else null), " +
+                "and list 3-5 `related_words` (lemma first if inflected, include noun articles, exclude the input word)."
+        )
     }.trim()
 
     suspend fun askAiAboutWord(
@@ -360,7 +363,13 @@ class AiDictionaryService(
                 ?: normalizedPos
             sense.copy(
                 partOfSpeech = sensePos,
+                englishMeaning = sanitizeSingleLineEnglishGloss(sense.englishMeaning),
                 meaningVi = meaning,
+                falseFriendNote = sense.falseFriendNote
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .takeUnless { isPlaceholderValue(it) }
+                    .orEmpty(),
                 usageContext = sense.usageContext.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
                 collocations = sense.collocations
                     .map { it.trim() }
@@ -372,6 +381,17 @@ class AiDictionaryService(
                 exampleVi = sense.exampleVi.trim().takeUnless { isPlaceholderValue(it) }.orEmpty()
             )
         }
+
+        val resolvedEnglishMeaning = sanitizeSingleLineEnglishGloss(parsed.englishMeaning)
+            .ifEmpty {
+                sanitizedSenses
+                    .map { it.englishMeaning }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .take(2)
+                    .joinToString("; ")
+                    .let { sanitizeSingleLineEnglishGloss(it) }
+            }
 
         val rawMeaning = parsed.meaningVi.trim().takeUnless { isPlaceholderValue(it) }.orEmpty()
         val resolvedMeaning = rawMeaning.ifEmpty {
@@ -474,6 +494,7 @@ class AiDictionaryService(
             article = cleanArticle,
             partOfSpeech = normalizedPos,
             cefrLevel = cleanCefr,
+            englishMeaning = resolvedEnglishMeaning,
             meaningVi = resolvedMeaning,
             nuanceNote = parsed.nuanceNote.trim().takeUnless { isPlaceholderValue(it) }.orEmpty(),
             lemma = cleanLemma,
@@ -543,6 +564,20 @@ class AiDictionaryService(
 
     private fun isPlaceholderValue(value: String): Boolean {
         return value.trim().lowercase() in PLACEHOLDER_VALUES
+    }
+
+    internal fun sanitizeSingleLineEnglishGloss(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\r\\n\\t]+"), " ")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+            .trim('"', '\'', '“', '”')
+        if (cleaned.isEmpty() || isPlaceholderValue(cleaned)) return ""
+        return if (cleaned.length <= MAX_ENGLISH_GLOSS_LENGTH) {
+            cleaned
+        } else {
+            cleaned.take(MAX_ENGLISH_GLOSS_LENGTH - 1).trimEnd(' ', ',', ';') + "…"
+        }
     }
 
     private fun parseResilientJsonElement(cleaned: String): JsonElement {
@@ -861,6 +896,7 @@ class AiDictionaryService(
         private val PLACEHOLDER_VALUES = setOf("null", "undefined", "n/a", "none", "unknown", "empty", "-")
         private val FORBIDDEN_HEADWORD_CHARS = setOf('{', '}', '[', ']', '"', '\n', '\r', '\t')
         private const val MAX_HEADWORD_LENGTH = 80
+        internal const val MAX_ENGLISH_GLOSS_LENGTH = 80
         private const val MAX_CONJUGATION_CELL_LENGTH = 64
 
         internal fun sanitizeSensitiveError(raw: String, apiKey: String): String {
@@ -944,13 +980,14 @@ class AiDictionaryService(
                 "hoặc đổi sang model gpt-oss-20b trong Cài đặt."
 
         private const val FLASHCARD_SYSTEM_PROMPT =
-            "Italian lexicographer for Vietnamese B1-B2 learners. Return ONLY valid JSON matching:\n" +
+            "Italian lexicographer for Vietnamese B1-B2 learners (EN-anchored L3 bridge). Return ONLY valid JSON matching:\n" +
                 "{\"italian_word\":string,\"article\":string|null," +
                 "\"part_of_speech\":\"verbo\"|\"sostantivo\"|\"aggettivo\"|\"avverbio\"|\"espressione\"," +
                 "\"cefr_level\":\"A1\"-\"C2\",\"lemma\":string|null," +
-                "\"meaning_vi\":string (concise top 2-3 senses separated by '; ')," +
-                "\"nuance_note\":string (concise Vietnamese grammar/usage tip)," +
-                "\"senses\":[{\"part_of_speech\":pos,\"meaning_vi\":string,\"usage_context\":string," +
+                "\"english_meaning\":string (generate FIRST: crisp 1-line everyday English gloss, <=80 chars)," +
+                "\"meaning_vi\":string (natural Vietnamese top 2-3 senses ordered by spoken B1-B2 frequency, separated by '; ')," +
+                "\"nuance_note\":string (concise Vietnamese grammar/usage tip, incl. transitivity/auxiliary essere vs avere for verbs)," +
+                "\"senses\":[{\"part_of_speech\":pos,\"english_meaning\":string (concise everyday English gloss),\"meaning_vi\":string,\"false_friend_note\":string (optional, e.g. 'attuale -> EN: current (≠ actual)'),\"usage_context\":string," +
                 "\"collocations\":[string],\"synonyms\":[string],\"example_it\":string,\"example_vi\":string}]," +
                 "\"related_words\":[{\"word\":string (include article for nouns),\"part_of_speech\":pos," +
                 "\"relation_type\":\"lemma\"|\"family\"|\"synonym\"|\"antonym\"|\"phrase\",\"short_meaning_vi\":string (3-6 words)}]," +
@@ -963,9 +1000,14 @@ class AiDictionaryService(
                 "\"tenses\":{\"presente\":P,\"passato_prossimo\":P,\"imperfetto\":P,\"futuro_semplice\":P," +
                 "\"futuro_anteriore\":P,\"condizionale_presente\":P,\"congiuntivo_presente\":P,\"congiuntivo_imperfetto\":P}}" +
                 " where P={\"io\":s,\"tu\":s,\"lui_lei\":s,\"noi\":s,\"voi\":s,\"loro\":s}}\n" +
-                "Rules: Put the article ONLY in 'article' (e.g., 'il', 'la', 'l\\'') and put ONLY the bare word WITHOUT the article in 'italian_word' (e.g., 'cibo', NOT 'il cibo'). " +
+                "Rules: Generate `english_meaning` and each sense's `english_meaning` FIRST before Vietnamese. " +
+                "Order senses strictly by everyday spoken Italian frequency (B1-B2 first; rare/archaic last). " +
+                "Translate idiomatic and reflexive usages into natural Vietnamese (NEVER literal word-for-word calques). " +
+                "Include a concise `false_friend_note` whenever the Italian word resembles a misleading English cognate (e.g. attuale ≠ actual, parenti ≠ parents). " +
+                "Verify verb transitivity and auxiliary (`essere` vs `avere`). " +
+                "Put the article ONLY in 'article' (e.g., 'il', 'la', 'l\\'') and put ONLY the bare word WITHOUT the article in 'italian_word' (e.g., 'cibo', NOT 'il cibo'). " +
                 "For nouns, ALWAYS apply exact Italian article phonology: use 'l\\'' before vowels (e.g., 'l\\'' for 'impasto', 'amico', 'idea'), 'lo' for masculine nouns before s+consonant/z/gn/ps/pn/x/y (e.g., 'lo' for 'studente', 'zaino'), 'il' for other masculine singular nouns, and 'la' for other feminine singular nouns. " +
-                "Natural Vietnamese (no literal calques); cover ALL common senses; set `lemma` to base form if inflected else null; " +
+                "Set `lemma` to base form if inflected else null; " +
                 "populate `conjugation` for the infinitive if input or lemma is a verb (incl. reflexive), else null; " +
                 "populate `gender_forms` ONLY for `aggettivo` (and participles used as adjectives or nouns with true masculine/feminine pairs like amico/amica, studente/studentessa); " +
                 "set `gender_forms` to null for verbs, adverbs, expressions, and single-gender nouns; " +

@@ -8,6 +8,8 @@ import com.example.italianlearningapp.data.local.SrsProgressEntity
 import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordDao
 import com.example.italianlearningapp.data.local.WordEntity
+import com.example.italianlearningapp.data.local.WordFacetDao
+import com.example.italianlearningapp.data.local.WordFacetEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.data.remote.GeminiFlashcardResponse
@@ -16,10 +18,12 @@ import com.example.italianlearningapp.data.remote.PrepositionGuide
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.domain.DailyReviewQueueSelector
 import com.example.italianlearningapp.domain.FsrsState
+import com.example.italianlearningapp.domain.MasteryEvaluator
 import com.example.italianlearningapp.domain.ReviewRating
 import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.util.ItalianWordFormatter
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -48,6 +52,7 @@ sealed interface AddAiWordResult {
 class WordRepository(
     private val wordDao: WordDao,
     private val reviewLogDao: ReviewLogDao? = null,
+    private val wordFacetDao: WordFacetDao? = null,
     private val aiDictionaryService: AiDictionaryService = AiDictionaryService(),
     private val json: Json = AiDictionaryService.defaultJson(),
     private val onWordsChanged: (() -> Unit)? = null,
@@ -175,13 +180,32 @@ class WordRepository(
      * for an already-saved word while strictly preserving its Room ID, createdAt timestamp,
      * and entire SRS progress row.
      */
-    suspend fun enrichExistingWordWithAi(existing: WordWithDetails): Result<WordWithDetails> {
+    suspend fun enrichExistingWordWithAi(
+        existing: WordWithDetails,
+        contextNote: String? = null
+    ): Result<WordWithDetails> {
+        return previewReEnrichWordWithAi(existing, contextNote).mapCatching { preview ->
+            applyEnrichedWordPreservingSrs(existing, preview)
+        }
+    }
+
+    /**
+     * Fetches Wiktionary + EN-first AI enrichment for [existing] and returns a preview
+     * [WordWithDetails] WITHOUT persisting to Room or touching SRS, review logs, or facets.
+     */
+    suspend fun previewReEnrichWordWithAi(
+        existing: WordWithDetails,
+        contextNote: String? = null
+    ): Result<WordWithDetails> {
         val (existingCleanArticle, existingCleanWord) = ItalianWordFormatter.normalizeWordAndArticle(
             rawWord = existing.word.italianWord,
             rawArticle = existing.word.article
         )
         val lookupWord = existingCleanWord.ifEmpty { existing.word.italianWord.trim() }
-        return aiDictionaryService.generateFlashcard(lookupWord).mapCatching { generated ->
+        return aiDictionaryService.generateFlashcard(
+            inputWord = lookupWord,
+            contextNote = contextNote
+        ).mapCatching { generated ->
             val sanitizedRelated = sanitizeRelatedWords(
                 rawRelated = generated.relatedWords,
                 sourceWord = lookupWord,
@@ -197,17 +221,42 @@ class WordRepository(
             val enrichedConjugation = generated.toVerbConjugationEntityOrNull()
                 ?.copy(wordId = existing.word.id)
                 ?: existing.verbConjugation
-            wordDao.updateWordWithDetails(
-                word = enrichedWord,
-                verbConjugation = enrichedConjugation
-            )
-            onWordsChanged?.invoke()
             WordWithDetails(
                 word = enrichedWord,
                 verbConjugation = enrichedConjugation,
                 srsProgress = existing.srsProgress
             )
         }
+    }
+
+    /**
+     * Persists a previewed AI re-enrichment while strictly preserving Room ID, `createdAt`,
+     * `SrsProgressEntity`, `review_logs`, and `word_facets`.
+     */
+    suspend fun applyEnrichedWordPreservingSrs(
+        existing: WordWithDetails,
+        preview: WordWithDetails
+    ): WordWithDetails {
+        val updatedWord = preview.word.copy(
+            id = existing.word.id,
+            createdAt = existing.word.createdAt
+        )
+        val updatedConjugation = preview.verbConjugation?.copy(wordId = existing.word.id)
+            ?: existing.verbConjugation
+        wordDao.updateWordWithDetails(
+            word = updatedWord,
+            verbConjugation = updatedConjugation
+        )
+        onWordsChanged?.invoke()
+        return WordWithDetails(
+            word = updatedWord,
+            verbConjugation = updatedConjugation,
+            srsProgress = existing.srsProgress
+        )
+    }
+
+    suspend fun backfillEnglishGlossForWord(existing: WordWithDetails): Result<WordWithDetails> {
+        return enrichExistingWordWithAi(existing, contextNote = null)
     }
 
     /**
@@ -291,6 +340,61 @@ class WordRepository(
 
     fun observeReviewLogsSince(sinceMillis: Long): Flow<List<ReviewLogEntity>> =
         reviewLogDao?.observeLogsSince(sinceMillis) ?: flowOf(emptyList())
+
+    // -------------------------------------------------------------------------
+    // Multi-Faceted Word Mastery ("Nhớ hẳn") — word_facets persistence
+    // -------------------------------------------------------------------------
+
+    fun observeAllFacets(): Flow<List<WordFacetEntity>> =
+        wordFacetDao?.observeAllFacets() ?: flowOf(emptyList())
+
+    fun observeFacetsForWord(wordId: Long): Flow<List<WordFacetEntity>> =
+        wordFacetDao?.observeFacetsForWord(wordId) ?: flowOf(emptyList())
+
+    suspend fun getFacetsForWord(wordId: Long): List<WordFacetEntity> =
+        wordFacetDao?.getFacetsForWord(wordId).orEmpty()
+
+    suspend fun upsertFacets(facets: List<WordFacetEntity>) {
+        if (facets.isEmpty()) return
+        wordFacetDao?.upsertAll(facets)
+    }
+
+    suspend fun restoreFacets(
+        previousFacets: List<WordFacetEntity>,
+        insertedFacetKeys: Set<Pair<Long, String>>
+    ) {
+        val dao = wordFacetDao ?: return
+        val previousKeys = previousFacets.map { it.wordId to it.facetKey }.toSet()
+        for ((wordId, facetKey) in insertedFacetKeys) {
+            if ((wordId to facetKey) !in previousKeys) {
+                dao.deleteByKey(wordId = wordId, facetKey = facetKey)
+            }
+        }
+        if (previousFacets.isNotEmpty()) {
+            dao.upsertAll(previousFacets)
+        }
+    }
+
+    /**
+     * One-time safe non-destructive startup backfill: credits passed/failed facets from
+     * historical `review_logs` ONLY when `word_facets` is completely empty.
+     */
+    suspend fun backfillFacetsFromLogsIfEmpty(): Int {
+        val facetDao = wordFacetDao ?: return 0
+        val logDao = reviewLogDao ?: return 0
+        if (facetDao.countFacets() > 0) return 0
+        val allLogs = logDao.observeAllLogs().firstOrNull().orEmpty()
+        if (allLogs.isEmpty()) return 0
+        val allWords = wordDao.getAllWordsOnce()
+        val backfilled = MasteryEvaluator.buildHistoricalBackfillFacets(
+            words = allWords,
+            logs = allLogs
+        )
+        if (backfilled.isNotEmpty()) {
+            facetDao.upsertAll(backfilled)
+        }
+        return backfilled.size
+    }
 
     suspend fun recordReview(
         progress: SrsProgressEntity,
@@ -477,7 +581,9 @@ class WordRepository(
             if (cleanMeaning.isEmpty()) return@mapNotNull null
             sense.copy(
                 partOfSpeech = sense.partOfSpeech.trim().lowercase().ifEmpty { partOfSpeech.trim().lowercase() },
+                englishMeaning = sense.englishMeaning.trim(),
                 meaningVi = cleanMeaning,
+                falseFriendNote = sense.falseFriendNote.trim(),
                 usageContext = sense.usageContext.trim(),
                 collocations = sense.collocations.map { it.trim() }.filter { it.isNotEmpty() },
                 synonyms = sense.synonyms.map { it.trim() }.filter { it.isNotEmpty() },
@@ -523,6 +629,7 @@ class WordRepository(
             partOfSpeech = partOfSpeech.trim().lowercase(),
             cefrLevel = cefrLevel.trim().uppercase().ifEmpty { "B1" },
             meaningVi = meaningVi.trim(),
+            englishMeaning = englishMeaning.trim(),
             nuanceNote = nuanceNote.trim(),
             examplesJson = json.encodeToString(bilingualExamples),
             lemma = normalizedLemma,

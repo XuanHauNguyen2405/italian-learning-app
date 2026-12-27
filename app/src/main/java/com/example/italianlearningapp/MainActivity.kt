@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
         val repository = WordRepository(
             wordDao = database.wordDao(),
             reviewLogDao = database.reviewLogDao(),
+            wordFacetDao = database.wordFacetDao(),
             aiDictionaryService = AiDictionaryService(
                 apiKeyProvider = { aiConfigPreferences.getEffectiveApiKey() },
                 baseUrlProvider = { aiConfigPreferences.getEffectiveBaseUrl() },
@@ -136,8 +137,11 @@ class MainActivity : ComponentActivity() {
                 reminderPreferences.clearSnoozeUntil()
             }
         )
-        if (reminderPreferences.needsArticleCleanup()) {
-            lifecycleScope.launch(Dispatchers.IO) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+                repository.backfillFacetsFromLogsIfEmpty()
+            }
+            if (reminderPreferences.needsArticleCleanup()) {
                 runCatching {
                     repository.cleanupDuplicateArticles()
                     reminderPreferences.markArticleCleanupCompleted()
@@ -407,6 +411,13 @@ private fun ItalianLearningAppRoot(
             onEnrichWordWithAi = { existing, onComplete ->
                 homeViewModel.enrichExistingWordWithAi(existing, onComplete)
             },
+            onPreviewReEnrichWithAi = { existing, contextNote, onComplete ->
+                homeViewModel.previewReEnrichWordWithAi(existing, contextNote, onComplete)
+            },
+            onApplyReEnrichPreview = { existing, preview, onComplete ->
+                homeViewModel.applyReEnrichPreview(existing, preview, onComplete)
+            },
+            facetsByWordId = homeUiState.facetsByWordId,
             onSaveEditedWord = { updated, existingConj ->
                 homeViewModel.saveManualWord(updated, existingConj)
             },
@@ -558,6 +569,10 @@ private fun ItalianLearningAppRoot(
                                 returnToStudyFromSettings = false
                                 selectedTab = MainTab.DASHBOARD
                             },
+                            englishGlossMissingCount = homeUiState.englishGlossMissingCount,
+                            englishBackfillState = homeUiState.englishBackfillState,
+                            onStartEnglishBackfill = { homeViewModel.backfillMissingEnglishGlosses() },
+                            onCancelEnglishBackfill = { homeViewModel.cancelEnglishBackfill() },
                             showBackButton = returnToStudyFromSettings,
                             onNavigateBack = {
                                 returnToStudyFromSettings = false
