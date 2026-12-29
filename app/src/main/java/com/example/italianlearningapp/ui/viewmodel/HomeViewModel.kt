@@ -2,6 +2,8 @@ package com.example.italianlearningapp.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.italianlearningapp.data.backfill.BackfillProgressState
+import com.example.italianlearningapp.data.backfill.EnglishBackfillRunner
 import com.example.italianlearningapp.data.local.VerbConjugationEntity
 import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordFacetEntity
@@ -216,7 +218,7 @@ data class HomeUiState(
     val enrichingWordIds: Set<Long> = emptySet(),
     val facetsByWordId: Map<Long, Map<String, WordFacetEntity>> = emptyMap(),
     val englishGlossMissingCount: Int = 0,
-    val englishBackfillState: BatchEnrichmentState = BatchEnrichmentState(),
+    val englishBackfillState: BackfillProgressState = BackfillProgressState(),
     val showEnglishGloss: Boolean = true
 )
 
@@ -241,7 +243,11 @@ class HomeViewModel(
     private val _relatedQueueProgress = MutableStateFlow<RelatedQueueProgress?>(null)
     private val _queuedRelatedNormalizedKeys = MutableStateFlow<Set<String>>(emptySet())
     private val _batchEnrichmentState = MutableStateFlow(BatchEnrichmentState())
-    private val _englishBackfillState = MutableStateFlow(BatchEnrichmentState())
+    private val englishBackfillRunner = EnglishBackfillRunner(
+        loadMissingWords = { repository.getAllWordsOnce() },
+        fetchBatch = { items -> repository.generateEnglishGlossBatch(items) },
+        persistBatch = { updates -> repository.applyEnglishGlossBatch(updates) }
+    )
     private val _enrichingWordIds = MutableStateFlow<Set<Long>>(emptySet())
     private val allFacetsFlow: Flow<Map<Long, Map<String, WordFacetEntity>>> =
         repository.observeAllFacets().map { facets ->
@@ -377,7 +383,7 @@ class HomeViewModel(
         _batchEnrichmentState,
         _enrichingWordIds,
         allFacetsFlow,
-        _englishBackfillState
+        englishBackfillRunner.state
     ) { batchState, enrichingIds, facetsMap, englishBackfill ->
         Quadruple(batchState, enrichingIds, facetsMap, englishBackfill)
     }
@@ -418,7 +424,7 @@ class HomeViewModel(
             BatchEnrichmentState,
             Set<Long>,
             Map<Long, Map<String, WordFacetEntity>>,
-            BatchEnrichmentState
+            BackfillProgressState
             >
         @Suppress("UNCHECKED_CAST")
         val evaluationPair = values[9] as Pair<Long, ReminderSettings>
@@ -1170,79 +1176,42 @@ class HomeViewModel(
     }
 
     /**
-     * Backfills `englishMeaning` for legacy words in safe batches (`1.5s` pause between calls)
-     * without touching SRS progress, review logs, or word facets.
+     * Continuously backfills `words.englishMeaning` across ALL remaining missing words
+     * using lightweight multi-word JSON-array batches with per-batch atomic persistence,
+     * rate-limit Retry-After/backoff countdowns, and cooperative pause/cancel.
      */
-    fun backfillMissingEnglishGlosses(batchLimit: Int = 10) {
-        if (englishBackfillJob?.isActive == true) return
+    fun backfillMissingEnglishGlosses() {
+        launchEnglishBackfill(onlyWordIds = null)
+    }
+
+    fun retryFailedEnglishBackfill() {
+        val failedIds = englishBackfillRunner.state.value.failedWordIds
+        if (failedIds.isEmpty()) return
+        launchEnglishBackfill(onlyWordIds = failedIds)
+    }
+
+    private fun launchEnglishBackfill(onlyWordIds: Set<Long>?) {
+        if (englishBackfillJob?.isActive == true || englishBackfillRunner.state.value.isRunning) return
         if (!repository.hasAiApiKey()) {
             _showMissingApiKeyDialog.value = true
             return
         }
 
         englishBackfillJob = viewModelScope.launch {
-            val targets = repository.getAllWordsOnce()
-                .filter { it.word.englishMeaning.isBlank() }
-                .take(batchLimit.coerceIn(1, 50))
-            if (targets.isEmpty()) {
-                _snackbarEvents.emit("Tất cả từ vựng đều đã có nghĩa tiếng Anh (L3)!")
-                return@launch
-            }
-
-            val total = targets.size
-            var succeeded = 0
-            var failed = 0
-            var wasCanceled = false
-            var missingKeyHit = false
-
-            try {
-                for ((index, target) in targets.withIndex()) {
-                    _englishBackfillState.value = BatchEnrichmentState(
-                        isRunning = true,
-                        currentIndex = index + 1,
-                        totalCount = total,
-                        currentWord = target.word.italianWord,
-                        currentWordId = target.word.id,
-                        succeededCount = succeeded,
-                        failedCount = failed
-                    )
-                    val result = repository.backfillEnglishGlossForWord(target)
-                    result.onSuccess {
-                        succeeded++
-                    }.onFailure { error ->
-                        val msg = error.message.orEmpty()
-                        if (msg.contains("AI_API_KEY", ignoreCase = true) ||
-                            msg.contains("GEMINI_API_KEY", ignoreCase = true)
-                        ) {
-                            missingKeyHit = true
-                            _showMissingApiKeyDialog.value = true
-                        } else {
-                            failed++
-                        }
-                    }
-                    if (missingKeyHit) break
-                    if (index < targets.lastIndex) {
-                        delay(1_500L)
-                    }
+            val result = englishBackfillRunner.run(onlyWordIds = onlyWordIds)
+            if (result.isAuthError) {
+                if (!repository.hasAiApiKey()) {
+                    _showMissingApiKeyDialog.value = true
                 }
-            } catch (e: CancellationException) {
-                wasCanceled = true
-                throw e
-            } finally {
-                _englishBackfillState.value = BatchEnrichmentState()
-                if (!missingKeyHit && (succeeded > 0 || failed > 0 || wasCanceled)) {
-                    val summary = when {
-                        wasCanceled -> "Đã dừng bổ sung EN ($succeeded/$total từ)."
-                        failed > 0 -> "Đã bổ sung EN: $succeeded/$total từ ($failed lỗi)."
-                        else -> "Đã bổ sung nghĩa tiếng Anh cho $succeeded/$total từ!"
-                    }
-                    _snackbarEvents.tryEmit(summary)
-                }
+                result.statusMessage?.let { _snackbarEvents.tryEmit(it) }
+            } else {
+                result.statusMessage?.let { _snackbarEvents.tryEmit(it) }
             }
         }
     }
 
     fun cancelEnglishBackfill() {
+        englishBackfillRunner.cancel()
         englishBackfillJob?.cancel()
     }
 

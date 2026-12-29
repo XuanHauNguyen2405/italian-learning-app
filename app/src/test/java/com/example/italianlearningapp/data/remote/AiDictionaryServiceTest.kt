@@ -880,4 +880,44 @@ class AiDictionaryServiceTest {
         assertTrue(prompt.contains("Wiktionary"))
         assertEquals("short gloss", service.sanitizeSingleLineEnglishGloss("  short\ngloss  "))
     }
+
+    @Test
+    fun `parseEnglishGlossBatchJson validates IDs, filters blanks, handles wrappers, and sanitizes notes`() {
+        val rawArrayJson = """
+            ```json
+            [
+              {"id": 1, "englishMeaning": "habit\ncustom", "falseFriendNote": "note\nline"},
+              {"id": 2, "english_meaning": "   "},
+              {"id": 999, "englishMeaning": "hallucinated id"},
+              {"id": 1, "englishMeaning": "duplicate ignored"},
+              {"id": "3", "english_meaning": "maybe; if only"}
+            ]
+            ```
+        """.trimIndent()
+        val parsed = service.parseEnglishGlossBatchJson(
+            rawJson = rawArrayJson,
+            allowedIds = setOf(1L, 2L, 3L, 4L)
+        )
+        assertEquals(2, parsed.size)
+        assertEquals(1L, parsed[0].id)
+        assertEquals("habit custom", parsed[0].englishMeaning)
+        assertEquals("note line", parsed[0].falseFriendNote)
+        assertEquals(3L, parsed[1].id)
+        assertEquals("maybe; if only", parsed[1].englishMeaning)
+
+        val wrappedJson = """
+            {
+              "items": [
+                {"id": 4, "englishMeaning": "to realize"}
+              ]
+            }
+        """.trimIndent()
+        val wrapped = service.parseEnglishGlossBatchJson(
+            rawJson = wrappedJson,
+            allowedIds = setOf(4L)
+        )
+        assertEquals(1, wrapped.size)
+        assertEquals(4L, wrapped.single().id)
+        assertEquals("to realize", wrapped.single().englishMeaning)
+    }
 }

@@ -604,6 +604,7 @@ private fun ItalianLearningAppRoot(
                             englishBackfillState = homeUiState.englishBackfillState,
                             onStartEnglishBackfill = { homeViewModel.backfillMissingEnglishGlosses() },
                             onCancelEnglishBackfill = { homeViewModel.cancelEnglishBackfill() },
+                            onRetryFailedEnglishBackfill = { homeViewModel.retryFailedEnglishBackfill() },
                             settingsViewModel = settingsViewModel,
                             showBackButton = returnToStudyFromSettings,
                             onNavigateBack = {

@@ -522,6 +522,18 @@ class HomeViewModelTest {
         override suspend fun insertWord(word: WordEntity): Long =
             if (word.id > 0L) word.id else nextWordId++
         override suspend fun updateWord(word: WordEntity) = Unit
+        override suspend fun updateEnglishMeaning(wordId: Long, englishMeaning: String): Int {
+            var changed = 0
+            wordsFlow.value = wordsFlow.value.map { item ->
+                if (item.word.id == wordId) {
+                    changed++
+                    item.copy(word = item.word.copy(englishMeaning = englishMeaning))
+                } else {
+                    item
+                }
+            }
+            return changed
+        }
         override suspend fun deleteWordById(wordId: Long) = Unit
         override suspend fun insertVerbConjugation(conjugation: VerbConjugationEntity) = Unit
         override suspend fun deleteVerbConjugationByWordId(wordId: Long) = Unit

@@ -988,6 +988,7 @@ class StudyViewModelTest {
             wordsFlow.map { list -> list.firstOrNull { it.word.id == wordId } }
         override suspend fun insertWord(word: WordEntity): Long = word.id
         override suspend fun updateWord(word: WordEntity) = Unit
+        override suspend fun updateEnglishMeaning(wordId: Long, englishMeaning: String): Int = 0
         override suspend fun deleteWordById(wordId: Long) = Unit
         override suspend fun insertVerbConjugation(conjugation: VerbConjugationEntity) = Unit
         override suspend fun deleteVerbConjugationByWordId(wordId: Long) = Unit

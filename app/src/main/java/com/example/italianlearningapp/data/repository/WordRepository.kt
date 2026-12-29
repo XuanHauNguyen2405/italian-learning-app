@@ -259,6 +259,24 @@ class WordRepository(
         return enrichExistingWordWithAi(existing, contextNote = null)
     }
 
+    suspend fun generateEnglishGlossBatch(
+        items: List<com.example.italianlearningapp.data.remote.EnglishGlossBatchInput>
+    ): Result<List<com.example.italianlearningapp.data.remote.EnglishGlossBatchResult>> =
+        aiDictionaryService.generateEnglishGlossBatch(items)
+
+    /**
+     * Atomically updates ONLY `words.englishMeaning` for the supplied word IDs without touching
+     * `meaningVi`, examples, senses, `SrsProgressEntity`, `review_logs`, or `word_facets`.
+     */
+    suspend fun applyEnglishGlossBatch(updates: Map<Long, String>): Int {
+        if (updates.isEmpty()) return 0
+        val updatedCount = wordDao.updateEnglishMeaningsBatch(updates)
+        if (updatedCount > 0) {
+            onWordsChanged?.invoke()
+        }
+        return updatedCount
+    }
+
     /**
      * One-time safe non-destructive cleanup pass that strips duplicated/embedded articles
      * (e.g. `"il il cibo"` -> article `"il"`, word `"cibo"`) and repairs phonologically wrong

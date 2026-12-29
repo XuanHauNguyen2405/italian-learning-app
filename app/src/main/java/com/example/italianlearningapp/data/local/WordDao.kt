@@ -121,6 +121,21 @@ interface WordDao {
     @Update
     suspend fun updateWord(word: WordEntity)
 
+    @Query("UPDATE words SET englishMeaning = :englishMeaning WHERE id = :wordId")
+    suspend fun updateEnglishMeaning(wordId: Long, englishMeaning: String): Int
+
+    @Transaction
+    suspend fun updateEnglishMeaningsBatch(updates: Map<Long, String>): Int {
+        var updatedCount = 0
+        for ((wordId, gloss) in updates) {
+            val cleanGloss = gloss.trim()
+            if (cleanGloss.isNotEmpty()) {
+                updatedCount += updateEnglishMeaning(wordId = wordId, englishMeaning = cleanGloss)
+            }
+        }
+        return updatedCount
+    }
+
     @Query("DELETE FROM words WHERE id = :wordId")
     suspend fun deleteWordById(wordId: Long)
 

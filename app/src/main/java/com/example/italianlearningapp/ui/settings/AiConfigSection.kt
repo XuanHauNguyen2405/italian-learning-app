@@ -41,6 +41,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -51,6 +52,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,11 +61,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.italianlearningapp.data.backfill.BackfillProgressState
 import com.example.italianlearningapp.data.remote.AiConfigSettings
 import com.example.italianlearningapp.data.remote.AiDictionaryService
 import com.example.italianlearningapp.ui.components.ChunkyButton
@@ -98,10 +102,10 @@ internal fun AiConfigSection(
     onTestConnection: () -> Unit,
     onToggleAutoAddLemma: (Boolean) -> Unit,
     englishGlossMissingCount: Int = 0,
-    englishBackfillState: com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState =
-        com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState(),
+    englishBackfillState: BackfillProgressState = BackfillProgressState(),
     onStartEnglishBackfill: () -> Unit = {},
-    onCancelEnglishBackfill: () -> Unit = {}
+    onCancelEnglishBackfill: () -> Unit = {},
+    onRetryFailedEnglishBackfill: () -> Unit = {}
 ) {
     val colors = AppTheme.colors
     var isApiKeyVisible by remember { mutableStateOf(false) }
@@ -514,6 +518,19 @@ internal fun AiConfigSection(
 
         HorizontalDivider(color = colors.cardBorder)
 
+        val view = LocalView.current
+        DisposableEffect(englishBackfillState.isRunning) {
+            if (englishBackfillState.isRunning) {
+                val previousKeepScreenOn = view.keepScreenOn
+                view.keepScreenOn = true
+                onDispose {
+                    view.keepScreenOn = previousKeepScreenOn
+                }
+            } else {
+                onDispose {}
+            }
+        }
+
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -529,62 +546,141 @@ internal fun AiConfigSection(
                     )
                     Text(
                         text = if (englishGlossMissingCount > 0) {
-                            "Còn $englishGlossMissingCount từ chưa có nghĩa EN (chạy lô an toàn, giữ nguyên lịch SRS)"
+                            "Còn $englishGlossMissingCount từ chưa có nghĩa tiếng Anh"
                         } else {
-                            "Tất cả từ vựng đều đã có nghĩa tiếng Anh (L3)."
+                            "Tất cả từ đã có nghĩa tiếng Anh ✓"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
+                        color = if (englishGlossMissingCount > 0) colors.textSecondary else colors.primaryGreen
                     )
+                }
+                if (englishBackfillState.isRunning && englishBackfillState.totalChunks > 0) {
+                    Surface(
+                        color = colors.skyBlue.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "Lô ${englishBackfillState.currentChunk}/${englishBackfillState.totalChunks}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.skyBlue,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 
             if (englishBackfillState.isRunning) {
-                val progress = if (englishBackfillState.totalCount > 0) {
-                    englishBackfillState.currentIndex.toFloat() /
-                        englishBackfillState.totalCount.toFloat()
+                val progress = if (englishBackfillState.totalRemainingAtStart > 0) {
+                    englishBackfillState.processedCount.toFloat() /
+                        englishBackfillState.totalRemainingAtStart.toFloat()
                 } else {
                     0f
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    androidx.compose.material3.LinearProgressIndicator(
+                    LinearProgressIndicator(
                         progress = { progress.coerceIn(0f, 1f) },
                         color = colors.skyBlue,
                         trackColor = colors.elevatedSurface,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Text(
+                        text = englishBackfillState.statusMessage
+                            ?: "Đang xử lý ${englishBackfillState.processedCount}/${englishBackfillState.totalRemainingAtStart} từ...",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (englishBackfillState.waitSeconds != null) colors.warmOrange else colors.skyBlue
+                    )
+                    Text(
+                        text = "Các lô đã hoàn tất đều được lưu tự động.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted
+                    )
+                    OutlinedButton(
+                        onClick = onCancelEnglishBackfill,
+                        border = BorderStroke(1.2.dp, colors.coralRed.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.coralRed),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Đang xử lý ${englishBackfillState.currentIndex}/${englishBackfillState.totalCount}: ${englishBackfillState.currentWord}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.skyBlue,
-                            modifier = Modifier.weight(1f)
+                            text = "Tạm dừng / Dừng",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
                         )
-                        TextButton(onClick = onCancelEnglishBackfill) {
-                            Text("Hủy", color = colors.coralRed, fontWeight = FontWeight.Bold)
-                        }
                     }
                 }
-            } else if (englishGlossMissingCount > 0) {
+            } else {
+                val statusMsg = englishBackfillState.statusMessage
+                if (!statusMsg.isNullOrBlank()) {
+                    Text(
+                        text = statusMsg,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = when {
+                            englishBackfillState.isAuthError -> colors.coralRed
+                            englishBackfillState.failedCount > 0 -> colors.warmOrange
+                            englishBackfillState.isCompleted -> colors.primaryGreen
+                            else -> colors.textSecondary
+                        }
+                    )
+                }
+
+                if (englishBackfillState.failedCount > 0 && englishBackfillState.failedWordIds.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = onRetryFailedEnglishBackfill,
+                        border = BorderStroke(1.3.dp, colors.warmOrange.copy(alpha = 0.7f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.warmOrange),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RestartAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Thử lại ${englishBackfillState.failedCount} từ lỗi",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
                 OutlinedButton(
                     onClick = onStartEnglishBackfill,
-                    border = BorderStroke(1.3.dp, colors.skyBlue.copy(alpha = 0.6f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.skyBlue),
+                    enabled = englishGlossMissingCount > 0,
+                    border = BorderStroke(
+                        1.3.dp,
+                        if (englishGlossMissingCount > 0) {
+                            colors.skyBlue.copy(alpha = 0.6f)
+                        } else {
+                            colors.cardBorder
+                        }
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = colors.skyBlue,
+                        disabledContentColor = colors.primaryGreen
+                    ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = if (englishGlossMissingCount > 0) {
+                            Icons.Rounded.AutoAwesome
+                        } else {
+                            Icons.Rounded.CheckCircleOutline
+                        },
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Bổ sung nghĩa tiếng Anh cho từ cũ",
+                        text = if (englishGlossMissingCount > 0) {
+                            "Cập nhật tất cả ($englishGlossMissingCount từ)"
+                        } else {
+                            "Tất cả từ đã có nghĩa tiếng Anh ✓"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )

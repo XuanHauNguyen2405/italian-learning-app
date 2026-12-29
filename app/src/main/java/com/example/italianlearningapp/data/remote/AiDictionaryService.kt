@@ -10,10 +10,12 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -208,6 +210,222 @@ class AiDictionaryService(
         }
 
         return executeChatCompletion(requestPayload)
+    }
+
+    /**
+     * Generates concise 1-line English glosses (L3 bridge) for a batch of legacy words in ONE
+     * compact JSON-array AI call without regenerating Vietnamese meanings, examples, or conjugations.
+     * Single-attempt HTTP execution returns typed [AiBatchError] instances so callers control
+     * retry/backoff countdowns cleanly.
+     */
+    suspend fun generateEnglishGlossBatch(
+        items: List<EnglishGlossBatchInput>
+    ): Result<List<EnglishGlossBatchResult>> = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) {
+            return@withContext Result.success(emptyList())
+        }
+
+        val resolvedKey = apiKeyProvider().trim()
+        if (resolvedKey.isBlank()) {
+            return@withContext Result.failure(
+                AiBatchError.FatalAuthOrConfig(
+                    message = "Chưa có AI_API_KEY. Hãy vào Cài đặt để nhập API key."
+                )
+            )
+        }
+        val validatedBaseUrl = AiConfigPreferences.validateBaseUrl(baseUrlProvider())
+            .getOrElse { error ->
+                return@withContext Result.failure(
+                    AiBatchError.FatalAuthOrConfig(
+                        message = error.message.orEmpty().ifBlank { "Base URL không hợp lệ." },
+                        cause = error
+                    )
+                )
+            }
+        val endpoint = "${validatedBaseUrl.trimEnd('/')}/chat/completions"
+        val resolvedModel = modelIdProvider().trim().ifBlank { MODEL_ID }
+        val userPrompt = buildEnglishGlossBatchUserPrompt(items)
+
+        val requestPayload = buildJsonObject {
+            put("model", resolvedModel)
+            put("temperature", 0.15)
+            put("reasoning_effort", REASONING_EFFORT)
+            put("max_completion_tokens", BATCH_GLOSS_MAX_COMPLETION_TOKENS)
+            putJsonArray("messages") {
+                add(
+                    buildJsonObject {
+                        put("role", "system")
+                        put("content", ENGLISH_GLOSS_BATCH_SYSTEM_PROMPT)
+                    }
+                )
+                add(
+                    buildJsonObject {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    }
+                )
+            }
+        }
+
+        val outcome = executeSingleAttempt(
+            endpoint = endpoint,
+            apiKey = resolvedKey,
+            payload = requestPayload
+        )
+        if (outcome.result.isFailure) {
+            val error = outcome.result.exceptionOrNull()
+            val safeMessage = sanitizeSensitiveError(
+                raw = error?.message.orEmpty().ifBlank { "Lỗi kết nối máy chủ AI." },
+                apiKey = resolvedKey
+            )
+            val typedError: AiBatchError = when (val code = outcome.httpCode) {
+                401, 403 -> AiBatchError.FatalAuthOrConfig(
+                    message = "API Key không hợp lệ hoặc bị từ chối (HTTP $code).",
+                    httpCode = code,
+                    cause = error
+                )
+                HTTP_TOO_MANY_REQUESTS -> {
+                    val hasExplicitWait = !outcome.retryAfterHeader.isNullOrBlank() ||
+                        (!outcome.rawErrorBody.isNullOrBlank() &&
+                            TRY_AGAIN_SECONDS_REGEX.containsMatchIn(outcome.rawErrorBody))
+                    val parsedWait = if (hasExplicitWait) {
+                        parseRetryAfterSeconds(
+                            retryAfterHeader = outcome.retryAfterHeader,
+                            errorBody = outcome.rawErrorBody,
+                            maxWaitSeconds = MAX_BATCH_RETRY_WAIT_SECONDS
+                        )
+                    } else {
+                        null
+                    }
+                    AiBatchError.RateLimit(
+                        retryAfterSeconds = parsedWait,
+                        message = safeMessage,
+                        cause = error
+                    )
+                }
+                else -> AiBatchError.Transient(
+                    message = safeMessage,
+                    httpCode = code,
+                    isParseError = false,
+                    cause = error
+                )
+            }
+            return@withContext Result.failure(typedError)
+        }
+
+        val rawContent = outcome.result.getOrNull().orEmpty()
+        val allowedIds = items.mapTo(HashSet(items.size)) { it.id }
+        return@withContext runCatching {
+            parseEnglishGlossBatchJson(rawContent, allowedIds)
+        }.recoverCatching { parseError ->
+            throw AiBatchError.Transient(
+                message = parseError.message.orEmpty()
+                    .ifBlank { "AI trả về JSON không hợp lệ cho lô nghĩa tiếng Anh." },
+                httpCode = outcome.httpCode,
+                isParseError = true,
+                cause = parseError
+            )
+        }
+    }
+
+    internal fun buildEnglishGlossBatchUserPrompt(items: List<EnglishGlossBatchInput>): String {
+        val payload = buildJsonArray {
+            for (item in items) {
+                add(
+                    buildJsonObject {
+                        put("id", item.id)
+                        put("it", item.italianWord.trim())
+                        put("vi", item.vietnameseMeaning.trim())
+                        if (item.partOfSpeech.isNotBlank()) {
+                            put("pos", item.partOfSpeech.trim())
+                        }
+                        if (item.contextExample.isNotBlank()) {
+                            put("ex", item.contextExample.trim().take(120))
+                        }
+                    }
+                )
+            }
+        }
+        return payload.toString()
+    }
+
+    internal fun parseEnglishGlossBatchJson(
+        rawJson: String,
+        allowedIds: Set<Long>
+    ): List<EnglishGlossBatchResult> {
+        val withoutThinkTags = rawJson
+            .replace(THINK_TAG_REGEX, "")
+            .trim()
+        val cleaned = withoutThinkTags
+            .replace(OPENING_FENCE_REGEX, "")
+            .replace(CLOSING_FENCE_REGEX, "")
+            .trim()
+
+        val rootElement = parseResilientJsonElement(cleaned)
+        val arrayElement = extractBatchJsonArray(rootElement)
+            ?: throw IllegalStateException("AI không trả về mảng JSON hợp lệ cho nghĩa tiếng Anh.")
+
+        val results = mutableListOf<EnglishGlossBatchResult>()
+        val seenIds = mutableSetOf<Long>()
+        for (entry in arrayElement) {
+            val obj = entry as? JsonObject ?: continue
+            val rawId = obj["id"]?.let { el ->
+                (el as? JsonPrimitive)?.longOrNull
+                    ?: (el as? JsonPrimitive)?.contentOrNull?.trim()?.toLongOrNull()
+            } ?: continue
+            if (rawId !in allowedIds || !seenIds.add(rawId)) continue
+
+            val rawEnglish = (obj["englishMeaning"] ?: obj["english_meaning"])
+                ?.let { (it as? JsonPrimitive)?.contentOrNull }
+                .orEmpty()
+            val sanitizedEnglish = sanitizeSingleLineEnglishGloss(rawEnglish)
+            if (sanitizedEnglish.isEmpty()) continue
+
+            val rawFalseFriend = (obj["falseFriendNote"] ?: obj["false_friend_note"])
+                ?.let { (it as? JsonPrimitive)?.contentOrNull }
+                .orEmpty()
+            val sanitizedFalseFriend = sanitizeFalseFriendNote(rawFalseFriend)
+
+            results += EnglishGlossBatchResult(
+                id = rawId,
+                englishMeaning = sanitizedEnglish,
+                falseFriendNote = sanitizedFalseFriend
+            )
+        }
+        return results
+    }
+
+    private fun extractBatchJsonArray(element: JsonElement, depth: Int = 0): JsonArray? {
+        if (depth > 2) return null
+        return when (element) {
+            is JsonArray -> element
+            is JsonObject -> {
+                val candidate = element["items"]
+                    ?: element["results"]
+                    ?: element["data"]
+                    ?: if (element.size == 1) element.values.first() else null
+                when (candidate) {
+                    is JsonArray -> candidate
+                    is JsonObject -> extractBatchJsonArray(candidate, depth + 1)
+                    else -> null
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun sanitizeFalseFriendNote(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\r\\n\\t]+"), " ")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+            .trim('"', '\'', '“', '”')
+        if (cleaned.isEmpty() || isPlaceholderValue(cleaned)) return ""
+        return if (cleaned.length <= MAX_FALSE_FRIEND_NOTE_LENGTH) {
+            cleaned
+        } else {
+            cleaned.take(MAX_FALSE_FRIEND_NOTE_LENGTH - 1).trimEnd(' ', ',', ';') + "…"
+        }
     }
 
     suspend fun testConnection(
@@ -865,10 +1083,12 @@ class AiDictionaryService(
         private const val HTTP_TOO_MANY_REQUESTS = 429
         private const val REASONING_EFFORT = "low"
         internal const val MAX_COMPLETION_TOKENS = 2500
+        internal const val BATCH_GLOSS_MAX_COMPLETION_TOKENS = 1200
         private const val TEST_MAX_COMPLETION_TOKENS = 128
 
         internal const val MIN_RETRY_WAIT_SECONDS = 2
         internal const val MAX_RETRY_WAIT_SECONDS = 30
+        internal const val MAX_BATCH_RETRY_WAIT_SECONDS = 60
         internal const val RETRY_SAFETY_BUFFER_SECONDS = 1
         internal const val FALLBACK_WAIT_THRESHOLD_SECONDS = 10
         private const val DEFAULT_RETRY_WAIT_SECONDS = 5
@@ -897,6 +1117,7 @@ class AiDictionaryService(
         private val FORBIDDEN_HEADWORD_CHARS = setOf('{', '}', '[', ']', '"', '\n', '\r', '\t')
         private const val MAX_HEADWORD_LENGTH = 80
         internal const val MAX_ENGLISH_GLOSS_LENGTH = 80
+        internal const val MAX_FALSE_FRIEND_NOTE_LENGTH = 140
         private const val MAX_CONJUGATION_CELL_LENGTH = 64
 
         internal fun sanitizeSensitiveError(raw: String, apiKey: String): String {
@@ -919,7 +1140,8 @@ class AiDictionaryService(
         internal fun parseRetryAfterSeconds(
             retryAfterHeader: String?,
             errorBody: String?,
-            defaultSeconds: Int = DEFAULT_RETRY_WAIT_SECONDS
+            defaultSeconds: Int = DEFAULT_RETRY_WAIT_SECONDS,
+            maxWaitSeconds: Int = MAX_RETRY_WAIT_SECONDS
         ): Int {
             val fromHeader = retryAfterHeader
                 ?.trim()
@@ -942,7 +1164,7 @@ class AiDictionaryService(
 
             val rawSeconds = fromHeader ?: fromBody ?: defaultSeconds.toDouble()
             return (ceil(rawSeconds).toInt() + RETRY_SAFETY_BUFFER_SECONDS)
-                .coerceIn(MIN_RETRY_WAIT_SECONDS, MAX_RETRY_WAIT_SECONDS)
+                .coerceIn(MIN_RETRY_WAIT_SECONDS, maxWaitSeconds)
         }
 
         /**
@@ -1017,6 +1239,16 @@ class AiDictionaryService(
                 "with 2-5 essential prepositions (a, in, da, di, su, per, con) and a 1-2 sentence Vietnamese `contrast_tip` explaining how to choose; " +
                 "otherwise set `preposition_guide` to null. " +
                 "Return ONLY ONE single root JSON object starting with '{' and ending with '}'. NEVER wrap the result in a JSON array '[...]'."
+
+        private const val ENGLISH_GLOSS_BATCH_SYSTEM_PROMPT =
+            "Italian-to-English gloss assistant for Vietnamese learners. " +
+                "Given a JSON array of Italian words with their Vietnamese meanings, return ONLY a valid JSON array " +
+                "where every object has strictly: " +
+                "{\"id\":number,\"englishMeaning\":string,\"falseFriendNote\":string}. " +
+                "Rules: match each input `id` exactly; keep `englishMeaning` a crisp 1-line everyday English gloss (<=80 chars, " +
+                "matching the provided Vietnamese meaning and part of speech); put a concise false-friend warning in " +
+                "`falseFriendNote` ONLY if misleading for English speakers (e.g. 'attuale ≠ actual'), else \"\"; " +
+                "do NOT omit IDs, do NOT invent new IDs, and do NOT wrap in markdown or prose."
 
         private const val GRAMMAR_QA_SYSTEM_INSTRUCTION =
             "Expert Italian tutor for Vietnamese B1-B2 learners. Answer concisely in Vietnamese " +

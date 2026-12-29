@@ -90,6 +90,7 @@ object SampleData {
             partOfSpeech = "verbo",
             cefrLevel = "B2",
             meaningVi = "trở nên; tự nhận ra (trong cụm rendersi conto)",
+            englishMeaning = "to become; to realize (rendersi conto)",
             nuanceNote = "Động từ phản thân (riflessivo). Rất phổ biến trong cụm 'rendersi conto di...' (nhận ra điều gì) hoặc 'rendersi disponibile' (tỏ ra sẵn sàng). Luôn dùng trợ động từ essere.",
             examplesJson = json.encodeToString(
                 listOf(
@@ -131,6 +132,7 @@ object SampleData {
             partOfSpeech = "sostantivo",
             cefrLevel = "B1",
             meaningVi = "thói quen, tập quán",
+            englishMeaning = "habit, custom",
             nuanceNote = "Danh từ giống cái (la/l'abitudine, số nhiều: le abitudini). Thường đi với động từ 'avere l'abitudine di + infinito' hoặc 'prendere l'abitudine di'.",
             examplesJson = json.encodeToString(
                 listOf(
@@ -165,6 +167,7 @@ object SampleData {
             partOfSpeech = "avverbio",
             cefrLevel = "B1",
             meaningVi = "ước gì, giá mà; có lẽ, thậm chí",
+            englishMeaning = "if only, I wish; maybe, even",
             nuanceNote = "Từ đa nghĩa rất tự nhiên trong giao tiếp: đứng đầu câu với Congiuntivo Imperfetto mang nghĩa 'giá mà!' (Magari potessi!); đứng một mình nghĩa là 'ước gì được vậy!'; giữa câu mang nghĩa 'có lẽ/thậm chí'.",
             examplesJson = json.encodeToString(
                 listOf(

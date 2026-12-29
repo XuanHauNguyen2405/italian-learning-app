@@ -1,11 +1,18 @@
-# Italian SRS (v1.4.4)
+# Italian SRS (v1.4.5)
 
 [![Android CI](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml/badge.svg)](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **FSRS-6** spaced repetition, **Room** (non-destructive migrations up to v10), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
 
-## What's New in v1.4.4
+## What's New in v1.4.5
+- **One-Tap Continuous Batched EN-Gloss Backfill (`EnglishBackfillRunner`, `AiDictionaryService`, `WordDao`, `HomeViewModel`, `AiConfigSection`):** Replaces the old 10-word-per-tap backfill cap with a continuous, resumable multi-word JSON-array runner that processes **all** remaining words missing `englishMeaning` in a single tap (`10` words per request, `1.2s` inter-chunk pacing):
+  - **Resilient Rate-Limit & Error Recovery:** Parses `HTTP 429` `Retry-After` headers (clamped `2–60s`) or applies exponential backoff (`2s → 4s → 8s → 16s`) with live 1-second countdown status; retries transient/parse errors and falls back to a single-level chunk split (`5 + 5`) so one problematic entry cannot block the batch; halts immediately on `401`/`403` auth errors while keeping all previously saved chunks intact.
+  - **Safe Per-Batch Persistence & Isolation:** Writes only `words.englishMeaning` immediately after each chunk (`updateEnglishMeaningsBatch`)—never modifying `meaningVi`, `sensesJson`, `SrsProgressEntity`, `review_logs`, or `word_facets`. Room DB remains unchanged at schema version **`10`**.
+  - **Live Settings Progress & Controls:** Shows remaining missing count, chunk badge (`Lô X/Y`), live progress bar, auto-save reassurance note, temporary `keepScreenOn` while actively running, cooperative **`Tạm dừng / Dừng`** button, and a **`Thử lại N từ lỗi`** button when any entries fail.
+- **Word-Creation Audit (`SampleData`):** Audited all word-creation paths (`WordRepository.addWordWithAi`, `previewReEnrichWordWithAi`, `WordDetailSheet`, `BackupManager`, `SampleData`) and populated `englishMeaning` for the seeded B1–B2 sample words (`rendersi`, `abitudine`, `magari`).
+
+## Highlights from v1.4.4
 - **Split Daily Limits — New Words/Day vs. Unlimited Due Reviews (`ReminderPreferences`, `DailyReviewQueueSelector`, `StudyViewModel`, `HomeViewModel`, `DashboardScreen`, `StudyAppearanceSection`):** Replaces the old single combined daily cap with separate tracks matching MochiMochi/FSRS best practice:
   - **Daily New-Word Limit (`Số từ mới mỗi ngày`):** Configurable presets (`0 — Tạm dừng`, `5`, `10` default, `15`, `20`, `30`, `Không giới hạn`) with date-aware rollover tracking (`dailyIntroducedNewWordIds` + temporary `dailyBonusNewWords`), session order selector (`Ôn từ cũ trước` default, `Xen kẽ`, `Từ mới trước`), and a one-time automatic migration (`splitLimitsMigrated`).
   - **Unlimited Due Reviews by Default:** Moves the legacy review cap under an expandable **`Tùy chọn nâng cao`** setting defaulting to `0` (`Không giới hạn` — recommended for FSRS-6).

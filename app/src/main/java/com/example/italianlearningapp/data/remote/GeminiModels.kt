@@ -170,3 +170,47 @@ internal data class OpenAiApiError(
     val type: String? = null,
     val code: kotlinx.serialization.json.JsonPrimitive? = null
 )
+
+@Serializable
+data class EnglishGlossBatchInput(
+    val id: Long,
+    val italianWord: String,
+    val vietnameseMeaning: String,
+    val partOfSpeech: String = "",
+    val contextExample: String = ""
+)
+
+@Serializable
+data class EnglishGlossBatchResult(
+    val id: Long,
+    val englishMeaning: String = "",
+    val falseFriendNote: String = ""
+)
+
+/**
+ * Typed error taxonomy for multi-word batch AI calls so backfill runners can distinguish
+ * rate limits, fatal auth/config errors, and retryable transient failures.
+ */
+sealed class AiBatchError(
+    override val message: String,
+    cause: Throwable? = null
+) : Exception(message, cause) {
+    class RateLimit(
+        val retryAfterSeconds: Int?,
+        message: String,
+        cause: Throwable? = null
+    ) : AiBatchError(message, cause)
+
+    class FatalAuthOrConfig(
+        message: String,
+        val httpCode: Int? = null,
+        cause: Throwable? = null
+    ) : AiBatchError(message, cause)
+
+    class Transient(
+        message: String,
+        val httpCode: Int? = null,
+        val isParseError: Boolean = false,
+        cause: Throwable? = null
+    ) : AiBatchError(message, cause)
+}

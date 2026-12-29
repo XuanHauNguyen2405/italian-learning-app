@@ -86,10 +86,11 @@ fun SettingsScreen(
     onTestTts: () -> Unit,
     onSeedSampleWords: () -> Unit,
     englishGlossMissingCount: Int = 0,
-    englishBackfillState: com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState =
-        com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState(),
+    englishBackfillState: com.example.italianlearningapp.data.backfill.BackfillProgressState =
+        com.example.italianlearningapp.data.backfill.BackfillProgressState(),
     onStartEnglishBackfill: () -> Unit = {},
     onCancelEnglishBackfill: () -> Unit = {},
+    onRetryFailedEnglishBackfill: () -> Unit = {},
     settingsViewModel: SettingsViewModel? = null,
     showBackButton: Boolean = false,
     onNavigateBack: () -> Unit = {},
@@ -447,6 +448,7 @@ fun SettingsScreen(
         englishBackfillState = englishBackfillState,
         onStartEnglishBackfill = onStartEnglishBackfill,
         onCancelEnglishBackfill = onCancelEnglishBackfill,
+        onRetryFailedEnglishBackfill = onRetryFailedEnglishBackfill,
         backupUiState = backupState,
         showBackupSection = settingsViewModel != null,
         onExportBackup = {
@@ -579,10 +581,11 @@ fun SettingsScreenContent(
     onTestConnection: () -> Unit,
     onToggleAutoAddLemma: (Boolean) -> Unit,
     englishGlossMissingCount: Int = 0,
-    englishBackfillState: com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState =
-        com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState(),
+    englishBackfillState: com.example.italianlearningapp.data.backfill.BackfillProgressState =
+        com.example.italianlearningapp.data.backfill.BackfillProgressState(),
     onStartEnglishBackfill: () -> Unit = {},
     onCancelEnglishBackfill: () -> Unit = {},
+    onRetryFailedEnglishBackfill: () -> Unit = {},
     backupUiState: BackupRestoreUiState = BackupRestoreUiState(),
     showBackupSection: Boolean = false,
     onExportBackup: () -> Unit = {},
@@ -682,7 +685,8 @@ fun SettingsScreenContent(
                     englishGlossMissingCount = englishGlossMissingCount,
                     englishBackfillState = englishBackfillState,
                     onStartEnglishBackfill = onStartEnglishBackfill,
-                    onCancelEnglishBackfill = onCancelEnglishBackfill
+                    onCancelEnglishBackfill = onCancelEnglishBackfill,
+                    onRetryFailedEnglishBackfill = onRetryFailedEnglishBackfill
                 )
 
                 ReminderSettingsSection(
