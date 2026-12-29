@@ -2,6 +2,7 @@ package com.example.italianlearningapp.domain
 
 import com.example.italianlearningapp.data.local.SrsProgressEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
+import com.example.italianlearningapp.notification.StudySessionOrder
 
 data class DailyReviewSelection(
     val todayDueWords: List<WordWithDetails>,
@@ -10,9 +11,11 @@ data class DailyReviewSelection(
 )
 
 /**
- * Dual-lane daily queue breakdown separating forgotten words (`LEARNING` / `RELEARNING`) into an
- * always-accessible Rescue Cohort exempt from the daily review cap while keeping regular `NEW` and
- * `REVIEW` words capped cleanly by `remainingDailyQuota`.
+ * Three-lane daily queue breakdown:
+ * 1. [rescueWords]: `LEARNING` / `RELEARNING` words (always shown & exempt from all daily caps).
+ * 2. [dueReviewWords]: due `REVIEW` words (`nextReviewAt <= now`), uncapped by default under FSRS-6.
+ * 3. [availableNewWords]: unseen `NEW` words (`repetitions == 0 && lastReviewedAt == null`),
+ *    strictly capped by `remainingNewWordQuota`.
  */
 data class ReviewLanesSelection(
     val rescueWords: List<WordWithDetails>,
@@ -20,14 +23,21 @@ data class ReviewLanesSelection(
     val upcomingRescueWords: List<WordWithDetails>,
     val earliestRescueDueAt: Long?,
     val earliestUpcomingRescueAt: Long?,
+    val dueReviewWords: List<WordWithDetails>,
+    val totalDueReviewCount: Int,
+    val deferredReviewBacklogCount: Int,
+    val availableNewWords: List<WordWithDetails>,
+    val totalAvailableNewCount: Int,
     val regularDueWords: List<WordWithDetails>,
     val totalRegularDueCount: Int,
     val deferredBacklogCount: Int
 )
 
 /**
- * Pure domain selector that caps today's regular due review batch to the remaining daily quota
- * while separating `LEARNING` / `RELEARNING` words into an exempt Rescue Batch lane.
+ * Pure domain selector implementing split daily limits:
+ * - Rescue Cohort (`LEARNING` / `RELEARNING`) is always exempt from caps.
+ * - Due Reviews (`REVIEW`) are uncapped by default unless the user sets an optional advanced cap.
+ * - Unseen New Words (`NEW`) are capped strictly by the daily new-word limit.
  */
 object DailyReviewQueueSelector {
 
@@ -36,8 +46,14 @@ object DailyReviewQueueSelector {
             progress.fsrsState == FsrsState.RELEARNING
     }
 
+    fun isNewWord(progress: SrsProgressEntity): Boolean {
+        return progress.fsrsState == FsrsState.NEW &&
+            progress.repetitions == 0 &&
+            progress.lastReviewedAt == null
+    }
+
     /**
-     * Priority comparator for regular (`NEW` / `REVIEW`) cards evaluated at [nowMillis]:
+     * Priority comparator for due `REVIEW` cards evaluated at [nowMillis]:
      * 1. Lowest current FSRS-6 retrievability `currentRetrievability(progress, nowMillis)`
      * 2. Higher lifetime `lapses` (more error-prone words first)
      * 3. Lower FSRS-6 stability `fsrsStability` (falling back to `intervalDays` for legacy rows)
@@ -54,6 +70,13 @@ object DailyReviewQueueSelector {
                 if (stability > 0.0) stability else item.srsProgress.intervalDays.toDouble()
             }
             .thenBy { it.srsProgress.nextReviewAt }
+            .thenBy { it.word.id }
+
+    /**
+     * Priority comparator for unseen `NEW` words: FIFO by `createdAt`, then `word.id`.
+     */
+    fun newWordComparator(): Comparator<WordWithDetails> =
+        compareBy<WordWithDetails> { it.word.createdAt }
             .thenBy { it.word.id }
 
     /**
@@ -78,17 +101,46 @@ object DailyReviewQueueSelector {
         }.then(regularComparatorFor(nowMillis))
 
     /**
-     * Splits [allWords] into two distinct lanes:
-     * - **Lane 1 — Rescue Cohort (`rescueWords`):** All `LEARNING` / `RELEARNING` words (both
-     *   already due and waiting on their 15-minute cooldown). Exempt from [remainingQuota] and
-     *   never mixed into [ReviewLanesSelection.deferredBacklogCount].
-     * - **Lane 2 — Regular Daily Queue (`regularDueWords`):** Due `NEW` / `REVIEW` words capped
-     *   by [remainingQuota], with overflow reported exclusively in `deferredBacklogCount`.
+     * Orders due reviews and available new words according to the user's [StudySessionOrder].
+     */
+    fun combineSessionQueue(
+        dueReviewWords: List<WordWithDetails>,
+        availableNewWords: List<WordWithDetails>,
+        sessionOrder: StudySessionOrder
+    ): List<WordWithDetails> {
+        if (dueReviewWords.isEmpty()) return availableNewWords
+        if (availableNewWords.isEmpty()) return dueReviewWords
+        return when (sessionOrder) {
+            StudySessionOrder.REVIEWS_FIRST -> dueReviewWords + availableNewWords
+            StudySessionOrder.NEW_FIRST -> availableNewWords + dueReviewWords
+            StudySessionOrder.MIXED -> {
+                val combined = ArrayList<WordWithDetails>(dueReviewWords.size + availableNewWords.size)
+                var r = 0
+                var n = 0
+                while (r < dueReviewWords.size || n < availableNewWords.size) {
+                    if (r < dueReviewWords.size) combined.add(dueReviewWords[r++])
+                    if (n < availableNewWords.size) combined.add(availableNewWords[n++])
+                }
+                combined
+            }
+        }
+    }
+
+    /**
+     * Splits [allWords] into three transparent buckets:
+     * - **Bucket 1 — Rescue Cohort (`rescueWords`):** All `LEARNING` / `RELEARNING` words (both
+     *   already due and waiting on their cooldown). Exempt from all daily caps.
+     * - **Bucket 2 — Due Reviews (`dueReviewWords`):** Non-rescue, non-new words with
+     *   `nextReviewAt <= nowMillis`, prioritized by lowest FSRS-6 retrievability and capped only
+     *   by [remainingQuota] (pass `Int.MAX_VALUE` for uncapped FSRS reviews).
+     * - **Bucket 3 — Available New Words (`availableNewWords`):** Unseen `NEW` words
+     *   (`repetitions == 0 && lastReviewedAt == null`), capped strictly by [remainingNewWordQuota].
      */
     fun selectReviewLanes(
         allWords: List<WordWithDetails>,
         remainingQuota: Int,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        remainingNewWordQuota: Int = Int.MAX_VALUE
     ): ReviewLanesSelection {
         val rescueAll = allWords
             .filter { isRescueWord(it.srsProgress) }
@@ -96,15 +148,33 @@ object DailyReviewQueueSelector {
         val dueRescue = rescueAll.filter { it.srsProgress.nextReviewAt <= nowMillis }
         val upcomingRescue = rescueAll.filter { it.srsProgress.nextReviewAt > nowMillis }
 
-        val regularDueAll = allWords
-            .filter { !isRescueWord(it.srsProgress) && it.srsProgress.nextReviewAt <= nowMillis }
-        val safeQuota = remainingQuota.coerceAtLeast(0)
-        val regularCapped = if (regularDueAll.isEmpty() || safeQuota == 0) {
+        val dueReviewAll = allWords
+            .filter {
+                !isRescueWord(it.srsProgress) &&
+                    !isNewWord(it.srsProgress) &&
+                    it.srsProgress.nextReviewAt <= nowMillis
+            }
+        val safeReviewQuota = remainingQuota.coerceAtLeast(0)
+        val dueReviewCapped = if (dueReviewAll.isEmpty() || safeReviewQuota == 0) {
             emptyList()
         } else {
-            val prioritized = regularDueAll.sortedWith(regularComparatorFor(nowMillis))
-            if (safeQuota >= prioritized.size) prioritized else prioritized.take(safeQuota)
+            val prioritized = dueReviewAll.sortedWith(regularComparatorFor(nowMillis))
+            if (safeReviewQuota >= prioritized.size) prioritized else prioritized.take(safeReviewQuota)
         }
+        val deferredReviews = (dueReviewAll.size - dueReviewCapped.size).coerceAtLeast(0)
+
+        val newAll = allWords
+            .filter { isNewWord(it.srsProgress) }
+        val safeNewQuota = remainingNewWordQuota.coerceAtLeast(0)
+        val availableNewCapped = if (newAll.isEmpty() || safeNewQuota == 0) {
+            emptyList()
+        } else {
+            val orderedNew = newAll.sortedWith(newWordComparator())
+            if (safeNewQuota >= orderedNew.size) orderedNew else orderedNew.take(safeNewQuota)
+        }
+
+        val combinedRegular = dueReviewCapped + availableNewCapped
+        val totalRegularCount = dueReviewAll.size + newAll.size
 
         return ReviewLanesSelection(
             rescueWords = rescueAll,
@@ -112,9 +182,14 @@ object DailyReviewQueueSelector {
             upcomingRescueWords = upcomingRescue,
             earliestRescueDueAt = rescueAll.minOfOrNull { it.srsProgress.nextReviewAt },
             earliestUpcomingRescueAt = upcomingRescue.minOfOrNull { it.srsProgress.nextReviewAt },
-            regularDueWords = regularCapped,
-            totalRegularDueCount = regularDueAll.size,
-            deferredBacklogCount = (regularDueAll.size - regularCapped.size).coerceAtLeast(0)
+            dueReviewWords = dueReviewCapped,
+            totalDueReviewCount = dueReviewAll.size,
+            deferredReviewBacklogCount = deferredReviews,
+            availableNewWords = availableNewCapped,
+            totalAvailableNewCount = newAll.size,
+            regularDueWords = combinedRegular,
+            totalRegularDueCount = totalRegularCount,
+            deferredBacklogCount = deferredReviews
         )
     }
 

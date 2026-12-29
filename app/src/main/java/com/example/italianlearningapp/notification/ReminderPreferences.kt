@@ -12,6 +12,17 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 
+enum class StudySessionOrder(val key: String, val label: String) {
+    REVIEWS_FIRST("REVIEWS_FIRST", "Ôn từ cũ trước"),
+    MIXED("MIXED", "Xen kẽ"),
+    NEW_FIRST("NEW_FIRST", "Từ mới trước");
+
+    companion object {
+        fun fromKey(raw: String?): StudySessionOrder =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: REVIEWS_FIRST
+    }
+}
+
 data class ReminderTime(
     val hour: Int,
     val minute: Int
@@ -38,6 +49,10 @@ data class ReminderSettings(
     val dailyReviewedDate: String = "",
     val dailyReviewedWordIds: Set<Long> = emptySet(),
     val dailyBonusQuota: Int = 0,
+    val dailyNewWordLimit: Int = DEFAULT_DAILY_NEW_WORD_LIMIT,
+    val dailyIntroducedNewWordIds: Set<Long> = emptySet(),
+    val dailyBonusNewWords: Int = 0,
+    val studySessionOrder: StudySessionOrder = DEFAULT_STUDY_SESSION_ORDER,
     val desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
     val rescueDelayMinutes: Int = DEFAULT_RESCUE_DELAY_MINUTES,
     val requireCorrectionOnTypingError: Boolean = true,
@@ -53,6 +68,10 @@ data class ReminderSettings(
         get() = rescueDelayMinutes.coerceAtLeast(1) * 60L * 1000L
     val isDailyLimitUnlimited: Boolean
         get() = dailyReviewLimit <= 0
+    val isNewWordLimitUnlimited: Boolean
+        get() = dailyNewWordLimit == UNLIMITED_NEW_WORD_LIMIT
+    val isNewWordLimitPaused: Boolean
+        get() = dailyNewWordLimit == 0
 
     fun effectiveDailyLimit(): Int {
         return if (dailyReviewLimit <= 0) {
@@ -72,12 +91,34 @@ data class ReminderSettings(
         }
     }
 
+    fun effectiveNewWordLimitToday(): Int {
+        return if (isNewWordLimitUnlimited) {
+            UNLIMITED_NEW_WORD_LIMIT
+        } else {
+            (dailyNewWordLimit.coerceAtLeast(0) + dailyBonusNewWords.coerceAtLeast(0)).coerceAtLeast(0)
+        }
+    }
+
+    fun introducedNewWordCountToday(): Int = dailyIntroducedNewWordIds.size
+
+    fun remainingNewWordQuota(): Int {
+        return if (isNewWordLimitUnlimited) {
+            Int.MAX_VALUE
+        } else {
+            (effectiveNewWordLimitToday() - dailyIntroducedNewWordIds.size).coerceAtLeast(0)
+        }
+    }
+
     companion object {
         val DEFAULT_QUIET_START = ReminderTime(hour = 23, minute = 0)
         val DEFAULT_QUIET_END = ReminderTime(hour = 7, minute = 30)
-        const val DEFAULT_DAILY_REVIEW_LIMIT = 20
         const val UNLIMITED_DAILY_REVIEW_LIMIT = 0
-        val DAILY_LIMIT_PRESETS = listOf(10, 15, 20, 30, 50, UNLIMITED_DAILY_REVIEW_LIMIT)
+        const val DEFAULT_DAILY_REVIEW_LIMIT = UNLIMITED_DAILY_REVIEW_LIMIT
+        val DAILY_LIMIT_PRESETS = listOf(UNLIMITED_DAILY_REVIEW_LIMIT, 50, 100, 150, 200)
+        const val UNLIMITED_NEW_WORD_LIMIT = -1
+        const val DEFAULT_DAILY_NEW_WORD_LIMIT = 10
+        val NEW_WORD_LIMIT_PRESETS = listOf(0, 5, 10, 15, 20, 30, UNLIMITED_NEW_WORD_LIMIT)
+        val DEFAULT_STUDY_SESSION_ORDER = StudySessionOrder.REVIEWS_FIRST
         val DESIRED_RETENTION_PRESETS = listOf(
             DesiredRetentionPreset(0.85, "85% (Thư thả)"),
             DesiredRetentionPreset(0.88, "88% (Cân bằng)"),
@@ -99,12 +140,14 @@ data class ReminderSettings(
 
 /**
  * Raw persisted snapshot of today's daily quota state captured before rating a card so Undo can
- * restore the exact pre-review `dailyReviewedWordIds`, date, and `dailyBonusQuota` atomically.
+ * restore the exact pre-review review/new-word counters, date, and temporary bonuses atomically.
  */
 data class DailyQuotaSnapshot(
     val date: String,
     val reviewedWordIds: Set<Long>,
-    val bonusQuota: Int
+    val bonusQuota: Int,
+    val introducedNewWordIds: Set<Long> = emptySet(),
+    val bonusNewWords: Int = 0
 )
 
 internal interface ReminderStorage {
@@ -232,7 +275,7 @@ class ReminderPreferences internal constructor(
     }
 
     // -------------------------------------------------------------------------
-    // Configurable Daily Review Limit & Daily Quota State
+    // Split Daily Limits: New Words/Day vs. Optional Advanced Review Cap
     // -------------------------------------------------------------------------
 
     fun getDailyReviewLimit(): Int =
@@ -241,7 +284,48 @@ class ReminderPreferences internal constructor(
 
     fun setDailyReviewLimit(limit: Int) {
         val sanitized = limit.coerceAtLeast(0)
-        storage.edit { putInt(KEY_DAILY_REVIEW_LIMIT, sanitized) }
+        storage.edit {
+            putBoolean(KEY_SPLIT_LIMITS_MIGRATED, true)
+            putInt(KEY_DAILY_REVIEW_LIMIT, sanitized)
+        }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    fun getDailyNewWordLimit(): Int {
+        val raw = storage.getInt(
+            KEY_DAILY_NEW_WORD_LIMIT,
+            ReminderSettings.DEFAULT_DAILY_NEW_WORD_LIMIT
+        )
+        return if (raw == ReminderSettings.UNLIMITED_NEW_WORD_LIMIT) {
+            ReminderSettings.UNLIMITED_NEW_WORD_LIMIT
+        } else {
+            raw.coerceAtLeast(0)
+        }
+    }
+
+    fun setDailyNewWordLimit(limit: Int) {
+        val sanitized = if (limit == ReminderSettings.UNLIMITED_NEW_WORD_LIMIT) {
+            ReminderSettings.UNLIMITED_NEW_WORD_LIMIT
+        } else {
+            limit.coerceAtLeast(0)
+        }
+        storage.edit {
+            putBoolean(KEY_SPLIT_LIMITS_MIGRATED, true)
+            putInt(KEY_DAILY_NEW_WORD_LIMIT, sanitized)
+        }
+        _settings.value = readSettings(clockMillisProvider())
+    }
+
+    fun getStudySessionOrder(): StudySessionOrder =
+        StudySessionOrder.fromKey(
+            storage.getString(
+                KEY_STUDY_SESSION_ORDER,
+                ReminderSettings.DEFAULT_STUDY_SESSION_ORDER.key
+            )
+        )
+
+    fun setStudySessionOrder(order: StudySessionOrder) {
+        storage.edit { putString(KEY_STUDY_SESSION_ORDER, order.key) }
         _settings.value = readSettings(clockMillisProvider())
     }
 
@@ -476,12 +560,76 @@ class ReminderPreferences internal constructor(
         return updated
     }
 
+    fun effectiveNewWordLimitToday(nowMillis: Long = clockMillisProvider()): Int {
+        return readSettings(nowMillis).effectiveNewWordLimitToday()
+    }
+
+    fun introducedNewWordCountToday(nowMillis: Long = clockMillisProvider()): Int {
+        return readSettings(nowMillis).introducedNewWordCountToday()
+    }
+
+    fun remainingNewWordQuota(nowMillis: Long = clockMillisProvider()): Int {
+        return readSettings(nowMillis).remainingNewWordQuota()
+    }
+
+    fun recordNewWordIntroducedToday(
+        wordId: Long,
+        nowMillis: Long = clockMillisProvider()
+    ): ReminderSettings {
+        if (wordId <= 0L) return refreshDailyQuota(nowMillis)
+        val todayKey = ensureCurrentDateState(nowMillis)
+        val updatedIds = readStoredIntroducedNewWordIds() + wordId
+        storage.edit {
+            putString(KEY_DAILY_REVIEWED_DATE, todayKey)
+            putString(KEY_DAILY_INTRODUCED_NEW_WORD_IDS, encodeWordIds(updatedIds))
+        }
+        val updated = readSettings(nowMillis)
+        _settings.value = updated
+        return updated
+    }
+
+    fun removeNewWordIntroducedToday(
+        wordId: Long,
+        nowMillis: Long = clockMillisProvider()
+    ): ReminderSettings {
+        if (wordId <= 0L) return refreshDailyQuota(nowMillis)
+        val todayKey = ensureCurrentDateState(nowMillis)
+        val updatedIds = readStoredIntroducedNewWordIds() - wordId
+        storage.edit {
+            putString(KEY_DAILY_REVIEWED_DATE, todayKey)
+            putString(KEY_DAILY_INTRODUCED_NEW_WORD_IDS, encodeWordIds(updatedIds))
+        }
+        val updated = readSettings(nowMillis)
+        _settings.value = updated
+        return updated
+    }
+
+    fun addDailyBonusNewWords(
+        extra: Int = DEFAULT_BONUS_NEW_WORDS,
+        nowMillis: Long = clockMillisProvider()
+    ): ReminderSettings {
+        val safeExtra = extra.coerceAtLeast(0)
+        val todayKey = ensureCurrentDateState(nowMillis)
+        if (safeExtra > 0) {
+            val currentBonus = storage.getInt(KEY_DAILY_BONUS_NEW_WORDS, 0).coerceAtLeast(0)
+            storage.edit {
+                putString(KEY_DAILY_REVIEWED_DATE, todayKey)
+                putInt(KEY_DAILY_BONUS_NEW_WORDS, currentBonus + safeExtra)
+            }
+        }
+        val updated = readSettings(nowMillis)
+        _settings.value = updated
+        return updated
+    }
+
     fun captureDailyQuotaSnapshot(nowMillis: Long = clockMillisProvider()): DailyQuotaSnapshot {
         val todayKey = ensureCurrentDateState(nowMillis)
         return DailyQuotaSnapshot(
             date = todayKey,
             reviewedWordIds = readStoredReviewedWordIds(),
-            bonusQuota = storage.getInt(KEY_DAILY_BONUS_QUOTA, 0).coerceAtLeast(0)
+            bonusQuota = storage.getInt(KEY_DAILY_BONUS_QUOTA, 0).coerceAtLeast(0),
+            introducedNewWordIds = readStoredIntroducedNewWordIds(),
+            bonusNewWords = storage.getInt(KEY_DAILY_BONUS_NEW_WORDS, 0).coerceAtLeast(0)
         )
     }
 
@@ -493,6 +641,11 @@ class ReminderPreferences internal constructor(
             putString(KEY_DAILY_REVIEWED_DATE, snapshot.date)
             putString(KEY_DAILY_REVIEWED_WORD_IDS, encodeWordIds(snapshot.reviewedWordIds))
             putInt(KEY_DAILY_BONUS_QUOTA, snapshot.bonusQuota.coerceAtLeast(0))
+            putString(
+                KEY_DAILY_INTRODUCED_NEW_WORD_IDS,
+                encodeWordIds(snapshot.introducedNewWordIds)
+            )
+            putInt(KEY_DAILY_BONUS_NEW_WORDS, snapshot.bonusNewWords.coerceAtLeast(0))
         }
         val restored = readSettings(nowMillis)
         _settings.value = restored
@@ -615,6 +768,23 @@ class ReminderPreferences internal constructor(
         }
     }
 
+    private fun ensureSplitLimitsMigrated() {
+        if (storage.getBoolean(KEY_SPLIT_LIMITS_MIGRATED, false)) return
+        val legacyLimit = storage.getInt(KEY_DAILY_REVIEW_LIMIT, -1)
+        val hasStoredNewLimit = storage.getInt(KEY_DAILY_NEW_WORD_LIMIT, Int.MIN_VALUE) != Int.MIN_VALUE
+        storage.edit {
+            if (legacyLimit > 0) {
+                // One-time migration from legacy combined daily cap -> uncapped FSRS due reviews
+                // with a sensible 10 new words/day limit.
+                putInt(KEY_DAILY_REVIEW_LIMIT, ReminderSettings.UNLIMITED_DAILY_REVIEW_LIMIT)
+            }
+            if (!hasStoredNewLimit) {
+                putInt(KEY_DAILY_NEW_WORD_LIMIT, ReminderSettings.DEFAULT_DAILY_NEW_WORD_LIMIT)
+            }
+            putBoolean(KEY_SPLIT_LIMITS_MIGRATED, true)
+        }
+    }
+
     private fun ensureCurrentDateState(nowMillis: Long): String {
         val todayKey = localDateKey(nowMillis, timeZone)
         val storedDate = storage.getString(KEY_DAILY_REVIEWED_DATE, null)
@@ -623,6 +793,8 @@ class ReminderPreferences internal constructor(
                 putString(KEY_DAILY_REVIEWED_DATE, todayKey)
                 putString(KEY_DAILY_REVIEWED_WORD_IDS, "")
                 putInt(KEY_DAILY_BONUS_QUOTA, 0)
+                putString(KEY_DAILY_INTRODUCED_NEW_WORD_IDS, "")
+                putInt(KEY_DAILY_BONUS_NEW_WORDS, 0)
             }
         }
         return todayKey
@@ -633,7 +805,13 @@ class ReminderPreferences internal constructor(
         return decodeWordIds(raw)
     }
 
+    private fun readStoredIntroducedNewWordIds(): Set<Long> {
+        val raw = storage.getString(KEY_DAILY_INTRODUCED_NEW_WORD_IDS, "").orEmpty()
+        return decodeWordIds(raw)
+    }
+
     private fun readSettings(nowMillis: Long): ReminderSettings {
+        ensureSplitLimitsMigrated()
         val todayKey = ensureCurrentDateState(nowMillis)
 
         val enabled = storage.getBoolean(KEY_ENABLED, true)
@@ -664,6 +842,10 @@ class ReminderPreferences internal constructor(
         ).coerceAtLeast(0)
         val reviewedIds = readStoredReviewedWordIds()
         val bonusQuota = storage.getInt(KEY_DAILY_BONUS_QUOTA, 0).coerceAtLeast(0)
+        val dailyNewWordLimit = getDailyNewWordLimit()
+        val introducedNewWordIds = readStoredIntroducedNewWordIds()
+        val bonusNewWords = storage.getInt(KEY_DAILY_BONUS_NEW_WORDS, 0).coerceAtLeast(0)
+        val studySessionOrder = getStudySessionOrder()
         val desiredRetention = getDesiredRetention()
         val rescueDelayMinutes = getRescueDelayMinutes()
         val requireCorrectionOnTypingError = isRequireCorrectionOnTypingError()
@@ -687,6 +869,10 @@ class ReminderPreferences internal constructor(
             dailyReviewedDate = todayKey,
             dailyReviewedWordIds = reviewedIds,
             dailyBonusQuota = bonusQuota,
+            dailyNewWordLimit = dailyNewWordLimit,
+            dailyIntroducedNewWordIds = introducedNewWordIds,
+            dailyBonusNewWords = bonusNewWords,
+            studySessionOrder = studySessionOrder,
             desiredRetention = desiredRetention,
             rescueDelayMinutes = rescueDelayMinutes,
             requireCorrectionOnTypingError = requireCorrectionOnTypingError,
@@ -723,6 +909,11 @@ class ReminderPreferences internal constructor(
         private const val KEY_DAILY_REVIEWED_DATE = "daily_reviewed_date"
         private const val KEY_DAILY_REVIEWED_WORD_IDS = "daily_reviewed_word_ids"
         private const val KEY_DAILY_BONUS_QUOTA = "daily_bonus_quota"
+        private const val KEY_DAILY_NEW_WORD_LIMIT = "daily_new_word_limit"
+        private const val KEY_DAILY_INTRODUCED_NEW_WORD_IDS = "daily_introduced_new_word_ids"
+        private const val KEY_DAILY_BONUS_NEW_WORDS = "daily_bonus_new_words"
+        private const val KEY_STUDY_SESSION_ORDER = "study_session_order"
+        private const val KEY_SPLIT_LIMITS_MIGRATED = "split_limits_migrated"
         private const val KEY_DESIRED_RETENTION = "fsrs_desired_retention"
         private const val KEY_RESCUE_DELAY_MINUTES = "rescue_delay_minutes"
         private const val KEY_SHOW_ENGLISH_GLOSS = "show_english_gloss"
@@ -740,6 +931,7 @@ class ReminderPreferences internal constructor(
             "article_cleanup_version"
         const val CURRENT_ARTICLE_CLEANUP_VERSION = 2
         const val DEFAULT_BONUS_QUOTA = 10
+        const val DEFAULT_BONUS_NEW_WORDS = 5
 
         internal fun encodeWordIds(ids: Set<Long>): String {
             if (ids.isEmpty()) return ""

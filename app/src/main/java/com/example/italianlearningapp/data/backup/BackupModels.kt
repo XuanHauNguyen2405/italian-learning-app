@@ -259,6 +259,8 @@ data class BackupWordFacetRecord(
 @Serializable
 data class BackupPreferences(
     val dailyReviewLimit: Int? = null,
+    val dailyNewWordLimit: Int? = null,
+    val studySessionOrder: String? = null,
     val desiredRetention: Double? = null,
     val rescueDelayMinutes: Int? = null,
     val showEnglishGloss: Boolean? = null,

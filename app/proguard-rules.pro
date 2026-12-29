@@ -1,5 +1,5 @@
 # =====================================================================
-# Italian SRS (v1.4.3) — R8 / ProGuard Keep Rules
+# Italian SRS (v1.4.4) — R8 / ProGuard Keep Rules
 # =====================================================================
 
 # --- Kotlinx Serialization (@Serializable models & generated serializers) ---
@@ -8,6 +8,7 @@
 
 -keep,includedescriptorclasses class com.example.italianlearningapp.data.remote.**$$serializer { *; }
 -keep,includedescriptorclasses class com.example.italianlearningapp.data.local.**$$serializer { *; }
+-keep,includedescriptorclasses class com.example.italianlearningapp.data.backup.**$$serializer { *; }
 
 -keepclassmembers class com.example.italianlearningapp.data.remote.** {
     *** Companion;
@@ -15,11 +16,17 @@
 -keepclassmembers class com.example.italianlearningapp.data.local.** {
     *** Companion;
 }
+-keepclassmembers class com.example.italianlearningapp.data.backup.** {
+    *** Companion;
+}
 
 -keepclasseswithmembers class com.example.italianlearningapp.data.remote.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keepclasseswithmembers class com.example.italianlearningapp.data.local.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclasseswithmembers class com.example.italianlearningapp.data.backup.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 

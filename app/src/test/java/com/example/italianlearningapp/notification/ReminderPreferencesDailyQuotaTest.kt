@@ -19,7 +19,7 @@ class ReminderPreferencesDailyQuotaTest {
     }
 
     @Test
-    fun `default daily limit is 20 and unlimited mode reports MAX_VALUE remaining quota`() {
+    fun `default review limit is unlimited (0) and default new word limit is 10`() {
         val now = timeAt(day = 5, hour = 10)
         val prefs = ReminderPreferences(
             storage = InMemoryReminderStorage(),
@@ -27,17 +27,109 @@ class ReminderPreferencesDailyQuotaTest {
             clockMillisProvider = { now }
         )
 
-        assertEquals(20, prefs.getDailyReviewLimit())
-        assertEquals(20, prefs.effectiveDailyLimitToday())
-        assertEquals(0, prefs.reviewedCountToday())
-        assertEquals(20, prefs.remainingDailyQuota())
-        assertFalse(prefs.settings.value.isDailyLimitUnlimited)
-
-        prefs.setDailyReviewLimit(0)
         assertEquals(0, prefs.getDailyReviewLimit())
         assertEquals(0, prefs.effectiveDailyLimitToday())
+        assertEquals(0, prefs.reviewedCountToday())
         assertEquals(Int.MAX_VALUE, prefs.remainingDailyQuota())
         assertTrue(prefs.settings.value.isDailyLimitUnlimited)
+
+        assertEquals(10, prefs.getDailyNewWordLimit())
+        assertEquals(10, prefs.effectiveNewWordLimitToday(now))
+        assertEquals(0, prefs.introducedNewWordCountToday(now))
+        assertEquals(10, prefs.remainingNewWordQuota(now))
+        assertFalse(prefs.settings.value.isNewWordLimitUnlimited)
+        assertFalse(prefs.settings.value.isNewWordLimitPaused)
+
+        // Setting explicit review safety cap activates review cap
+        prefs.setDailyReviewLimit(50)
+        assertEquals(50, prefs.getDailyReviewLimit())
+        assertEquals(50, prefs.effectiveDailyLimitToday())
+        assertEquals(50, prefs.remainingDailyQuota())
+        assertFalse(prefs.settings.value.isDailyLimitUnlimited)
+
+        // Setting new-word limit to -1 means unlimited; 0 means paused
+        prefs.setDailyNewWordLimit(ReminderSettings.UNLIMITED_NEW_WORD_LIMIT)
+        assertTrue(prefs.settings.value.isNewWordLimitUnlimited)
+        assertEquals(Int.MAX_VALUE, prefs.remainingNewWordQuota(now))
+
+        prefs.setDailyNewWordLimit(0)
+        assertTrue(prefs.settings.value.isNewWordLimitPaused)
+        assertEquals(0, prefs.remainingNewWordQuota(now))
+    }
+
+    @Test
+    fun `one-time split limits migration converts legacy combined cap to unlimited reviews and 10 new words`() {
+        val now = timeAt(day = 5, hour = 10)
+        val storage = InMemoryReminderStorage()
+        storage.edit {
+            putInt("daily_review_limit", 20)
+        }
+
+        val migrated = ReminderPreferences(
+            storage = storage,
+            timeZone = tz,
+            clockMillisProvider = { now }
+        )
+
+        assertEquals(0, migrated.getDailyReviewLimit())
+        assertTrue(migrated.settings.value.isDailyLimitUnlimited)
+        assertEquals(10, migrated.getDailyNewWordLimit())
+        assertEquals(StudySessionOrder.REVIEWS_FIRST, migrated.getStudySessionOrder())
+
+        // After migration flag is set, an explicit advanced review cap stays persisted across reloads
+        migrated.setDailyReviewLimit(100)
+        val reloaded = ReminderPreferences(
+            storage = storage,
+            timeZone = tz,
+            clockMillisProvider = { now }
+        )
+        assertEquals(100, reloaded.getDailyReviewLimit())
+    }
+
+    @Test
+    fun `new word tracking supports bonus quota, date rollover, and Undo snapshot restore`() {
+        var now = timeAt(day = 5, hour = 14)
+        val prefs = ReminderPreferences(
+            storage = InMemoryReminderStorage(),
+            timeZone = tz,
+            clockMillisProvider = { now }
+        )
+        prefs.setDailyNewWordLimit(2)
+
+        val beforeFirst = prefs.captureDailyQuotaSnapshot(now)
+        prefs.recordNewWordIntroducedToday(10L, now)
+        prefs.recordNewWordIntroducedToday(10L, now) // deduplicated
+        assertEquals(1, prefs.introducedNewWordCountToday(now))
+        assertEquals(1, prefs.remainingNewWordQuota(now))
+
+        val beforeSecond = prefs.captureDailyQuotaSnapshot(now)
+        prefs.recordNewWordIntroducedToday(11L, now)
+        assertEquals(2, prefs.introducedNewWordCountToday(now))
+        assertEquals(0, prefs.remainingNewWordQuota(now))
+
+        // Undo restores exact pre-word-11 snapshot
+        prefs.restoreDailyQuotaSnapshot(beforeSecond, now)
+        assertEquals(setOf(10L), prefs.settings.value.dailyIntroducedNewWordIds)
+        assertEquals(1, prefs.remainingNewWordQuota(now))
+
+        // Bonus +5 unlocks today only
+        prefs.recordNewWordIntroducedToday(11L, now)
+        prefs.addDailyBonusNewWords(5, now)
+        assertEquals(7, prefs.effectiveNewWordLimitToday(now))
+        assertEquals(5, prefs.remainingNewWordQuota(now))
+
+        // Rollover resets introduced IDs & bonus while preserving base limit (2)
+        now = timeAt(day = 6, hour = 0, minute = 5)
+        val rolled = prefs.refreshDailyQuota(now)
+        assertTrue(rolled.dailyIntroducedNewWordIds.isEmpty())
+        assertEquals(0, rolled.dailyBonusNewWords)
+        assertEquals(2, rolled.dailyNewWordLimit)
+        assertEquals(2, prefs.remainingNewWordQuota(now))
+
+        // Full snapshot restore from before first
+        prefs.restoreDailyQuotaSnapshot(beforeFirst, now)
+        assertTrue(prefs.settings.value.dailyIntroducedNewWordIds.isEmpty())
+        assertEquals(0, prefs.settings.value.dailyBonusNewWords)
     }
 
     @Test

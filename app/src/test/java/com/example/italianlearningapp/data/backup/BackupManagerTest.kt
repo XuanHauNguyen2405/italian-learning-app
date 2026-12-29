@@ -142,6 +142,8 @@ class BackupManagerTest {
         )
 
         reminderPrefs.setDailyReviewLimit(30)
+        reminderPrefs.setDailyNewWordLimit(15)
+        reminderPrefs.setStudySessionOrder(com.example.italianlearningapp.notification.StudySessionOrder.MIXED)
         reminderPrefs.setDesiredRetention(0.92)
         reminderPrefs.setRescueDelayMinutes(30)
         reminderPrefs.setShowEnglishGlossEnabled(false)
@@ -177,6 +179,8 @@ class BackupManagerTest {
         wordDao.deleteAllSrsProgress()
         wordDao.deleteAllWords()
         reminderPrefs.setDailyReviewLimit(10)
+        reminderPrefs.setDailyNewWordLimit(5)
+        reminderPrefs.setStudySessionOrder(com.example.italianlearningapp.notification.StudySessionOrder.NEW_FIRST)
         reminderPrefs.setDesiredRetention(0.85)
         reminderPrefs.setShowEnglishGlossEnabled(true)
         reminderPrefs.setQuietHoursEnabled(false)
@@ -215,6 +219,11 @@ class BackupManagerTest {
         assertEquals(1, facetDao.observeAllFacets().first().size)
 
         assertEquals(30, reminderPrefs.getDailyReviewLimit())
+        assertEquals(15, reminderPrefs.getDailyNewWordLimit())
+        assertEquals(
+            com.example.italianlearningapp.notification.StudySessionOrder.MIXED,
+            reminderPrefs.getStudySessionOrder()
+        )
         assertEquals(0.92, reminderPrefs.getDesiredRetention(), 0.001)
         assertEquals(30, reminderPrefs.getRescueDelayMinutes())
         assertFalse(reminderPrefs.isShowEnglishGlossEnabled())

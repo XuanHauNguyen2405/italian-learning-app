@@ -61,6 +61,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -93,10 +95,12 @@ fun DashboardScreen(
     countdownStateFlow: StateFlow<CountdownTickerUiState>,
     streakDays: Int,
     onStartStudy: () -> Unit,
+    onStartNewWordsStudy: () -> Unit = {},
     onStartRescueStudy: () -> Unit = {},
     onStartQuickPractice: () -> Unit = {},
     onStartAudioReview: () -> Unit = {},
     onAddDailyBonusQuota: () -> Unit = {},
+    onAddDailyBonusNewWords: () -> Unit = {},
     onSelectMemoryLevel: (MemoryLevel) -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit,
@@ -106,7 +110,14 @@ fun DashboardScreen(
 ) {
     DashboardScreenContent(
         totalCount = uiState.totalCount,
-        dueCount = uiState.dueCount,
+        dueCount = uiState.dueReviewCount,
+        availableNewCount = uiState.availableNewCount,
+        totalAvailableNewCount = uiState.totalAvailableNewCount,
+        introducedNewTodayCount = uiState.introducedNewTodayCount,
+        effectiveNewWordLimit = uiState.effectiveNewWordLimit,
+        isNewWordGoalReached = uiState.isNewWordGoalReached,
+        isNewWordLimitPaused = uiState.isNewWordLimitPaused,
+        isNewWordLimitUnlimited = uiState.isNewWordLimitUnlimited,
         rescueWordsCount = uiState.rescueWords.size,
         dueRescueCount = uiState.dueRescueCount,
         upcomingRescueCount = uiState.upcomingRescueCount,
@@ -125,10 +136,12 @@ fun DashboardScreen(
         rescueCountdownStateFlow = rescueCountdownStateFlow,
         retentionSummaryFlow = retentionSummaryFlow,
         onStartStudy = onStartStudy,
+        onStartNewWordsStudy = onStartNewWordsStudy,
         onStartRescueStudy = onStartRescueStudy,
         onStartQuickPractice = onStartQuickPractice,
         onStartAudioReview = onStartAudioReview,
         onAddDailyBonusQuota = onAddDailyBonusQuota,
+        onAddDailyBonusNewWords = onAddDailyBonusNewWords,
         onSelectMemoryLevel = onSelectMemoryLevel,
         onGoToNotebook = onGoToNotebook,
         onSeedSampleWords = onSeedSampleWords,
@@ -150,21 +163,30 @@ fun DashboardScreenContent(
     onSelectMemoryLevel: (MemoryLevel) -> Unit,
     onGoToNotebook: () -> Unit,
     onSeedSampleWords: () -> Unit,
+    availableNewCount: Int = 0,
+    totalAvailableNewCount: Int = 0,
+    introducedNewTodayCount: Int = 0,
+    effectiveNewWordLimit: Int = 10,
+    isNewWordGoalReached: Boolean = false,
+    isNewWordLimitPaused: Boolean = false,
+    isNewWordLimitUnlimited: Boolean = false,
     rescueWordsCount: Int = 0,
     dueRescueCount: Int = 0,
     upcomingRescueCount: Int = 0,
     earliestRescueDueAt: Long? = null,
     rescueCountdownStateFlow: StateFlow<RescueCountdownUiState> = MutableStateFlow(RescueCountdownUiState()),
     retentionSummaryFlow: StateFlow<RetentionAnalyticsSummary> = MutableStateFlow(RetentionAnalyticsSummary()),
+    onStartNewWordsStudy: () -> Unit = {},
     onStartRescueStudy: () -> Unit = {},
     deferredBacklogCount: Int = 0,
-    effectiveDailyLimit: Int = 20,
+    effectiveDailyLimit: Int = 0,
     reviewedTodayCount: Int = 0,
     isDailyGoalReached: Boolean = false,
     nextDailyResetAt: Long? = null,
     onStartQuickPractice: () -> Unit = {},
     onStartAudioReview: () -> Unit = {},
     onAddDailyBonusQuota: () -> Unit = {},
+    onAddDailyBonusNewWords: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = AppTheme.colors
@@ -207,7 +229,7 @@ fun DashboardScreenContent(
             )
         }
 
-        // Golden Time ("Thời điểm vàng") Callout Card
+        // Track 1 — Due Reviews ("Ôn tập đến hạn")
         GoldenTimeCalloutCard(
             totalCount = totalCount,
             dueCount = dueCount,
@@ -226,6 +248,22 @@ fun DashboardScreenContent(
             onGoToNotebook = onGoToNotebook,
             onSeedSampleWords = onSeedSampleWords
         )
+
+        // Track 2 — Daily New Words ("Từ mới hôm nay")
+        if (totalCount > 0 && (totalAvailableNewCount > 0 || introducedNewTodayCount > 0 || isNewWordLimitPaused)) {
+            DailyNewWordsCard(
+                availableNewCount = availableNewCount,
+                totalAvailableNewCount = totalAvailableNewCount,
+                introducedNewTodayCount = introducedNewTodayCount,
+                effectiveNewWordLimit = effectiveNewWordLimit,
+                isNewWordGoalReached = isNewWordGoalReached,
+                isNewWordLimitPaused = isNewWordLimitPaused,
+                isNewWordLimitUnlimited = isNewWordLimitUnlimited,
+                onStartNewWordsStudy = onStartNewWordsStudy,
+                onAddDailyBonusNewWords = onAddDailyBonusNewWords,
+                onGoToNotebook = onGoToNotebook
+            )
+        }
 
         // Compact, tappable True Retention analytics card (isolated from 1-second countdown tickers)
         RetentionSummaryCard(
@@ -639,12 +677,14 @@ private fun MemoryLevelsBarChartCard(
                                 .background(colors.elevatedSurface),
                             contentAlignment = Alignment.BottomCenter
                         ) {
-                            // Colored rounded bar
+                            // Colored rounded bar scaled on GPU layer to skip Composition/Layout per frame
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .fillMaxHeight(animatedFraction)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleY = animatedFraction
+                                        transformOrigin = TransformOrigin(0.5f, 1f)
+                                    }
                                     .background(
                                         if (count > 0) level.color else level.color.copy(alpha = 0.25f)
                                     )
@@ -883,7 +923,7 @@ private fun GoldenTimeCalloutCard(
                         }
 
                         Text(
-                            text = "Đã đến Thời điểm vàng!",
+                            text = "Ôn tập đến hạn",
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = colors.textPrimary
@@ -891,9 +931,9 @@ private fun GoldenTimeCalloutCard(
 
                         Text(
                             text = if (deferredBacklogCount > 0) {
-                                "Hôm nay có $dueCount từ ưu tiên cần ôn (+$deferredBacklogCount từ chờ ngày mai). Ôn đều mỗi ngày giúp nhớ sâu mà không bị quá tải!"
+                                "Hôm nay có $dueCount từ cũ đến hạn (+$deferredBacklogCount từ chờ theo giới hạn nâng cao)."
                             } else {
-                                "Bạn có $dueCount từ đang chuẩn bị quên. Ôn ngay bây giờ giúp ghi nhớ dài lâu gấp nhiều lần!"
+                                "Bạn có $dueCount từ cũ đang chuẩn bị quên. Ôn ngay để giữ đúng nhịp FSRS-6!"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary
@@ -1112,7 +1152,7 @@ private fun GoldenTimeCalloutCard(
                         }
 
                         Text(
-                            text = "Bạn đã hoàn thành đợt ôn!",
+                            text = "Không có từ cũ đến hạn",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.ExtraBold,
                             color = colors.textPrimary,
@@ -1254,6 +1294,161 @@ private fun GoldenTimeCalloutCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textMuted,
                             textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyNewWordsCard(
+    availableNewCount: Int,
+    totalAvailableNewCount: Int,
+    introducedNewTodayCount: Int,
+    effectiveNewWordLimit: Int,
+    isNewWordGoalReached: Boolean,
+    isNewWordLimitPaused: Boolean,
+    isNewWordLimitUnlimited: Boolean,
+    onStartNewWordsStudy: () -> Unit,
+    onAddDailyBonusNewWords: () -> Unit,
+    onGoToNotebook: () -> Unit
+) {
+    val colors = AppTheme.colors
+    val accent = when {
+        isNewWordLimitPaused -> colors.textMuted
+        isNewWordGoalReached -> colors.primaryGreen
+        else -> colors.skyBlue
+    }
+    val statusText = when {
+        isNewWordLimitPaused -> "Đang tạm dừng từ mới (0/ngày)"
+        isNewWordLimitUnlimited -> "Đã học $introducedNewTodayCount từ mới hôm nay"
+        else -> "Đã học $introducedNewTodayCount/$effectiveNewWordLimit từ mới"
+    }
+
+    Surface(
+        color = colors.cardSurface,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f)),
+        shadowElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Từ mới hôm nay",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.textPrimary
+                )
+                Surface(
+                    color = accent.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            when {
+                isNewWordLimitPaused -> {
+                    Text(
+                        text = "Bạn đang tạm dừng học từ mới để tập trung ôn từ cũ. Đổi lại bất cứ lúc nào trong Cài đặt.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+                isNewWordGoalReached -> {
+                    Text(
+                        text = "Đã đủ mục tiêu từ mới",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.primaryGreen
+                    )
+                    if (totalAvailableNewCount > 0) {
+                        OutlinedButton(
+                            onClick = onAddDailyBonusNewWords,
+                            border = BorderStroke(1.5.dp, colors.primaryGreen.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = colors.cardSurface,
+                                contentColor = colors.primaryGreen
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Text(
+                                text = "+ Học thêm 5 từ",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+                availableNewCount > 0 -> {
+                    ChunkyButton(
+                        onClick = onStartNewWordsStudy,
+                        containerColor = colors.skyBlue,
+                        depthColor = colors.skyBlueDepth,
+                        contentColor = Color.White,
+                        minHeight = 50.dp,
+                        cornerRadius = 16.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Học $availableNewCount từ mới",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+                else -> {
+                    Text(
+                        text = "Không còn từ mới chưa học. Thêm từ mới trong Sổ từ khi bạn sẵn sàng!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    OutlinedButton(
+                        onClick = onGoToNotebook,
+                        border = BorderStroke(1.4.dp, colors.skyBlue.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.skyBlue),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Thêm từ mới vào Sổ từ",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }

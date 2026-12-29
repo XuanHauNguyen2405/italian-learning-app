@@ -61,6 +61,7 @@ import com.example.italianlearningapp.notification.ReminderPreferences
 import com.example.italianlearningapp.notification.ReminderSettings
 import com.example.italianlearningapp.notification.ReviewNotificationHelper
 import com.example.italianlearningapp.notification.SrsNotificationCoordinator
+import com.example.italianlearningapp.notification.StudySessionOrder
 import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
 import kotlinx.coroutines.launch
@@ -209,6 +210,13 @@ fun SettingsScreen(
         onSelectDailyReviewLimit = { limit ->
             reminderPreferences.setDailyReviewLimit(limit)
             SrsNotificationCoordinator.syncAsync(context)
+        },
+        onSelectDailyNewWordLimit = { limit ->
+            reminderPreferences.setDailyNewWordLimit(limit)
+            SrsNotificationCoordinator.syncAsync(context)
+        },
+        onSelectStudySessionOrder = { order ->
+            reminderPreferences.setStudySessionOrder(order)
         },
         onSelectDesiredRetention = { retention ->
             reminderPreferences.setDesiredRetention(retention)
@@ -540,6 +548,8 @@ fun SettingsScreenContent(
     showBackButton: Boolean,
     onSelectStudyMode: (StudyMode) -> Unit = {},
     onSelectDailyReviewLimit: (Int) -> Unit = {},
+    onSelectDailyNewWordLimit: (Int) -> Unit = {},
+    onSelectStudySessionOrder: (StudySessionOrder) -> Unit = {},
     onSelectDesiredRetention: (Double) -> Unit = {},
     onSelectRescueDelayMinutes: (Int) -> Unit = {},
     onToggleRequireCorrectionOnTypingError: (Boolean) -> Unit = {},
@@ -632,6 +642,8 @@ fun SettingsScreenContent(
                     isDarkTheme = isDarkTheme,
                     studyMode = reminderSettings.studyMode,
                     dailyReviewLimit = reminderSettings.dailyReviewLimit,
+                    dailyNewWordLimit = reminderSettings.dailyNewWordLimit,
+                    studySessionOrder = reminderSettings.studySessionOrder,
                     desiredRetention = reminderSettings.desiredRetention,
                     rescueDelayMinutes = reminderSettings.rescueDelayMinutes,
                     requireCorrectionOnTypingError = reminderSettings.requireCorrectionOnTypingError,
@@ -640,6 +652,8 @@ fun SettingsScreenContent(
                     onToggleDarkTheme = onToggleDarkTheme,
                     onSelectStudyMode = onSelectStudyMode,
                     onSelectDailyReviewLimit = onSelectDailyReviewLimit,
+                    onSelectDailyNewWordLimit = onSelectDailyNewWordLimit,
+                    onSelectStudySessionOrder = onSelectStudySessionOrder,
                     onSelectDesiredRetention = onSelectDesiredRetention,
                     onSelectRescueDelayMinutes = onSelectRescueDelayMinutes,
                     onToggleRequireCorrectionOnTypingError = onToggleRequireCorrectionOnTypingError,

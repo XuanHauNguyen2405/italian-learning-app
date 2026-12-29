@@ -33,6 +33,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.TimeZone
 
+enum class StudyLaunchMode {
+    COMBINED,
+    REVIEWS_ONLY,
+    NEW_ONLY
+}
+
 data class StudyCardItem(
     val wordWithDetails: WordWithDetails,
     val isRequeuedInSession: Boolean = false
@@ -43,6 +49,7 @@ data class StudyUiState(
     val isPracticeOnly: Boolean = false,
     val isPrimerMode: Boolean = false,
     val isRescueOnly: Boolean = false,
+    val launchMode: StudyLaunchMode = StudyLaunchMode.COMBINED,
     val studyMode: StudyMode = StudyMode.MIXED,
     val currentExercise: StudyExercise = StudyExercise.Flashcard,
     val currentSenseSelection: AtomicSenseSelection? = null,
@@ -177,7 +184,8 @@ class StudyViewModel(
         isPracticeOnly: Boolean = false,
         rescueOnly: Boolean = false,
         primerWordIds: List<Long> = emptyList(),
-        onPrimerCompleted: (() -> Unit)? = null
+        onPrimerCompleted: (() -> Unit)? = null,
+        launchMode: StudyLaunchMode = StudyLaunchMode.COMBINED
     ) {
         viewModelScope.launch {
             val now = clockMillisProvider()
@@ -202,7 +210,8 @@ class StudyViewModel(
                     isLoading = true,
                     isPracticeOnly = effectiveIsPracticeOnly,
                     isPrimerMode = isPrimerMode,
-                    isRescueOnly = requestedRescueOnly
+                    isRescueOnly = requestedRescueOnly,
+                    launchMode = launchMode
                 )
             }
             if (!effectiveIsPracticeOnly) {
@@ -233,32 +242,61 @@ class StudyViewModel(
                     DailyReviewQueueSelector.selectReviewLanes(
                         allWords = allWordsCache,
                         remainingQuota = Int.MAX_VALUE,
-                        nowMillis = now
+                        nowMillis = now,
+                        remainingNewWordQuota = 0
                     ).rescueWords
                 }
                 else -> {
-                    val remainingQuota = reminderPreferences?.remainingDailyQuota(now) ?: Int.MAX_VALUE
+                    val remainingReviewQuota = reminderPreferences?.remainingDailyQuota(now) ?: Int.MAX_VALUE
+                    val remainingNewQuota = reminderPreferences?.remainingNewWordQuota(now) ?: Int.MAX_VALUE
+                    val sessionOrder = reminderPreferences?.getStudySessionOrder()
+                        ?: ReminderSettings.DEFAULT_STUDY_SESSION_ORDER
                     val lanes = DailyReviewQueueSelector.selectReviewLanes(
                         allWords = allWordsCache,
-                        remainingQuota = remainingQuota,
-                        nowMillis = now
+                        remainingQuota = remainingReviewQuota,
+                        nowMillis = now,
+                        remainingNewWordQuota = remainingNewQuota
                     )
-                    if (lanes.regularDueWords.isNotEmpty()) {
-                        lanes.regularDueWords
-                    } else if (lanes.dueRescueWords.isNotEmpty()) {
-                        effectiveRescueOnly = true
-                        lanes.dueRescueWords
-                    } else {
-                        emptyList()
+                    when (launchMode) {
+                        StudyLaunchMode.REVIEWS_ONLY -> {
+                            if (lanes.dueReviewWords.isNotEmpty()) {
+                                lanes.dueReviewWords
+                            } else if (lanes.dueRescueWords.isNotEmpty()) {
+                                effectiveRescueOnly = true
+                                lanes.dueRescueWords
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        StudyLaunchMode.NEW_ONLY -> lanes.availableNewWords
+                        StudyLaunchMode.COMBINED -> {
+                            val combined = DailyReviewQueueSelector.combineSessionQueue(
+                                dueReviewWords = lanes.dueReviewWords,
+                                availableNewWords = lanes.availableNewWords,
+                                sessionOrder = sessionOrder
+                            )
+                            if (combined.isNotEmpty()) {
+                                combined
+                            } else if (lanes.dueRescueWords.isNotEmpty()) {
+                                effectiveRescueOnly = true
+                                lanes.dueRescueWords
+                            } else {
+                                emptyList()
+                            }
+                        }
                     }
                 }
             }
 
+            // Single batched query eliminates the N+1 facet lookup loop on session startup.
             facetsByWordId.clear()
-            for (item in sessionWords) {
-                val wordFacets = repository.getFacetsForWord(item.word.id)
-                if (wordFacets.isNotEmpty()) {
-                    facetsByWordId[item.word.id] = wordFacets.associateBy { it.facetKey }
+            if (sessionWords.isNotEmpty()) {
+                val sessionWordIds = sessionWords.mapTo(HashSet(sessionWords.size)) { it.word.id }
+                val grouped = repository.getAllFacetsOnce()
+                    .filter { it.wordId in sessionWordIds }
+                    .groupBy { it.wordId }
+                for ((wordId, list) in grouped) {
+                    facetsByWordId[wordId] = list.associateBy { it.facetKey }
                 }
             }
 
@@ -288,6 +326,7 @@ class StudyViewModel(
                 isPracticeOnly = effectiveIsPracticeOnly,
                 isPrimerMode = isPrimerMode,
                 isRescueOnly = effectiveRescueOnly,
+                launchMode = launchMode,
                 studyMode = effectiveMode,
                 currentExercise = firstExercise,
                 currentSenseSelection = firstSenseSelection,
@@ -660,14 +699,24 @@ class StudyViewModel(
             )
             exerciseRotationIndex += 1
 
-            // Rescue Cohort reviews are strictly exempt from daily review quota slots
+            // Rescue Cohort reviews are strictly exempt from all daily quota slots.
+            // Unseen NEW words consume the daily new-word limit; due REVIEW words consume only
+            // the optional advanced review cap (unlimited by default).
             val isRescueReview = currentState.isRescueOnly ||
                 DailyReviewQueueSelector.isRescueWord(wordDetails.srsProgress)
+            val isNewWordReview = DailyReviewQueueSelector.isNewWord(wordDetails.srsProgress)
             if (!isRescueReview) {
-                reminderPreferences?.recordReviewedWordToday(
-                    wordId = wordDetails.word.id,
-                    nowMillis = now
-                )
+                if (isNewWordReview) {
+                    reminderPreferences?.recordNewWordIntroducedToday(
+                        wordId = wordDetails.word.id,
+                        nowMillis = now
+                    )
+                } else {
+                    reminderPreferences?.recordReviewedWordToday(
+                        wordId = wordDetails.word.id,
+                        nowMillis = now
+                    )
+                }
             }
 
             // Track words still in LEARNING/RELEARNING after rating AGAIN for unified session-end batching

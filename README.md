@@ -1,11 +1,23 @@
-# Italian SRS (v1.4.3)
+# Italian SRS (v1.4.4)
 
 [![Android CI](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml/badge.svg)](https://github.com/XuanHauNguyen2405/italian-learning-app/actions/workflows/android-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 An Android Italian vocabulary learning app for Vietnamese learners (targeting B1–B2), built with **Kotlin**, **Jetpack Compose**, **Material 3** (warm MochiMochi-inspired Light & Soft Dark themes), **FSRS-6** spaced repetition, **Room** (non-destructive migrations up to v10), **Wiktionary REST API**, and **OpenAI-compatible AI** (BYOK with Groq's free tier).
 
-## What's New in v1.4.3
+## What's New in v1.4.4
+- **Split Daily Limits — New Words/Day vs. Unlimited Due Reviews (`ReminderPreferences`, `DailyReviewQueueSelector`, `StudyViewModel`, `HomeViewModel`, `DashboardScreen`, `StudyAppearanceSection`):** Replaces the old single combined daily cap with separate tracks matching MochiMochi/FSRS best practice:
+  - **Daily New-Word Limit (`Số từ mới mỗi ngày`):** Configurable presets (`0 — Tạm dừng`, `5`, `10` default, `15`, `20`, `30`, `Không giới hạn`) with date-aware rollover tracking (`dailyIntroducedNewWordIds` + temporary `dailyBonusNewWords`), session order selector (`Ôn từ cũ trước` default, `Xen kẽ`, `Từ mới trước`), and a one-time automatic migration (`splitLimitsMigrated`).
+  - **Unlimited Due Reviews by Default:** Moves the legacy review cap under an expandable **`Tùy chọn nâng cao`** setting defaulting to `0` (`Không giới hạn` — recommended for FSRS-6).
+  - **Three-Bucket Queue & Two-Track Dashboard:** Cleanly splits cards into `rescueWords` (exempt from quotas), `dueReviewWords`, and `availableNewWords`. Adds dedicated `StudyLaunchMode` (`COMBINED`, `REVIEWS_ONLY`, `NEW_ONLY`), 2-track dashboard cards (**`Ôn tập đến hạn`** and **`Từ mới hôm nay`** with **`+ Học thêm 5 từ`**), and full Atomic Undo rollback. Quick Practice, Audio Review, and Primer remain quota-exempt.
+  - **Quota-Safe Background Reminders (`SrsNotificationCoordinator`, `ReviewNotificationHelper`):** Reaching the daily new-word limit never suppresses due `REVIEW` / `LEARNING` / `RELEARNING` alerts; unseen `NEW` words never trigger standalone notifications; morning due-review alerts (07:00–11:59) optionally fold in a concise `"Còn X từ mới hôm nay"` hint.
+  - **Backup Compatibility:** `BackupModels` / `BackupManager` round-trip `dailyNewWordLimit` and `studySessionOrder` (optional nullable fields for backward compatibility). Room DB stays unchanged at schema version **`10`**.
+- **Compose & R8 Performance Optimization Pass:**
+  - **Offloaded ViewModel Computation & Batched Facet Queries (`HomeViewModel`, `StudyViewModel`, `WordRepository`):** Moves Notebook derivations off the main thread onto `Dispatchers.Default` with `150ms` search debouncing and precomputed flat `NotebookWordUiModel`; eliminates Room N+1 facet queries in `StudyViewModel.startSession()` via `getAllFacetsOnce()`.
+  - **Lower Recomposition & Smoother Animations (`HomeScreen`, `DashboardScreen`, `StudyScreen`, `StudyFeedbackBanner`, `StudyTopBar`, `ExerciseComponents`, `ConjugationBottomSheet`):** Replaces static filter `LazyRow` with scrollable `Row`, adds `LazyColumn` `contentType` keys, defers bar-chart height scaling and card drag/tilt/stamp animations to `graphicsLayer`, tightens card flips to `240ms` (`derivedStateOf` for front/back & swipe stamps), isolates `TextFieldValue` state inside leaf typing inputs so typing does not recompose the parent exercise card, adds subtle haptic feedback, and expands Study top bar close/undo touch targets to `>= 48dp`.
+  - **R8 Full-Mode Serialization Keep Rules (`app/proguard-rules.pro`):** Adds explicit keep rules for `data.backup.**$$serializer`, `Companion`, and `KSerializer serializer(...)` under AGP `9.5.3` R8 full mode.
+
+## Highlights from v1.4.3
 - **Brand Refresh — `Italian SRS`:** Rebranded all user-facing labels, launcher name (`app_name`), onboarding/dashboard copy, notification titles, Wiktionary `User-Agent`, ProGuard header, and documentation from `Italiano SRS` to **`Italian SRS`**.
 - **APK & Backup Naming (Backward Compatible):** Switched release/debug APK archive prefix to `ItalianSRS-v<version>` (e.g., `ItalianSRS-v1.4.3-release.apk`) and default SAF backup filenames to `italian-srs-backup-YYYY-MM-DD.json`. New exports write `format: "italian_srs_backup"`, while imports continue accepting both `"italian_srs_backup"` and legacy `"italiano_srs_backup"` (`v1.4.2`) seamlessly.
 - **Safe In-Place Upgrades Preserved:** Unchanged `applicationId`, Kotlin `namespace`/packages, Room DB name & schema version **`10`**, `SharedPreferences`/Keystore aliases, notification channel IDs, release keystore, and empty release `BuildConfig.AI_API_KEY`.

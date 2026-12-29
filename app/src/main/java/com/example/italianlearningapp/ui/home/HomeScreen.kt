@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,8 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -72,7 +73,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.italianlearningapp.data.local.WordEntity
-import com.example.italianlearningapp.data.local.WordFacetEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.domain.MasteryEvaluator
 import com.example.italianlearningapp.domain.SrsScheduler
@@ -102,6 +102,7 @@ import com.example.italianlearningapp.ui.viewmodel.BatchEnrichmentState
 import com.example.italianlearningapp.ui.viewmodel.HomeUiState
 import com.example.italianlearningapp.ui.viewmodel.HomeViewModel
 import com.example.italianlearningapp.ui.viewmodel.NotebookFilter
+import com.example.italianlearningapp.ui.viewmodel.NotebookWordUiModel
 import com.example.italianlearningapp.util.ItalianWordFormatter
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -534,12 +535,16 @@ fun HomeScreenContent(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Horizontal filter chips
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Horizontal filter chips (static 10 items — scrollable Row avoids LazyRow overhead)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                items(NotebookFilter.entries, key = { it.name }) { filter ->
+                NotebookFilter.entries.forEach { filter ->
                     val selected = uiState.selectedFilter == filter
                     val levelColor = filter.toMemoryLevelOrNull()?.color
                     val chipAccent = levelColor ?: when (filter) {
@@ -641,7 +646,10 @@ fun HomeScreenContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (showBatchBanner && !batchState.isRunning) {
-                        item(key = "batch_enrichment_banner") {
+                        item(
+                            key = "batch_enrichment_banner",
+                            contentType = "batch_banner"
+                        ) {
                             BatchEnrichmentBannerCard(
                                 incompleteCount = uiState.incompleteCount,
                                 batchState = batchState,
@@ -651,20 +659,22 @@ fun HomeScreenContent(
                         }
                     }
 
-                    items(uiState.words, key = { it.word.id }) { item ->
-                        val isWordEnriching = uiState.enrichingWordIds.contains(item.word.id) ||
-                            (batchState.isRunning && batchState.currentWordId == item.word.id)
+                    val rows = uiState.notebookItems
+                    items(
+                        items = rows,
+                        key = { it.wordId },
+                        contentType = { "vocabulary_card" }
+                    ) { rowModel ->
+                        val isWordEnriching = uiState.enrichingWordIds.contains(rowModel.wordId) ||
+                            (batchState.isRunning && batchState.currentWordId == rowModel.wordId)
                         VocabularyCard(
-                            item = item,
-                            facetStates = uiState.facetsByWordId[item.word.id].orEmpty(),
+                            model = rowModel,
                             showEnglishGloss = uiState.showEnglishGloss,
                             isEnriching = isWordEnriching,
-                            onClick = { onWordClick(item) },
-                            onSpeak = { spokenWord, spokenArticle ->
-                                onSpeakWord(spokenWord, spokenArticle)
-                            },
-                            onEnrichWord = { onEnrichSingleWord(item.word.id) },
-                            onOpenConjugation = { onOpenConjugation(item) }
+                            onClick = { onWordClick(rowModel.wordWithDetails) },
+                            onSpeak = onSpeakWord,
+                            onEnrichWord = { onEnrichSingleWord(rowModel.wordId) },
+                            onOpenConjugation = { onOpenConjugation(rowModel.wordWithDetails) }
                         )
                     }
                 }
@@ -869,8 +879,7 @@ private fun BatchEnrichmentBannerCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VocabularyCard(
-    item: WordWithDetails,
-    facetStates: Map<String, WordFacetEntity> = emptyMap(),
+    model: NotebookWordUiModel,
     showEnglishGloss: Boolean = true,
     isEnriching: Boolean,
     onClick: () -> Unit,
@@ -879,44 +888,28 @@ private fun VocabularyCard(
     onOpenConjugation: () -> Unit
 ) {
     val colors = AppTheme.colors
-    val word = item.word
-    val masteryStatus = remember(item, facetStates) {
-        MasteryEvaluator.evaluate(item, facetStates)
-    }
-    val memoryLevel = masteryStatus.effectiveMemoryLevel
-    val isEnriched = remember(word.enrichmentVersion, word.sensesJson) { word.isFullyEnriched() }
-    val senseCount = remember(word.sensesJson) { word.senseCount() }
-    val hasPreps = remember(word.prepositionGuideJson) { word.hasPrepositionGuide() }
-    val isConjugationEligible = remember(item) { item.isEligibleForConjugation() }
-    val genderForms = remember(word.id, word.genderFormsJson, word.italianWord, word.partOfSpeech) {
-        resolveGenderForms(word)
-    }
-    var selectedGender by remember(word.id, genderForms) {
+    val word = model.wordWithDetails.word
+    val memoryLevel = model.memoryLevel
+    val isEnriched = model.isEnriched
+    val senseCount = model.senseCount
+    val hasPreps = model.hasPrepositionGuide
+    val isConjugationEligible = model.isConjugationEligible
+    val genderForms = model.genderForms
+    var selectedGender by remember(model.wordId, genderForms) {
         mutableStateOf(
             if (genderForms != null) defaultSelectedGender(word, genderForms)
             else com.example.italianlearningapp.domain.GrammaticalGender.MASCULINE
         )
     }
-    val (displayedWord, displayedArticle) = remember(word, genderForms, selectedGender) {
+    val (displayedWord, displayedArticle) = remember(model.wordId, genderForms, selectedGender, model.displayWord) {
         if (genderForms != null) {
             formatGenderDisplayWord(word, genderForms, selectedGender)
         } else {
-            formatItalianDisplayWord(word) to null
+            model.displayWord to null
         }
     }
-    val now = remember(item.srsProgress.nextReviewAt) { System.currentTimeMillis() }
-    val isDue = item.srsProgress.nextReviewAt <= now
-    val dueLabel = remember(item.srsProgress.nextReviewAt, isDue) {
-        if (isDue) {
-            "Đến hạn"
-        } else {
-            val remainingDays = max(
-                1,
-                ((item.srsProgress.nextReviewAt - now).toDouble() / SrsScheduler.ONE_DAY_MS).roundToInt()
-            )
-            "Còn ${remainingDays}n"
-        }
-    }
+    val isDue = model.isDue
+    val dueLabel = model.dueLabel
 
     Surface(
         color = colors.cardSurface,
@@ -1012,25 +1005,25 @@ private fun VocabularyCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val fractionAccent = when {
-                        masteryStatus.isFullyMastered -> colors.primaryGreen
-                        masteryStatus.isCappedAtLevel4 -> colors.warmOrange
+                        model.isFullyMastered -> colors.primaryGreen
+                        model.isCappedAtLevel4 -> colors.warmOrange
                         else -> colors.textSecondary
                     }
                     Surface(
-                        color = fractionAccent.copy(alpha = if (masteryStatus.isFullyMastered || masteryStatus.isCappedAtLevel4) 0.14f else 0.08f),
+                        color = fractionAccent.copy(alpha = if (model.isFullyMastered || model.isCappedAtLevel4) 0.14f else 0.08f),
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(
                             1.dp,
-                            fractionAccent.copy(alpha = if (masteryStatus.isFullyMastered || masteryStatus.isCappedAtLevel4) 0.45f else 0.2f)
+                            fractionAccent.copy(alpha = if (model.isFullyMastered || model.isCappedAtLevel4) 0.45f else 0.2f)
                         )
                     ) {
                         val prefix = when {
-                            masteryStatus.isFullyMastered -> "✓ "
-                            masteryStatus.isCappedAtLevel4 -> "⚠ "
+                            model.isFullyMastered -> "✓ "
+                            model.isCappedAtLevel4 -> "⚠ "
                             else -> ""
                         }
                         Text(
-                            text = "$prefix${masteryStatus.progressLabel}",
+                            text = "$prefix${model.progressLabel}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = fractionAccent,
@@ -1278,6 +1271,29 @@ private fun NotebookScreenPreview() {
                 quickAddInput = "magari",
                 isGeneratingWord = false,
                 words = SampleData.sampleWordList,
+                notebookItems = SampleData.sampleWordList.map { item ->
+                    val mastery = MasteryEvaluator.evaluate(item, emptyMap())
+                    NotebookWordUiModel(
+                        wordId = item.word.id,
+                        wordWithDetails = item,
+                        displayWord = formatItalianDisplayWord(item.word),
+                        meaningVi = item.word.meaningVi,
+                        englishMeaning = item.word.englishMeaning,
+                        partOfSpeech = item.word.partOfSpeech,
+                        cefrLevel = item.word.cefrLevel,
+                        memoryLevel = mastery.effectiveMemoryLevel,
+                        progressLabel = mastery.progressLabel,
+                        isFullyMastered = mastery.isFullyMastered,
+                        isCappedAtLevel4 = mastery.isCappedAtLevel4,
+                        isDue = true,
+                        dueLabel = "Đến hạn",
+                        isEnriched = item.word.isFullyEnriched(),
+                        senseCount = item.word.senseCount(),
+                        hasPrepositionGuide = item.word.hasPrepositionGuide(),
+                        isConjugationEligible = item.isEligibleForConjugation(),
+                        genderForms = resolveGenderForms(item.word)
+                    )
+                },
                 totalCount = SampleData.sampleWordList.size,
                 dueCount = 2,
                 incompleteCount = 3,

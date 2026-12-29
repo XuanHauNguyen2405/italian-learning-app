@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -60,7 +61,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -104,6 +104,7 @@ import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
 import com.example.italianlearningapp.ui.theme.OnActionGreen
 import com.example.italianlearningapp.ui.theme.OnSunnyYellow
 import com.example.italianlearningapp.ui.viewmodel.StudyCardItem
+import com.example.italianlearningapp.ui.viewmodel.StudyLaunchMode
 import com.example.italianlearningapp.ui.viewmodel.StudyUiState
 import com.example.italianlearningapp.ui.viewmodel.StudyViewModel
 import kotlinx.coroutines.launch
@@ -114,6 +115,7 @@ fun StudyScreen(
     viewModel: StudyViewModel,
     isPracticeOnly: Boolean = false,
     rescueOnly: Boolean = false,
+    launchMode: StudyLaunchMode = StudyLaunchMode.COMBINED,
     primerWordIds: List<Long> = emptyList(),
     onPrimerCompleted: () -> Unit = {},
     onNavigateBack: () -> Unit,
@@ -131,12 +133,13 @@ fun StudyScreen(
     onSaveEditedWord: ((WordEntity, VerbConjugationEntity?) -> Unit)? = null,
     onDeleteWord: ((Long) -> Unit)? = null
 ) {
-    LaunchedEffect(isPracticeOnly, rescueOnly, primerWordIds) {
+    LaunchedEffect(isPracticeOnly, rescueOnly, launchMode, primerWordIds) {
         viewModel.startSession(
             isPracticeOnly = isPracticeOnly,
             rescueOnly = rescueOnly,
             primerWordIds = primerWordIds,
-            onPrimerCompleted = onPrimerCompleted
+            onPrimerCompleted = onPrimerCompleted,
+            launchMode = launchMode
         )
     }
 
@@ -443,6 +446,7 @@ fun StudyScreenContent(
                     fun commitSwipeWithAnimation(rating: ReviewRating) {
                         if (isCommittingSwipe) return
                         isCommittingSwipe = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         scope.launch {
                             val targetX = if (rating == ReviewRating.AGAIN) {
                                 -cardWidthPx * 1.35f
@@ -452,7 +456,7 @@ fun StudyScreenContent(
                             offsetX.animateTo(
                                 targetValue = targetX,
                                 animationSpec = tween(
-                                    durationMillis = 220,
+                                    durationMillis = 200,
                                     easing = FastOutSlowInEasing
                                 )
                             )
@@ -491,30 +495,23 @@ fun StudyScreenContent(
                     // Swipeable Flashcard Container
                     key(cardKey) {
                         val density = LocalDensity.current.density
-                        val rotationYFlip by animateFloatAsState(
+                        val rotationYFlipState = animateFloatAsState(
                             targetValue = if (uiState.isFlipped) 180f else 0f,
-                            animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+                            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
                             label = "flashcard_flip"
                         )
+                        val showFrontSide by remember {
+                            derivedStateOf { rotationYFlipState.value <= 90f }
+                        }
 
                         val thresholdPx = (cardWidthPx * 0.30f).coerceAtLeast(140f)
-                        val currentOffset = offsetX.value
-                        val dragProgress = (abs(currentOffset) / thresholdPx).coerceIn(0f, 1f)
-                        val isDraggingRight = currentOffset > 0f
-                        val isDraggingLeft = currentOffset < 0f
-                        val cardTiltDegrees = ((currentOffset / cardWidthPx.coerceAtLeast(1f)) * 12f)
-                            .coerceIn(-14f, 14f)
-
-                        val dynamicBorderColor = when {
-                            isDraggingRight -> lerp(colors.cardBorder, colors.primaryGreen, dragProgress)
-                            isDraggingLeft -> lerp(colors.cardBorder, colors.coralRed, dragProgress)
-                            else -> colors.cardBorder
+                        val showRightStamp by remember(thresholdPx) {
+                            derivedStateOf { offsetX.value / thresholdPx > 0.08f }
                         }
-                        val tintOverlayColor = when {
-                            isDraggingRight -> colors.primaryGreen.copy(alpha = 0.14f * dragProgress)
-                            isDraggingLeft -> colors.coralRed.copy(alpha = 0.14f * dragProgress)
-                            else -> Color.Transparent
+                        val showLeftStamp by remember(thresholdPx) {
+                            derivedStateOf { -offsetX.value / thresholdPx > 0.08f }
                         }
+                        val dynamicBorderColor = colors.cardBorder
 
                         var crossedThreshold by remember { mutableStateOf(false) }
 
@@ -529,8 +526,10 @@ fun StudyScreenContent(
                                     }
                                 }
                                 .graphicsLayer {
-                                    translationX = currentOffset
-                                    rotationZ = cardTiltDegrees
+                                    val x = offsetX.value
+                                    translationX = x
+                                    rotationZ = ((x / cardWidthPx.coerceAtLeast(1f)) * 12f)
+                                        .coerceIn(-14f, 14f)
                                 }
                                 .pointerInput(cardKey) {
                                     detectHorizontalDragGestures(
@@ -624,21 +623,24 @@ fun StudyScreenContent(
                                 }
                             }
 
-                            // 3D Flip Layer (tap to flip works smoothly without conflicting with horizontal drag)
+                            // 3D Flip Layer (reads animation & drag values strictly on GPU layer)
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        rotationY = rotationYFlip
+                                        rotationY = rotationYFlipState.value
                                         cameraDistance = 12f * density
                                     }
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
-                                        onClick = onFlipCard
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onFlipCard()
+                                        }
                                     )
                             ) {
-                                if (rotationYFlip <= 90f) {
+                                if (showFrontSide) {
                                     FlashcardFront(
                                         item = card,
                                         displayedWord = displayedWord,
@@ -695,37 +697,49 @@ fun StudyScreenContent(
                                 }
                             }
 
-                            // Soft color tint overlay during swipe
-                            if (dragProgress > 0.02f) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(24.dp))
-                                        .background(tintOverlayColor)
-                                )
-                            }
+                            // Soft GPU-layered tint overlays during swipe (zero recomposition per pixel)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val p = (offsetX.value / thresholdPx).coerceIn(0f, 1f)
+                                        alpha = if (p > 0.02f) 0.14f * p else 0f
+                                    }
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(colors.primaryGreen)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val p = (-offsetX.value / thresholdPx).coerceIn(0f, 1f)
+                                        alpha = if (p > 0.02f) 0.14f * p else 0f
+                                    }
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(colors.coralRed)
+                            )
 
                             // Tinder-style rotating stamp badges (drawn outside flip layer so never mirrored)
-                            if (isDraggingRight && dragProgress > 0.08f) {
+                            if (showRightStamp) {
                                 SwipeStampBadge(
                                     title = "NHỚ ✓",
                                     subtitle = uiState.swipePreview.rememberedLong,
                                     color = colors.primaryGreen,
                                     rotationDegrees = -12f,
-                                    alpha = dragProgress,
+                                    alphaProvider = { (offsetX.value / thresholdPx).coerceIn(0f, 1f) },
                                     modifier = Modifier
                                         .align(Alignment.TopStart)
                                         .padding(top = 34.dp, start = 24.dp)
                                 )
                             }
 
-                            if (isDraggingLeft && dragProgress > 0.08f) {
+                            if (showLeftStamp) {
                                 SwipeStampBadge(
                                     title = "QUÊN ✕",
                                     subtitle = uiState.swipePreview.forgotLong,
                                     color = colors.coralRed,
                                     rotationDegrees = 12f,
-                                    alpha = dragProgress,
+                                    alphaProvider = { (-offsetX.value / thresholdPx).coerceIn(0f, 1f) },
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .padding(top = 34.dp, end = 24.dp)

@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -103,11 +106,13 @@ fun ActiveRecallExerciseView(
 ) {
     val colors = AppTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
     val word = item.word
     val memoryLevel = remember(item.srsProgress) { item.srsProgress.toMemoryLevel() }
 
-    var inputValue by remember(exerciseKey) { mutableStateOf(TextFieldValue("")) }
-    var correctionValue by remember(exerciseKey) { mutableStateOf(TextFieldValue("")) }
+    // Keep text input state objects un-delegated so keystrokes recompose ONLY the leaf input boxes.
+    val inputValueState = remember(exerciseKey) { mutableStateOf(TextFieldValue("")) }
+    val correctionValueState = remember(exerciseKey) { mutableStateOf(TextFieldValue("")) }
     var revealedHintCount by remember(exerciseKey) { mutableIntStateOf(0) }
     var selectedChoiceIndex by remember(exerciseKey) { mutableStateOf<Int?>(null) }
     var selectedArticle by remember(exerciseKey) { mutableStateOf<String?>(null) }
@@ -153,17 +158,18 @@ fun ActiveRecallExerciseView(
         allowWithoutArticle: Boolean = true,
         isConjugation: Boolean = false
     ) {
-        if (gradeResult != null || inputValue.text.isBlank()) return
-        val vmResult = onSubmitTypingAnswer(inputValue.text)
+        val currentText = inputValueState.value.text
+        if (gradeResult != null || currentText.isBlank()) return
+        val vmResult = onSubmitTypingAnswer(currentText)
         if (vmResult == null) {
             localNonTypingGradeResult = if (isConjugation) {
                 AnswerGrader.gradeConjugation(
-                    userInput = inputValue.text,
+                    userInput = currentText,
                     expected = expectedAnswer
                 )
             } else {
                 AnswerGrader.grade(
-                    userInput = inputValue.text,
+                    userInput = currentText,
                     expected = expectedAnswer,
                     allowWithoutArticle = allowWithoutArticle
                 )
@@ -274,6 +280,7 @@ fun ActiveRecallExerciseView(
                                 selectedChoiceIndex = selectedChoiceIndex,
                                 onSelectChoice = { idx ->
                                     if (gradeResult != null) return@MultipleChoiceExerciseBody
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     selectedChoiceIndex = idx
                                     val isCorrect = idx == exercise.correctIndex
                                     localNonTypingGradeResult = if (isCorrect) {
@@ -292,6 +299,7 @@ fun ActiveRecallExerciseView(
                                 selectedArticle = selectedArticle,
                                 onSelectArticle = { chosen ->
                                     if (gradeResult != null) return@ArticleReflexExerciseBody
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     selectedArticle = chosen
                                     localNonTypingGradeResult = if (chosen == exercise.correctArticle) {
                                         GradeResult.ExactMatch
@@ -306,13 +314,9 @@ fun ActiveRecallExerciseView(
                         is StudyExercise.GenderReflex -> {
                             GenderReflexExerciseBody(
                                 exercise = exercise,
-                                inputValue = inputValue,
+                                inputValueState = inputValueState,
                                 revealedHintCount = revealedHintCount,
                                 isGraded = gradeResult != null,
-                                onInputChange = { inputValue = it },
-                                onInsertAccent = { ch ->
-                                    inputValue = insertItalianAccentAtCursor(inputValue, ch)
-                                },
                                 onRevealHint = { revealedHintCount += 1 },
                                 onSubmit = { submitTypingAnswer(exercise.expectedAnswer) }
                             )
@@ -321,13 +325,9 @@ fun ActiveRecallExerciseView(
                         is StudyExercise.ClozeTyping -> {
                             ClozeTypingExerciseBody(
                                 exercise = exercise,
-                                inputValue = inputValue,
+                                inputValueState = inputValueState,
                                 revealedHintCount = revealedHintCount,
                                 isGraded = gradeResult != null,
-                                onInputChange = { inputValue = it },
-                                onInsertAccent = { ch ->
-                                    inputValue = insertItalianAccentAtCursor(inputValue, ch)
-                                },
                                 onRevealHint = { revealedHintCount += 1 },
                                 onSubmit = { submitTypingAnswer(exercise.expectedAnswer) }
                             )
@@ -336,13 +336,9 @@ fun ActiveRecallExerciseView(
                         is StudyExercise.DirectTyping -> {
                             DirectTypingExerciseBody(
                                 exercise = exercise,
-                                inputValue = inputValue,
+                                inputValueState = inputValueState,
                                 revealedHintCount = revealedHintCount,
                                 isGraded = gradeResult != null,
-                                onInputChange = { inputValue = it },
-                                onInsertAccent = { ch ->
-                                    inputValue = insertItalianAccentAtCursor(inputValue, ch)
-                                },
                                 onRevealHint = { revealedHintCount += 1 },
                                 onSubmit = { submitTypingAnswer(exercise.expectedAnswer) }
                             )
@@ -351,13 +347,9 @@ fun ActiveRecallExerciseView(
                         is StudyExercise.ConjugationTyping -> {
                             ConjugationTypingExerciseBody(
                                 exercise = exercise,
-                                inputValue = inputValue,
+                                inputValueState = inputValueState,
                                 revealedHintCount = revealedHintCount,
                                 isGraded = gradeResult != null,
-                                onInputChange = { inputValue = it },
-                                onInsertAccent = { ch ->
-                                    inputValue = insertItalianAccentAtCursor(inputValue, ch)
-                                },
                                 onRevealHint = { revealedHintCount += 1 },
                                 onSubmit = {
                                     submitTypingAnswer(
@@ -373,11 +365,12 @@ fun ActiveRecallExerciseView(
                             PrepositionFillExerciseBody(
                                 exercise = exercise,
                                 selectedPreposition = selectedPreposition,
-                                inputValue = inputValue,
+                                inputValueState = inputValueState,
                                 revealedHintCount = revealedHintCount,
                                 isGraded = gradeResult != null,
                                 onSelectPreposition = { chosen ->
                                     if (gradeResult != null) return@PrepositionFillExerciseBody
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     selectedPreposition = chosen
                                     localNonTypingGradeResult = if (
                                         AnswerGrader.normalizeForGrading(chosen) ==
@@ -388,10 +381,6 @@ fun ActiveRecallExerciseView(
                                         GradeResult.Incorrect(exercise.expectedPreposition)
                                     }
                                     playReinforcementAudio()
-                                },
-                                onInputChange = { inputValue = it },
-                                onInsertAccent = { ch ->
-                                    inputValue = insertItalianAccentAtCursor(inputValue, ch)
                                 },
                                 onRevealHint = { revealedHintCount += 1 },
                                 onSubmit = {
@@ -457,14 +446,10 @@ fun ActiveRecallExerciseView(
 
                         if (awaitingCorrection) {
                             ActiveErrorCorrectionCard(
-                                correctionValue = correctionValue,
+                                correctionValueState = correctionValueState,
                                 errorHint = correctionAttemptError,
-                                onValueChange = { correctionValue = it },
-                                onInsertAccent = { ch ->
-                                    correctionValue = insertItalianAccentAtCursor(correctionValue, ch)
-                                },
                                 onSubmitCorrection = {
-                                    val check = onSubmitCorrection(correctionValue.text)
+                                    val check = onSubmitCorrection(correctionValueState.value.text)
                                     if (check?.isPass == true) {
                                         keyboardController?.hide()
                                         playReinforcementAudio()
@@ -554,15 +539,14 @@ fun ActiveRecallExerciseView(
 
 @Composable
 private fun ActiveErrorCorrectionCard(
-    correctionValue: TextFieldValue,
+    correctionValueState: MutableState<TextFieldValue>,
     errorHint: String?,
-    onValueChange: (TextFieldValue) -> Unit,
-    onInsertAccent: (String) -> Unit,
     onSubmitCorrection: () -> Unit,
     onSkipCorrection: () -> Unit
 ) {
     val colors = AppTheme.colors
     val focusRequester = remember { FocusRequester() }
+    val correctionValue = correctionValueState.value
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -590,7 +574,7 @@ private fun ActiveErrorCorrectionCard(
 
             OutlinedTextField(
                 value = correctionValue,
-                onValueChange = onValueChange,
+                onValueChange = { correctionValueState.value = it },
                 singleLine = true,
                 placeholder = {
                     Text(
@@ -629,7 +613,12 @@ private fun ActiveErrorCorrectionCard(
                 )
             }
 
-            ItalianAccentBar(onInsertAccent = onInsertAccent)
+            ItalianAccentBar(
+                onInsertAccent = { ch ->
+                    correctionValueState.value =
+                        insertItalianAccentAtCursor(correctionValueState.value, ch)
+                }
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -958,11 +947,9 @@ private fun ArticleReflexExerciseBody(
 @Composable
 private fun GenderReflexExerciseBody(
     exercise: StudyExercise.GenderReflex,
-    inputValue: TextFieldValue,
+    inputValueState: MutableState<TextFieldValue>,
     revealedHintCount: Int,
     isGraded: Boolean,
-    onInputChange: (TextFieldValue) -> Unit,
-    onInsertAccent: (String) -> Unit,
     onRevealHint: () -> Unit,
     onSubmit: () -> Unit
 ) {
@@ -1001,11 +988,9 @@ private fun GenderReflexExerciseBody(
         TypingInputSection(
             placeholder = "Gõ dạng ${exercise.targetLabel.lowercase()}...",
             expectedAnswer = exercise.expectedAnswer,
-            inputValue = inputValue,
+            inputValueState = inputValueState,
             revealedHintCount = revealedHintCount,
             isGraded = isGraded,
-            onInputChange = onInputChange,
-            onInsertAccent = onInsertAccent,
             onRevealHint = onRevealHint,
             onSubmit = onSubmit
         )
@@ -1015,11 +1000,9 @@ private fun GenderReflexExerciseBody(
 @Composable
 private fun ClozeTypingExerciseBody(
     exercise: StudyExercise.ClozeTyping,
-    inputValue: TextFieldValue,
+    inputValueState: MutableState<TextFieldValue>,
     revealedHintCount: Int,
     isGraded: Boolean,
-    onInputChange: (TextFieldValue) -> Unit,
-    onInsertAccent: (String) -> Unit,
     onRevealHint: () -> Unit,
     onSubmit: () -> Unit
 ) {
@@ -1066,11 +1049,9 @@ private fun ClozeTypingExerciseBody(
         TypingInputSection(
             placeholder = "Điền từ tiếng Ý vào chỗ trống...",
             expectedAnswer = exercise.expectedAnswer,
-            inputValue = inputValue,
+            inputValueState = inputValueState,
             revealedHintCount = revealedHintCount,
             isGraded = isGraded,
-            onInputChange = onInputChange,
-            onInsertAccent = onInsertAccent,
             onRevealHint = onRevealHint,
             onSubmit = onSubmit
         )
@@ -1080,11 +1061,9 @@ private fun ClozeTypingExerciseBody(
 @Composable
 private fun DirectTypingExerciseBody(
     exercise: StudyExercise.DirectTyping,
-    inputValue: TextFieldValue,
+    inputValueState: MutableState<TextFieldValue>,
     revealedHintCount: Int,
     isGraded: Boolean,
-    onInputChange: (TextFieldValue) -> Unit,
-    onInsertAccent: (String) -> Unit,
     onRevealHint: () -> Unit,
     onSubmit: () -> Unit
 ) {
@@ -1113,11 +1092,9 @@ private fun DirectTypingExerciseBody(
         TypingInputSection(
             placeholder = "Gõ từ tiếng Ý...",
             expectedAnswer = exercise.expectedAnswer,
-            inputValue = inputValue,
+            inputValueState = inputValueState,
             revealedHintCount = revealedHintCount,
             isGraded = isGraded,
-            onInputChange = onInputChange,
-            onInsertAccent = onInsertAccent,
             onRevealHint = onRevealHint,
             onSubmit = onSubmit
         )
@@ -1127,11 +1104,9 @@ private fun DirectTypingExerciseBody(
 @Composable
 private fun ConjugationTypingExerciseBody(
     exercise: StudyExercise.ConjugationTyping,
-    inputValue: TextFieldValue,
+    inputValueState: MutableState<TextFieldValue>,
     revealedHintCount: Int,
     isGraded: Boolean,
-    onInputChange: (TextFieldValue) -> Unit,
-    onInsertAccent: (String) -> Unit,
     onRevealHint: () -> Unit,
     onSubmit: () -> Unit
 ) {
@@ -1183,11 +1158,9 @@ private fun ConjugationTypingExerciseBody(
         TypingInputSection(
             placeholder = "Gõ dạng đã chia cho ngôi '${exercise.subjectPronoun}'...",
             expectedAnswer = exercise.spokenAnswer,
-            inputValue = inputValue,
+            inputValueState = inputValueState,
             revealedHintCount = revealedHintCount,
             isGraded = isGraded,
-            onInputChange = onInputChange,
-            onInsertAccent = onInsertAccent,
             onRevealHint = onRevealHint,
             onSubmit = onSubmit
         )
@@ -1296,12 +1269,10 @@ private fun ConjugationPostAnswerCard(
 private fun PrepositionFillExerciseBody(
     exercise: StudyExercise.PrepositionFill,
     selectedPreposition: String?,
-    inputValue: TextFieldValue,
+    inputValueState: MutableState<TextFieldValue>,
     revealedHintCount: Int,
     isGraded: Boolean,
     onSelectPreposition: (String) -> Unit,
-    onInputChange: (TextFieldValue) -> Unit,
-    onInsertAccent: (String) -> Unit,
     onRevealHint: () -> Unit,
     onSubmit: () -> Unit
 ) {
@@ -1342,11 +1313,9 @@ private fun PrepositionFillExerciseBody(
             TypingInputSection(
                 placeholder = "Gõ giới từ thích hợp (vd: a, in, della, all')...",
                 expectedAnswer = exercise.expectedPreposition,
-                inputValue = inputValue,
+                inputValueState = inputValueState,
                 revealedHintCount = revealedHintCount,
                 isGraded = isGraded,
-                onInputChange = onInputChange,
-                onInsertAccent = onInsertAccent,
                 onRevealHint = onRevealHint,
                 onSubmit = onSubmit
             )
@@ -1449,15 +1418,14 @@ private fun PrepositionRuleNoteCard(
 private fun TypingInputSection(
     placeholder: String,
     expectedAnswer: String,
-    inputValue: TextFieldValue,
+    inputValueState: MutableState<TextFieldValue>,
     revealedHintCount: Int,
     isGraded: Boolean,
-    onInputChange: (TextFieldValue) -> Unit,
-    onInsertAccent: (String) -> Unit,
     onRevealHint: () -> Unit,
     onSubmit: () -> Unit
 ) {
     val colors = AppTheme.colors
+    val inputValue = inputValueState.value
     val letterCount = remember(expectedAnswer) { expectedAnswer.count { it.isLetter() } }
     val canRevealMore = revealedHintCount < (letterCount - 1).coerceAtLeast(1)
 
@@ -1484,7 +1452,7 @@ private fun TypingInputSection(
 
         OutlinedTextField(
             value = inputValue,
-            onValueChange = { if (!isGraded) onInputChange(it) },
+            onValueChange = { if (!isGraded) inputValueState.value = it },
             enabled = !isGraded,
             singleLine = true,
             placeholder = { Text(placeholder, color = colors.textMuted) },
@@ -1511,7 +1479,11 @@ private fun TypingInputSection(
         )
 
         if (!isGraded) {
-            ItalianAccentBar(onInsertAccent = onInsertAccent)
+            ItalianAccentBar(
+                onInsertAccent = { ch ->
+                    inputValueState.value = insertItalianAccentAtCursor(inputValueState.value, ch)
+                }
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

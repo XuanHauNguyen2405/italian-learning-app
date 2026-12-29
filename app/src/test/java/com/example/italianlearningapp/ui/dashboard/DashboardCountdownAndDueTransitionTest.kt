@@ -53,7 +53,11 @@ class DashboardCountdownAndDueTransitionTest {
             verbConjugation = null,
             srsProgress = SrsProgressEntity(
                 wordId = id,
-                nextReviewAt = nextReviewAt
+                repetitions = 1,
+                intervalDays = 1,
+                lastReviewedAt = nextReviewAt - 86_400_000L,
+                nextReviewAt = nextReviewAt,
+                fsrsState = com.example.italianlearningapp.domain.FsrsState.REVIEW
             )
         )
     }
@@ -144,7 +148,8 @@ class DashboardCountdownAndDueTransitionTest {
             val viewModel = HomeViewModel(
                 repository = WordRepository(wordDao = fakeDao),
                 clockMillisProvider = { currentClock },
-                tickerIntervalMs = 1_000L
+                tickerIntervalMs = 1_000L,
+                computationDispatcher = testDispatcher
             )
 
             val uiStateCollectorJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {

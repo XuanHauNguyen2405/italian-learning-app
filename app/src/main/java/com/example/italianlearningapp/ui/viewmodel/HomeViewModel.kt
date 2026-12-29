@@ -8,6 +8,7 @@ import com.example.italianlearningapp.data.local.WordFacetEntity
 import com.example.italianlearningapp.data.local.WordWithDetails
 import com.example.italianlearningapp.data.remote.AiRateLimitStatus
 import com.example.italianlearningapp.data.remote.AiDictionaryService
+import com.example.italianlearningapp.data.remote.GenderForms
 import com.example.italianlearningapp.data.remote.RelatedWordSuggestion
 import com.example.italianlearningapp.data.remote.WordSense
 import com.example.italianlearningapp.data.repository.AddAiWordResult
@@ -17,14 +18,23 @@ import com.example.italianlearningapp.domain.MasteryEvaluator
 import com.example.italianlearningapp.domain.MemoryLevel
 import com.example.italianlearningapp.domain.RetentionAnalytics
 import com.example.italianlearningapp.domain.RetentionAnalyticsSummary
+import com.example.italianlearningapp.domain.SrsScheduler
+import com.example.italianlearningapp.domain.hasPrepositionGuide
+import com.example.italianlearningapp.domain.isEligibleForConjugation
 import com.example.italianlearningapp.domain.isFullyEnriched
+import com.example.italianlearningapp.domain.resolveGenderForms
+import com.example.italianlearningapp.domain.senseCount
 import com.example.italianlearningapp.notification.ReminderPreferences
 import com.example.italianlearningapp.notification.ReminderSettings
+import com.example.italianlearningapp.notification.StudySessionOrder
 import com.example.italianlearningapp.ui.dashboard.formatLiveCountdownDuration
 import com.example.italianlearningapp.ui.preview.SampleData
 import com.example.italianlearningapp.util.ItalianWordFormatter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -36,14 +46,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.TimeZone
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 enum class NotebookFilter(val label: String) {
     ALL("Tất cả"),
@@ -128,6 +142,31 @@ data class RescueCountdownUiState(
     val rescueCount: Int = 0
 )
 
+/**
+ * Precomputed flat UI model for Notebook list cards so scrolling never runs JSON decoding,
+ * mastery evaluation, or `System.currentTimeMillis()` inside Compose row composition.
+ */
+data class NotebookWordUiModel(
+    val wordId: Long,
+    val wordWithDetails: WordWithDetails,
+    val displayWord: String,
+    val meaningVi: String,
+    val englishMeaning: String,
+    val partOfSpeech: String,
+    val cefrLevel: String,
+    val memoryLevel: MemoryLevel,
+    val progressLabel: String,
+    val isFullyMastered: Boolean,
+    val isCappedAtLevel4: Boolean,
+    val isDue: Boolean,
+    val dueLabel: String,
+    val isEnriched: Boolean,
+    val senseCount: Int,
+    val hasPrepositionGuide: Boolean,
+    val isConjugationEligible: Boolean,
+    val genderForms: GenderForms?
+)
+
 data class HomeUiState(
     val searchQuery: String = "",
     val selectedFilter: NotebookFilter = NotebookFilter.ALL,
@@ -135,6 +174,7 @@ data class HomeUiState(
     val isGeneratingWord: Boolean = false,
     val showMissingApiKeyDialog: Boolean = false,
     val words: List<WordWithDetails> = emptyList(),
+    val notebookItems: List<NotebookWordUiModel> = emptyList(),
     val dueWords: List<WordWithDetails> = emptyList(),
     val rescueWords: List<WordWithDetails> = emptyList(),
     val dueRescueCount: Int = 0,
@@ -143,13 +183,25 @@ data class HomeUiState(
     val wordsByNormalizedKey: Map<String, WordWithDetails> = emptyMap(),
     val totalCount: Int = 0,
     val dueCount: Int = 0,
+    val dueReviewCount: Int = 0,
+    val totalDueReviewCount: Int = 0,
     val totalDueCount: Int = 0,
     val deferredBacklogCount: Int = 0,
+    val availableNewCount: Int = 0,
+    val totalAvailableNewCount: Int = 0,
     val dailyReviewLimit: Int = ReminderSettings.DEFAULT_DAILY_REVIEW_LIMIT,
     val effectiveDailyLimit: Int = ReminderSettings.DEFAULT_DAILY_REVIEW_LIMIT,
     val reviewedTodayCount: Int = 0,
-    val remainingDailyQuota: Int = ReminderSettings.DEFAULT_DAILY_REVIEW_LIMIT,
+    val remainingDailyQuota: Int = Int.MAX_VALUE,
     val isDailyGoalReached: Boolean = false,
+    val dailyNewWordLimit: Int = ReminderSettings.DEFAULT_DAILY_NEW_WORD_LIMIT,
+    val effectiveNewWordLimit: Int = ReminderSettings.DEFAULT_DAILY_NEW_WORD_LIMIT,
+    val introducedNewTodayCount: Int = 0,
+    val remainingNewWordQuota: Int = ReminderSettings.DEFAULT_DAILY_NEW_WORD_LIMIT,
+    val isNewWordGoalReached: Boolean = false,
+    val isNewWordLimitPaused: Boolean = false,
+    val isNewWordLimitUnlimited: Boolean = false,
+    val studySessionOrder: StudySessionOrder = ReminderSettings.DEFAULT_STUDY_SESSION_ORDER,
     val nextDailyResetAt: Long? = null,
     val masteredCount: Int = 0,
     val incompleteCount: Int = 0,
@@ -168,7 +220,7 @@ data class HomeUiState(
     val showEnglishGloss: Boolean = true
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class HomeViewModel(
     private val repository: WordRepository,
     private val reminderPreferences: ReminderPreferences? = null,
@@ -176,7 +228,8 @@ class HomeViewModel(
     private val onDailyQuotaChanged: () -> Unit = {},
     private val clockMillisProvider: () -> Long = { System.currentTimeMillis() },
     private val timeZone: TimeZone = TimeZone.getDefault(),
-    private val tickerIntervalMs: Long = 1_000L
+    private val tickerIntervalMs: Long = 1_000L,
+    computationDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
@@ -250,9 +303,21 @@ class HomeViewModel(
         _manualNowRefresh.value += 1L
     }
 
-    private val searchedWordsFlow = _searchQuery.flatMapLatest { query ->
-        repository.searchWords(query)
+    fun addDailyBonusNewWords(extra: Int = ReminderPreferences.DEFAULT_BONUS_NEW_WORDS) {
+        reminderPreferences?.addDailyBonusNewWords(
+            extra = extra,
+            nowMillis = clockMillisProvider()
+        )
+        onDailyQuotaChanged()
+        _manualNowRefresh.value += 1L
     }
+
+    private val searchedWordsFlow = _searchQuery
+        .debounce { query -> if (query.isBlank()) 0L else 150L }
+        .distinctUntilChanged()
+        .flatMapLatest { query ->
+            repository.searchWords(query)
+        }
 
     private val allWordsFlow = repository.getAllWords()
 
@@ -282,9 +347,12 @@ class HomeViewModel(
                         .map { it.srsProgress.nextReviewAt }
                         .filter { it > now }
                         .minOrNull()
-                    val isQuotaExhausted = !freshSettings.isDailyLimitUnlimited &&
+                    val isReviewQuotaExhausted = !freshSettings.isDailyLimitUnlimited &&
                         freshSettings.remainingDailyQuota() == 0
-                    val nextRolloverAt = if (isQuotaExhausted) {
+                    val isNewQuotaExhausted = !freshSettings.isNewWordLimitUnlimited &&
+                        !freshSettings.isNewWordLimitPaused &&
+                        freshSettings.remainingNewWordQuota() == 0
+                    val nextRolloverAt = if (isReviewQuotaExhausted || isNewQuotaExhausted) {
                         ReminderPreferences.nextLocalMidnightMillis(now, timeZone)
                     } else {
                         null
@@ -368,21 +436,27 @@ class HomeViewModel(
             now = now,
             facetsByWordId = facetsByWordId
         )
-        val remainingQuota = reminderSettings.remainingDailyQuota()
+        val remainingReviewQuota = reminderSettings.remainingDailyQuota()
+        val remainingNewQuota = reminderSettings.remainingNewWordQuota()
         val reviewLanes = DailyReviewQueueSelector.selectReviewLanes(
             allWords = allWords,
-            remainingQuota = remainingQuota,
-            nowMillis = now
+            remainingQuota = remainingReviewQuota,
+            nowMillis = now,
+            remainingNewWordQuota = remainingNewQuota
         )
-        val regularWords = allWords.filter { !DailyReviewQueueSelector.isRescueWord(it.srsProgress) }
-        val dueSchedule = computeDueSchedule(allWords = regularWords, nowMillis = now)
-        val isDailyGoalReached = !reminderSettings.isDailyLimitUnlimited && remainingQuota == 0
-        val nextDailyResetAt = if (isDailyGoalReached) {
-            ReminderPreferences.nextEligibleDailyResetMillis(
-                nowMillis = now,
-                settings = reminderSettings,
-                timeZone = timeZone
-            )
+        val regularReviewWords = allWords.filter {
+            !DailyReviewQueueSelector.isRescueWord(it.srsProgress) &&
+                !DailyReviewQueueSelector.isNewWord(it.srsProgress)
+        }
+        val dueSchedule = computeDueSchedule(allWords = regularReviewWords, nowMillis = now)
+        val isDailyGoalReached = !reminderSettings.isDailyLimitUnlimited && remainingReviewQuota == 0
+        val isNewWordLimitPaused = reminderSettings.isNewWordLimitPaused
+        val isNewWordLimitUnlimited = reminderSettings.isNewWordLimitUnlimited
+        val isNewWordGoalReached = !isNewWordLimitUnlimited &&
+            !isNewWordLimitPaused &&
+            remainingNewQuota == 0
+        val nextDailyResetAt = if (isDailyGoalReached || isNewWordGoalReached) {
+            ReminderPreferences.nextLocalMidnightMillis(now, timeZone)
         } else {
             null
         }
@@ -396,6 +470,44 @@ class HomeViewModel(
                 normalizedMap[key] = item
             }
         }
+        val notebookItems = filteredWords.map { item ->
+            val word = item.word
+            val mastery = MasteryEvaluator.evaluate(item, facetsByWordId[word.id].orEmpty())
+            val isDue = item.srsProgress.nextReviewAt <= now
+            val dueLabel = if (isDue) {
+                "Đến hạn"
+            } else {
+                val remainingDays = max(
+                    1,
+                    ((item.srsProgress.nextReviewAt - now).toDouble() / SrsScheduler.ONE_DAY_MS).roundToInt()
+                )
+                "Còn ${remainingDays}n"
+            }
+            val displayWord = ItalianWordFormatter.formatWithArticle(
+                article = word.article,
+                word = word.italianWord
+            ).ifEmpty { word.italianWord }
+            NotebookWordUiModel(
+                wordId = word.id,
+                wordWithDetails = item,
+                displayWord = displayWord,
+                meaningVi = word.meaningVi,
+                englishMeaning = word.englishMeaning,
+                partOfSpeech = word.partOfSpeech,
+                cefrLevel = word.cefrLevel,
+                memoryLevel = mastery.effectiveMemoryLevel,
+                progressLabel = mastery.progressLabel,
+                isFullyMastered = mastery.isFullyMastered,
+                isCappedAtLevel4 = mastery.isCappedAtLevel4,
+                isDue = isDue,
+                dueLabel = dueLabel,
+                isEnriched = word.isFullyEnriched(),
+                senseCount = word.senseCount(),
+                hasPrepositionGuide = word.hasPrepositionGuide(),
+                isConjugationEligible = item.isEligibleForConjugation(),
+                genderForms = resolveGenderForms(word)
+            )
+        }
 
         HomeUiState(
             searchQuery = searchQuery,
@@ -404,6 +516,7 @@ class HomeViewModel(
             isGeneratingWord = isGenerating,
             showMissingApiKeyDialog = showMissingApiKey,
             words = filteredWords,
+            notebookItems = notebookItems,
             dueWords = reviewLanes.regularDueWords,
             rescueWords = reviewLanes.rescueWords,
             dueRescueCount = reviewLanes.dueRescueWords.size,
@@ -412,13 +525,25 @@ class HomeViewModel(
             wordsByNormalizedKey = normalizedMap,
             totalCount = allWords.size,
             dueCount = reviewLanes.regularDueWords.size,
+            dueReviewCount = reviewLanes.dueReviewWords.size,
+            totalDueReviewCount = reviewLanes.totalDueReviewCount,
             totalDueCount = reviewLanes.totalRegularDueCount,
             deferredBacklogCount = reviewLanes.deferredBacklogCount,
+            availableNewCount = reviewLanes.availableNewWords.size,
+            totalAvailableNewCount = reviewLanes.totalAvailableNewCount,
             dailyReviewLimit = reminderSettings.dailyReviewLimit,
             effectiveDailyLimit = reminderSettings.effectiveDailyLimit(),
             reviewedTodayCount = reminderSettings.reviewedCountToday(),
-            remainingDailyQuota = remainingQuota,
+            remainingDailyQuota = remainingReviewQuota,
             isDailyGoalReached = isDailyGoalReached,
+            dailyNewWordLimit = reminderSettings.dailyNewWordLimit,
+            effectiveNewWordLimit = reminderSettings.effectiveNewWordLimitToday(),
+            introducedNewTodayCount = reminderSettings.introducedNewWordCountToday(),
+            remainingNewWordQuota = remainingNewQuota,
+            isNewWordGoalReached = isNewWordGoalReached,
+            isNewWordLimitPaused = isNewWordLimitPaused,
+            isNewWordLimitUnlimited = isNewWordLimitUnlimited,
+            studySessionOrder = reminderSettings.studySessionOrder,
             nextDailyResetAt = nextDailyResetAt,
             masteredCount = levelCounts[MemoryLevel.LEVEL_5] ?: 0,
             incompleteCount = incompleteCount,
@@ -436,11 +561,13 @@ class HomeViewModel(
             englishBackfillState = enrichmentQuad.fourth,
             showEnglishGloss = reminderSettings.showEnglishGloss
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = HomeUiState()
-    )
+    }
+        .flowOn(computationDispatcher)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = HomeUiState()
+        )
 
     /**
      * Lightweight isolated 1-second rescue countdown ticker collected ONLY by the Dashboard
@@ -503,14 +630,16 @@ class HomeViewModel(
             nowMillis = clockMillisProvider(),
             timeZone = timeZone
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = RetentionAnalyticsSummary(
-            desiredRetention = reminderPreferences?.getDesiredRetention()
-                ?: com.example.italianlearningapp.domain.SrsScheduler.DEFAULT_DESIRED_RETENTION
+    }
+        .flowOn(computationDispatcher)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = RetentionAnalyticsSummary(
+                desiredRetention = reminderPreferences?.getDesiredRetention()
+                    ?: SrsScheduler.DEFAULT_DESIRED_RETENTION
+            )
         )
-    )
 
     /**
      * Lightweight isolated 1-second countdown ticker collected ONLY by the Dashboard countdown
@@ -528,7 +657,7 @@ class HomeViewModel(
                     }
                     Triple(state.nextDailyResetAt, tomorrowCount, true)
                 }
-                state.dueCount == 0 && state.totalCount > 0 && state.earliestUpcomingReviewAt != null -> {
+                state.dueReviewCount == 0 && state.totalCount > 0 && state.earliestUpcomingReviewAt != null -> {
                     Triple(state.earliestUpcomingReviewAt, state.nextBatchCount, false)
                 }
                 else -> Triple(null, 0, false)

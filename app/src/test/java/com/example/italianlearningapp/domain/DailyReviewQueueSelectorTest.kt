@@ -212,7 +212,8 @@ class DailyReviewQueueSelectorTest {
         val lanes = DailyReviewQueueSelector.selectReviewLanes(
             allWords = listOf(rescueDue, rescueWaiting, regularDue1, regularDue2, regularFuture),
             remainingQuota = 0,
-            nowMillis = fixedNow
+            nowMillis = fixedNow,
+            remainingNewWordQuota = 0
         )
 
         // Rescue lane stays completely accessible despite remainingQuota == 0
@@ -222,9 +223,76 @@ class DailyReviewQueueSelectorTest {
         assertEquals(fixedNow - 60_000L, lanes.earliestRescueDueAt)
         assertEquals(fixedNow + 10L * 60_000L, lanes.earliestUpcomingRescueAt)
 
-        // Regular lane is capped at 0 and deferredBacklogCount reflects ONLY the 2 regular due words
+        // Due review lane (id 3) is capped at 0; unseen NEW word (id 4) lives in availableNewWords,
+        // NOT in deferredReviewBacklogCount / deferredBacklogCount
+        assertTrue(lanes.dueReviewWords.isEmpty())
+        assertEquals(1, lanes.totalDueReviewCount)
+        assertEquals(1, lanes.deferredReviewBacklogCount)
+        assertTrue(lanes.availableNewWords.isEmpty())
+        assertEquals(1, lanes.totalAvailableNewCount)
         assertTrue(lanes.regularDueWords.isEmpty())
         assertEquals(2, lanes.totalRegularDueCount)
-        assertEquals(2, lanes.deferredBacklogCount)
+        assertEquals(1, lanes.deferredBacklogCount)
+    }
+
+    @Test
+    fun `selectReviewLanes isolates NEW words when remainingNewWordQuota is zero while keeping due reviews uncapped`() {
+        val dueReview = dueWord(
+            id = 1L,
+            intervalDays = 4,
+            repetitions = 2,
+            nextReviewAt = fixedNow - 10_000L,
+            lastReviewedAt = fixedNow - 4L * SrsScheduler.ONE_DAY_MS,
+            fsrsStability = 4.0,
+            fsrsDifficulty = 5.0,
+            fsrsState = FsrsState.REVIEW
+        )
+        val new1 = dueWord(id = 2L, intervalDays = 0, repetitions = 0, nextReviewAt = fixedNow - 5_000L, fsrsState = FsrsState.NEW)
+        val new2 = dueWord(id = 3L, intervalDays = 0, repetitions = 0, nextReviewAt = fixedNow - 4_000L, fsrsState = FsrsState.NEW)
+
+        val lanes = DailyReviewQueueSelector.selectReviewLanes(
+            allWords = listOf(dueReview, new1, new2),
+            remainingQuota = Int.MAX_VALUE,
+            nowMillis = fixedNow,
+            remainingNewWordQuota = 0
+        )
+
+        assertEquals(listOf(1L), lanes.dueReviewWords.map { it.word.id })
+        assertTrue(lanes.availableNewWords.isEmpty())
+        assertEquals(2, lanes.totalAvailableNewCount)
+        assertEquals(0, lanes.deferredBacklogCount)
+    }
+
+    @Test
+    fun `combineSessionQueue honors REVIEWS_FIRST, NEW_FIRST, and MIXED ordering`() {
+        val r1 = dueWord(id = 1L, intervalDays = 3, repetitions = 1, nextReviewAt = fixedNow, fsrsState = FsrsState.REVIEW)
+        val r2 = dueWord(id = 2L, intervalDays = 5, repetitions = 2, nextReviewAt = fixedNow, fsrsState = FsrsState.REVIEW)
+        val n1 = dueWord(id = 10L, intervalDays = 0, repetitions = 0, nextReviewAt = fixedNow, fsrsState = FsrsState.NEW)
+        val n2 = dueWord(id = 11L, intervalDays = 0, repetitions = 0, nextReviewAt = fixedNow, fsrsState = FsrsState.NEW)
+
+        assertEquals(
+            listOf(1L, 2L, 10L, 11L),
+            DailyReviewQueueSelector.combineSessionQueue(
+                listOf(r1, r2),
+                listOf(n1, n2),
+                com.example.italianlearningapp.notification.StudySessionOrder.REVIEWS_FIRST
+            ).map { it.word.id }
+        )
+        assertEquals(
+            listOf(10L, 11L, 1L, 2L),
+            DailyReviewQueueSelector.combineSessionQueue(
+                listOf(r1, r2),
+                listOf(n1, n2),
+                com.example.italianlearningapp.notification.StudySessionOrder.NEW_FIRST
+            ).map { it.word.id }
+        )
+        assertEquals(
+            listOf(1L, 10L, 2L, 11L),
+            DailyReviewQueueSelector.combineSessionQueue(
+                listOf(r1, r2),
+                listOf(n1, n2),
+                com.example.italianlearningapp.notification.StudySessionOrder.MIXED
+            ).map { it.word.id }
+        )
     }
 }

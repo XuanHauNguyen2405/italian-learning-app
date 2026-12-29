@@ -124,7 +124,8 @@ class HomeViewModelTest {
             )
             val viewModel = HomeViewModel(
                 repository = WordRepository(wordDao = FakeWordDao(words)),
-                clockMillisProvider = { now }
+                clockMillisProvider = { now },
+                computationDispatcher = testDispatcher
             )
 
             val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -135,7 +136,7 @@ class HomeViewModelTest {
             val state = viewModel.uiState.value
             assertEquals(4, state.totalCount)
             assertEquals(2, state.dueCount)
-            assertEquals(listOf(1L, 2L), state.dueWords.map { it.word.id })
+            assertEquals(listOf(2L, 1L), state.dueWords.map { it.word.id })
             assertEquals(0, state.masteredCount)
             assertEquals(2, state.completeCount)
             assertEquals(2, state.incompleteCount)
@@ -189,7 +190,8 @@ class HomeViewModelTest {
             val viewModel = HomeViewModel(
                 repository = WordRepository(wordDao = FakeWordDao(words)),
                 clockMillisProvider = { now },
-                tickerIntervalMs = 1_000L
+                tickerIntervalMs = 1_000L,
+                computationDispatcher = testDispatcher
             )
 
             val uiJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -266,7 +268,7 @@ class HomeViewModelTest {
                     id = id,
                     italian = "parola_$id",
                     nextReviewAt = now - 60_000L,
-                    repetitions = (id % 3).toInt(),
+                    repetitions = ((id % 3) + 1).toInt(),
                     intervalDays = id.toInt()
                 )
             }
@@ -278,7 +280,8 @@ class HomeViewModelTest {
                 onDailyQuotaChanged = { syncTriggeredCount++ },
                 clockMillisProvider = { now },
                 timeZone = tz,
-                tickerIntervalMs = 1_000L
+                tickerIntervalMs = 1_000L,
+                computationDispatcher = testDispatcher
             )
 
             val uiJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -367,7 +370,13 @@ class HomeViewModelTest {
                 }
             }
             val regularDeferred = (10L..14L).map { id ->
-                wordItem(id = id, italian = "regolare_$id", nextReviewAt = baseNow - 60_000L)
+                wordItem(
+                    id = id,
+                    italian = "regolare_$id",
+                    nextReviewAt = baseNow - 60_000L,
+                    repetitions = 2,
+                    intervalDays = 4
+                )
             }
 
             val viewModel = HomeViewModel(
@@ -375,7 +384,8 @@ class HomeViewModelTest {
                 reminderPreferences = reminderPrefs,
                 clockMillisProvider = { now },
                 timeZone = tz,
-                tickerIntervalMs = 1_000L
+                tickerIntervalMs = 1_000L,
+                computationDispatcher = testDispatcher
             )
 
             val uiJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {

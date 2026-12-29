@@ -1,7 +1,9 @@
 package com.example.italianlearningapp.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -16,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Palette
@@ -28,6 +32,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +47,7 @@ import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.domain.practice.StudyMode
 import kotlin.math.abs
 import com.example.italianlearningapp.notification.ReminderSettings
+import com.example.italianlearningapp.notification.StudySessionOrder
 import com.example.italianlearningapp.ui.study.StudyModeSegmentedBar
 import com.example.italianlearningapp.ui.theme.AppTheme
 import com.example.italianlearningapp.ui.theme.OnActionGreen
@@ -51,6 +60,8 @@ internal fun StudyAppearanceSection(
     isDarkTheme: Boolean,
     studyMode: StudyMode,
     dailyReviewLimit: Int,
+    dailyNewWordLimit: Int = ReminderSettings.DEFAULT_DAILY_NEW_WORD_LIMIT,
+    studySessionOrder: StudySessionOrder = ReminderSettings.DEFAULT_STUDY_SESSION_ORDER,
     desiredRetention: Double = SrsScheduler.DEFAULT_DESIRED_RETENTION,
     rescueDelayMinutes: Int = ReminderSettings.DEFAULT_RESCUE_DELAY_MINUTES,
     requireCorrectionOnTypingError: Boolean = true,
@@ -59,6 +70,8 @@ internal fun StudyAppearanceSection(
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectStudyMode: (StudyMode) -> Unit,
     onSelectDailyReviewLimit: (Int) -> Unit,
+    onSelectDailyNewWordLimit: (Int) -> Unit = {},
+    onSelectStudySessionOrder: (StudySessionOrder) -> Unit = {},
     onSelectDesiredRetention: (Double) -> Unit = {},
     onSelectRescueDelayMinutes: (Int) -> Unit = {},
     onToggleRequireCorrectionOnTypingError: (Boolean) -> Unit = {},
@@ -66,6 +79,7 @@ internal fun StudyAppearanceSection(
     onToggleShowEnglishGloss: (Boolean) -> Unit = {}
 ) {
     val colors = AppTheme.colors
+    var showAdvancedReviewCap by rememberSaveable { mutableStateOf(dailyReviewLimit > 0) }
 
     // 1. Light / Dark Theme Switcher Card
     SettingsSectionCard {
@@ -252,7 +266,7 @@ internal fun StudyAppearanceSection(
         }
     }
 
-    // 1c. Daily Review Limit Selector Card
+    // 1c. Split Daily Limits: New Words/Day, Session Order, & Optional Advanced Review Cap
     SettingsSectionCard {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -264,7 +278,7 @@ internal fun StudyAppearanceSection(
                 tint = colors.skyBlue
             )
             Text(
-                text = "Giới hạn ôn mỗi ngày",
+                text = "Số từ mới mỗi ngày",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary
@@ -276,15 +290,15 @@ internal fun StudyAppearanceSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ReminderSettings.DAILY_LIMIT_PRESETS.forEach { preset ->
-                val isSelected = dailyReviewLimit == preset
-                val label = if (preset == ReminderSettings.UNLIMITED_DAILY_REVIEW_LIMIT) {
-                    "Không giới hạn"
-                } else {
-                    "$preset từ"
+            ReminderSettings.NEW_WORD_LIMIT_PRESETS.forEach { preset ->
+                val isSelected = dailyNewWordLimit == preset
+                val label = when (preset) {
+                    0 -> "0 (Tạm dừng)"
+                    ReminderSettings.UNLIMITED_NEW_WORD_LIMIT -> "Không giới hạn"
+                    else -> "$preset"
                 }
                 Surface(
-                    onClick = { onSelectDailyReviewLimit(preset) },
+                    onClick = { onSelectDailyNewWordLimit(preset) },
                     color = if (isSelected) colors.primaryGreen else colors.elevatedSurface,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(
@@ -303,11 +317,135 @@ internal fun StudyAppearanceSection(
             }
         }
 
+        val newWordHelperText = when (dailyNewWordLimit) {
+            0 -> "Tạm dừng thêm từ mới — vẫn nhắc và ôn đầy đủ các từ cũ đến hạn."
+            ReminderSettings.UNLIMITED_NEW_WORD_LIMIT ->
+                "Không giới hạn từ mới — nên kiểm soát nhịp thêm từ để tránh tồn đọng."
+            else -> null
+        }
+        if (newWordHelperText != null) {
+            Text(
+                text = newWordHelperText,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+        }
+
+        HorizontalDivider(color = colors.cardBorder)
+
         Text(
-            text = "Các từ đến hạn vượt quá giới hạn trong ngày sẽ được giữ an toàn để ôn vào ngày mai.",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.textSecondary
+            text = "Thứ tự phiên ôn",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textPrimary
         )
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            StudySessionOrder.entries.forEach { order ->
+                val isSelected = studySessionOrder == order
+                Surface(
+                    onClick = { onSelectStudySessionOrder(order) },
+                    color = if (isSelected) colors.primaryGreen else colors.elevatedSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isSelected) colors.primaryGreen else colors.cardBorder
+                    )
+                ) {
+                    Text(
+                        text = order.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                        color = if (isSelected) OnActionGreen else colors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = colors.cardBorder)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { showAdvancedReviewCap = !showAdvancedReviewCap }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Tùy chọn nâng cao",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.textSecondary
+            )
+            Icon(
+                imageVector = if (showAdvancedReviewCap) {
+                    Icons.Rounded.ExpandLess
+                } else {
+                    Icons.Rounded.ExpandMore
+                },
+                contentDescription = null,
+                tint = colors.textSecondary
+            )
+        }
+
+        AnimatedVisibility(visible = showAdvancedReviewCap) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Giới hạn ôn từ cũ tối đa/ngày",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ReminderSettings.DAILY_LIMIT_PRESETS.forEach { preset ->
+                        val isSelected = dailyReviewLimit == preset
+                        val label = if (preset == ReminderSettings.UNLIMITED_DAILY_REVIEW_LIMIT) {
+                            "Không giới hạn (Khuyên dùng cho FSRS)"
+                        } else {
+                            "$preset từ"
+                        }
+                        Surface(
+                            onClick = { onSelectDailyReviewLimit(preset) },
+                            color = if (isSelected) colors.primaryGreen else colors.elevatedSurface,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSelected) colors.primaryGreen else colors.cardBorder
+                            )
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                                color = if (isSelected) OnActionGreen else colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Mặc định không giới hạn để FSRS-6 nhắc đúng thời điểm vàng. Chỉ bật giới hạn nếu bạn muốn trần an toàn mỗi ngày.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+        }
     }
 
     // 1d. FSRS-6 Desired Retention Selector Card

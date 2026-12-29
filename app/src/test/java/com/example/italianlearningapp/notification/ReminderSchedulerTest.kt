@@ -1164,4 +1164,37 @@ class ReminderSchedulerTest {
             )
         )
     }
+
+    @Test
+    fun `morning due review alert includes optional new words hint when positive`() {
+        val sample = WordWithDetails(
+            word = WordEntity(id = 77L, italianWord = "caffè", partOfSpeech = "sostantivo", meaningVi = "cà phê"),
+            verbConjugation = null,
+            srsProgress = SrsProgressEntity(
+                wordId = 77L,
+                repetitions = 3,
+                intervalDays = 7,
+                nextReviewAt = timeAt(day = 27, hour = 8, minute = 0),
+                fsrsStability = 7.0,
+                fsrsDifficulty = 4.5,
+                fsrsState = FsrsState.REVIEW
+            )
+        )
+
+        val (_, bodyWithHint) = ReviewNotificationHelper.buildAlertTitleAndBody(
+            details = sample,
+            dueCount = 4,
+            isDemo = false,
+            remainingNewWordsMorningHint = 10
+        )
+        assertTrue(bodyWithHint.contains("Còn 10 từ mới hôm nay"))
+
+        val (_, bodyNoHint) = ReviewNotificationHelper.buildAlertTitleAndBody(
+            details = sample,
+            dueCount = 4,
+            isDemo = false,
+            remainingNewWordsMorningHint = 0
+        )
+        assertFalse(bodyNoHint.contains("từ mới hôm nay"))
+    }
 }

@@ -80,6 +80,8 @@ class BackupSerializerTest {
             ),
             preferences = BackupPreferences(
                 dailyReviewLimit = 25,
+                dailyNewWordLimit = 15,
+                studySessionOrder = "MIXED",
                 desiredRetention = 0.88,
                 rescueDelayMinutes = 45,
                 showEnglishGloss = true,

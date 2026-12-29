@@ -348,6 +348,9 @@ class WordRepository(
     fun observeAllFacets(): Flow<List<WordFacetEntity>> =
         wordFacetDao?.observeAllFacets() ?: flowOf(emptyList())
 
+    suspend fun getAllFacetsOnce(): List<WordFacetEntity> =
+        wordFacetDao?.getAllFacetsOnce().orEmpty()
+
     fun observeFacetsForWord(wordId: Long): Flow<List<WordFacetEntity>> =
         wordFacetDao?.observeFacetsForWord(wordId) ?: flowOf(emptyList())
 

@@ -292,7 +292,7 @@ class StudyViewModelTest {
             val today = dayMillis(5)
             val words = listOf(
                 sampleWord(1L, "casa", dueAt = today - 30_000L, repetitions = 4, intervalDays = 14),
-                sampleWord(2L, "pane", dueAt = today - 20_000L, repetitions = 0, intervalDays = 0),
+                sampleWord(2L, "pane", dueAt = today - 20_000L, repetitions = 1, intervalDays = 0),
                 sampleWord(3L, "vino", dueAt = today - 10_000L, repetitions = 1, intervalDays = 2),
                 sampleWord(4L, "sole", dueAt = today - 5_000L, repetitions = 2, intervalDays = 6)
             )
@@ -351,6 +351,74 @@ class StudyViewModelTest {
             assertEquals(setOf(2L, 3L), reminderPrefs.settings.value.dailyReviewedWordIds)
             assertEquals(2, reminderPrefs.reviewedCountToday(today))
             assertEquals(0, reminderPrefs.remainingDailyQuota(today))
+        }
+
+    @Test
+    fun `split daily limits enforce launch modes, new-word quota, and Undo rollback`() =
+        runTest(testDispatcher) {
+            val today = dayMillis(6)
+            val dueReview = sampleWord(1L, "strada", dueAt = today - 20_000L, repetitions = 2, intervalDays = 5).let {
+                it.copy(
+                    srsProgress = it.srsProgress.copy(
+                        lastReviewedAt = today - 5L * SrsScheduler.ONE_DAY_MS,
+                        fsrsStability = 5.0,
+                        fsrsDifficulty = 5.0,
+                        fsrsState = FsrsState.REVIEW
+                    )
+                )
+            }
+            val new1 = sampleWord(2L, "ponte", dueAt = today - 10_000L, repetitions = 0, intervalDays = 0).let {
+                it.copy(
+                    srsProgress = it.srsProgress.copy(
+                        lastReviewedAt = null,
+                        fsrsState = FsrsState.NEW
+                    )
+                )
+            }
+            val new2 = sampleWord(3L, "fiume", dueAt = today - 5_000L, repetitions = 0, intervalDays = 0).let {
+                it.copy(
+                    srsProgress = it.srsProgress.copy(
+                        lastReviewedAt = null,
+                        fsrsState = FsrsState.NEW
+                    )
+                )
+            }
+            val dao = FakeWordDao(listOf(dueReview, new1, new2))
+            val reminderPrefs = ReminderPreferences(
+                storage = InMemoryReminderStorage(),
+                timeZone = tz,
+                clockMillisProvider = { today }
+            )
+            reminderPrefs.setDailyNewWordLimit(1)
+
+            val viewModel = StudyViewModel(
+                repository = WordRepository(wordDao = dao),
+                reminderPreferences = reminderPrefs,
+                clockMillisProvider = { today }
+            )
+
+            // REVIEWS_ONLY excludes unseen NEW words
+            viewModel.startSession(isPracticeOnly = false, launchMode = StudyLaunchMode.REVIEWS_ONLY)
+            advanceUntilIdle()
+            assertEquals(listOf(1L), viewModel.uiState.value.dueQueue.map { it.wordWithDetails.word.id })
+
+            // NEW_ONLY honors dailyNewWordLimit = 1
+            viewModel.startSession(isPracticeOnly = false, launchMode = StudyLaunchMode.NEW_ONLY)
+            advanceUntilIdle()
+            assertEquals(listOf(2L), viewModel.uiState.value.dueQueue.map { it.wordWithDetails.word.id })
+
+            // Rate new word GOOD -> consumes new-word quota (NOT review quota)
+            viewModel.rateCurrentCard(ReviewRating.GOOD)
+            advanceUntilIdle()
+            assertEquals(setOf(2L), reminderPrefs.settings.value.dailyIntroducedNewWordIds)
+            assertEquals(0, reminderPrefs.remainingNewWordQuota(today))
+            assertTrue(reminderPrefs.settings.value.dailyReviewedWordIds.isEmpty())
+
+            // Undo atomically rolls back introduced new-word ID
+            viewModel.undoLastSwipe()
+            advanceUntilIdle()
+            assertTrue(reminderPrefs.settings.value.dailyIntroducedNewWordIds.isEmpty())
+            assertEquals(1, reminderPrefs.remainingNewWordQuota(today))
         }
 
     @Test

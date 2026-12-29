@@ -73,6 +73,7 @@ import com.example.italianlearningapp.ui.theme.AppThemePreferences
 import com.example.italianlearningapp.ui.theme.ItalianLearningAppTheme
 import com.example.italianlearningapp.ui.viewmodel.AppViewModelFactory
 import com.example.italianlearningapp.ui.viewmodel.HomeViewModel
+import com.example.italianlearningapp.ui.viewmodel.StudyLaunchMode
 import com.example.italianlearningapp.ui.viewmodel.StudyViewModel
 import androidx.lifecycle.lifecycleScope
 import com.example.italianlearningapp.util.rememberItalianTtsManager
@@ -271,6 +272,7 @@ private fun ItalianLearningAppRoot(
     var isAudioReviewing by rememberSaveable { mutableStateOf(false) }
     var isPracticeOnlySession by rememberSaveable { mutableStateOf(false) }
     var isRescueOnlySession by rememberSaveable { mutableStateOf(false) }
+    var studyLaunchMode by rememberSaveable { mutableStateOf(StudyLaunchMode.COMBINED) }
     var primerWordIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
     var returnToStudyFromSettings by rememberSaveable { mutableStateOf(false) }
 
@@ -285,6 +287,7 @@ private fun ItalianLearningAppRoot(
             }
             isPracticeOnlySession = false
             isRescueOnlySession = launch.rescueOnly
+            studyLaunchMode = StudyLaunchMode.REVIEWS_ONLY
             primerWordIds = emptyList()
             isStudying = true
             onConsumeOpenStudyRequest()
@@ -327,14 +330,14 @@ private fun ItalianLearningAppRoot(
         }
     }
 
-    // When dueCount or dueRescueCount transitions from 0 -> > 0 while on Home, reconcile notifications
+    // When dueReviewCount or dueRescueCount transitions from 0 -> > 0 while on Home, reconcile notifications
     // quietly (cancels any expired countdown without spamming chimes).
-    var previousDueCount by remember { mutableIntStateOf(homeUiState.dueCount) }
+    var previousDueCount by remember { mutableIntStateOf(homeUiState.dueReviewCount) }
     var previousDueRescueCount by remember { mutableIntStateOf(homeUiState.dueRescueCount) }
-    LaunchedEffect(homeUiState.dueCount, homeUiState.dueRescueCount) {
-        val transitionedToDue = (previousDueCount == 0 && homeUiState.dueCount > 0) ||
+    LaunchedEffect(homeUiState.dueReviewCount, homeUiState.dueRescueCount) {
+        val transitionedToDue = (previousDueCount == 0 && homeUiState.dueReviewCount > 0) ||
             (previousDueRescueCount == 0 && homeUiState.dueRescueCount > 0)
-        previousDueCount = homeUiState.dueCount
+        previousDueCount = homeUiState.dueReviewCount
         previousDueRescueCount = homeUiState.dueRescueCount
         if (transitionedToDue) {
             SrsNotificationCoordinator.syncAsync(context, isAlarmTrigger = false)
@@ -412,6 +415,7 @@ private fun ItalianLearningAppRoot(
             viewModel = studyViewModel,
             isPracticeOnly = isPracticeOnlySession,
             rescueOnly = isRescueOnlySession,
+            launchMode = studyLaunchMode,
             primerWordIds = primerWordIds,
             onPrimerCompleted = {
                 homeViewModel.clearRecentlyAddedPrimer()
@@ -499,6 +503,15 @@ private fun ItalianLearningAppRoot(
                                 returnToStudyFromSettings = false
                                 isPracticeOnlySession = false
                                 isRescueOnlySession = false
+                                studyLaunchMode = StudyLaunchMode.REVIEWS_ONLY
+                                primerWordIds = emptyList()
+                                isStudying = true
+                            },
+                            onStartNewWordsStudy = {
+                                returnToStudyFromSettings = false
+                                isPracticeOnlySession = false
+                                isRescueOnlySession = false
+                                studyLaunchMode = StudyLaunchMode.NEW_ONLY
                                 primerWordIds = emptyList()
                                 isStudying = true
                             },
@@ -506,6 +519,7 @@ private fun ItalianLearningAppRoot(
                                 returnToStudyFromSettings = false
                                 isPracticeOnlySession = false
                                 isRescueOnlySession = true
+                                studyLaunchMode = StudyLaunchMode.REVIEWS_ONLY
                                 primerWordIds = emptyList()
                                 isStudying = true
                             },
@@ -513,6 +527,7 @@ private fun ItalianLearningAppRoot(
                                 returnToStudyFromSettings = false
                                 isPracticeOnlySession = true
                                 isRescueOnlySession = false
+                                studyLaunchMode = StudyLaunchMode.COMBINED
                                 primerWordIds = emptyList()
                                 isStudying = true
                             },
@@ -525,6 +540,9 @@ private fun ItalianLearningAppRoot(
                             },
                             onAddDailyBonusQuota = {
                                 homeViewModel.addDailyBonusQuota(ReminderPreferences.DEFAULT_BONUS_QUOTA)
+                            },
+                            onAddDailyBonusNewWords = {
+                                homeViewModel.addDailyBonusNewWords(ReminderPreferences.DEFAULT_BONUS_NEW_WORDS)
                             },
                             onSelectMemoryLevel = { level ->
                                 homeViewModel.filterByMemoryLevel(level)
@@ -567,9 +585,9 @@ private fun ItalianLearningAppRoot(
                     MainTab.SETTINGS -> {
                         SettingsScreen(
                             totalWordsCount = homeUiState.totalCount,
-                            dueWordsCount = homeUiState.dueCount,
-                            earliestUpcomingReviewAt = homeUiState.nextDailyResetAt
-                                ?: homeUiState.earliestUpcomingReviewAt,
+                            dueWordsCount = homeUiState.dueReviewCount,
+                            earliestUpcomingReviewAt = homeUiState.earliestUpcomingReviewAt
+                                ?: homeUiState.nextDailyResetAt,
                             isTtsReady = isTtsReady,
                             isDarkTheme = isDarkTheme,
                             onToggleDarkTheme = onToggleDarkTheme,

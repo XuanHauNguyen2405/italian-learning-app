@@ -22,7 +22,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -92,7 +91,7 @@ internal fun SwipeStampBadge(
     subtitle: String,
     color: Color,
     rotationDegrees: Float,
-    alpha: Float,
+    alphaProvider: () -> Float,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -100,9 +99,10 @@ internal fun SwipeStampBadge(
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(3.dp, color),
         shadowElevation = 6.dp,
-        modifier = modifier
-            .alpha(alpha)
-            .graphicsLayer { rotationZ = rotationDegrees }
+        modifier = modifier.graphicsLayer {
+            rotationZ = rotationDegrees
+            alpha = alphaProvider().coerceIn(0f, 1f)
+        }
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

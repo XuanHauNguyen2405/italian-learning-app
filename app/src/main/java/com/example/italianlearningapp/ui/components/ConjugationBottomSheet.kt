@@ -301,7 +301,11 @@ fun ConjugationSheetContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(bottom = 8.dp)
             ) {
-                items(sections, key = { it.title }) { section ->
+                items(
+                    items = sections,
+                    key = { it.title },
+                    contentType = { "tense_section" }
+                ) { section ->
                     TenseTableCard(
                         section = section,
                         isIrregular = conjugation.isIrregular,

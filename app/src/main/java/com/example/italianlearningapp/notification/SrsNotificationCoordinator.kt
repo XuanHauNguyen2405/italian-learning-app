@@ -896,14 +896,19 @@ object SrsNotificationCoordinator {
         val lanes = DailyReviewQueueSelector.selectReviewLanes(
             allWords = allWords,
             remainingQuota = remainingDailyQuota,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            remainingNewWordQuota = settings.remainingNewWordQuota()
         )
+        // Due/upcoming alert scheduling tracks REVIEW & RESCUE words ONLY — unseen NEW words
+        // never spam push alerts and remainingNewWordQuota == 0 never suppresses due reviews.
         val regularDueWords = allWords.filter {
             !DailyReviewQueueSelector.isRescueWord(it.srsProgress) &&
+                !DailyReviewQueueSelector.isNewWord(it.srsProgress) &&
                 it.srsProgress.nextReviewAt <= nowMillis
         }
         val regularUpcomingWords = allWords.filter {
             !DailyReviewQueueSelector.isRescueWord(it.srsProgress) &&
+                !DailyReviewQueueSelector.isNewWord(it.srsProgress) &&
                 it.srsProgress.nextReviewAt > nowMillis
         }
         val rawEarliestNextReviewAt = computeDynamicCoalescedTarget(

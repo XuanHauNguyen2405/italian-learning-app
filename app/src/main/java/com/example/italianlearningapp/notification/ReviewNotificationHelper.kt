@@ -27,6 +27,7 @@ import com.example.italianlearningapp.domain.SrsScheduler
 import com.example.italianlearningapp.ui.home.formatItalianDisplayWord
 import com.example.italianlearningapp.ui.preview.SampleData
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -479,7 +480,8 @@ object ReviewNotificationHelper {
     internal fun buildAlertTitleAndBody(
         details: WordWithDetails,
         dueCount: Int,
-        isDemo: Boolean
+        isDemo: Boolean,
+        remainingNewWordsMorningHint: Int = 0
     ): Pair<String, String> {
         val displayWord = formatItalianDisplayWord(details.word)
         val progress = details.srsProgress
@@ -514,6 +516,9 @@ object ReviewNotificationHelper {
                 append("\"")
             } else {
                 append("\nChọn \"Đã nhớ\", \"Ôn lại\" hoặc \"Nhắc sau 30p\".")
+            }
+            if (!isDemo && remainingNewWordsMorningHint > 0) {
+                append("\nCòn $remainingNewWordsMorningHint từ mới hôm nay")
             }
         }
         return title to bodyText
@@ -665,7 +670,8 @@ object ReviewNotificationHelper {
         val lanes = DailyReviewQueueSelector.selectReviewLanes(
             allWords = allWords,
             remainingQuota = remainingQuota,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            remainingNewWordQuota = settings.remainingNewWordQuota()
         )
 
         if (isRescueBatch || (!forceDemoIfEmpty && lanes.dueRescueWords.isNotEmpty() && !settings.isDailyLimitUnlimited && remainingQuota <= 0)) {
@@ -696,7 +702,7 @@ object ReviewNotificationHelper {
         val dueWords = if (forceDemoIfEmpty && remainingQuota <= 0) {
             wordDao.getDueWordsOnce(nowMillis)
         } else {
-            lanes.regularDueWords
+            lanes.dueReviewWords
         }
 
         val targetDetails = SrsNotificationCoordinator.selectPriorityDueWord(dueWords)
@@ -706,10 +712,23 @@ object ReviewNotificationHelper {
 
         val effectiveDetails = targetDetails ?: SampleData.rendersiWord
         val isDemo = targetDetails == null
+        val hourOfDay = Calendar.getInstance().apply { timeInMillis = nowMillis }.get(Calendar.HOUR_OF_DAY)
+        val morningNewHint = if (
+            !isDemo &&
+            hourOfDay in 7..11 &&
+            !settings.isNewWordLimitPaused &&
+            settings.introducedNewWordCountToday() == 0 &&
+            lanes.availableNewWords.isNotEmpty()
+        ) {
+            lanes.availableNewWords.size
+        } else {
+            0
+        }
         val (title, bodyText) = buildAlertTitleAndBody(
             details = effectiveDetails,
             dueCount = dueWords.size.coerceAtLeast(1),
-            isDemo = isDemo
+            isDemo = isDemo,
+            remainingNewWordsMorningHint = morningNewHint
         )
         val wordIdForAction = if (isDemo) -1L else effectiveDetails.word.id
 

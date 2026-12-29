@@ -11,6 +11,7 @@ import com.example.italianlearningapp.data.local.WordEntity
 import com.example.italianlearningapp.data.local.WordFacetEntity
 import com.example.italianlearningapp.data.repository.WordRepository
 import com.example.italianlearningapp.notification.ReminderPreferences
+import com.example.italianlearningapp.notification.StudySessionOrder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.InputStream
@@ -404,6 +405,8 @@ class BackupManager(
         val streakSnapshot = streakPreferences?.captureSnapshot()
         return BackupPreferences(
             dailyReviewLimit = settings.dailyReviewLimit,
+            dailyNewWordLimit = settings.dailyNewWordLimit,
+            studySessionOrder = settings.studySessionOrder.key,
             desiredRetention = settings.desiredRetention,
             rescueDelayMinutes = settings.rescueDelayMinutes,
             showEnglishGloss = settings.showEnglishGloss,
@@ -430,6 +433,10 @@ class BackupManager(
         nowMillis: Long
     ) {
         prefs.dailyReviewLimit?.let { reminderPreferences.setDailyReviewLimit(it) }
+        prefs.dailyNewWordLimit?.let { reminderPreferences.setDailyNewWordLimit(it) }
+        prefs.studySessionOrder?.let {
+            reminderPreferences.setStudySessionOrder(StudySessionOrder.fromKey(it))
+        }
         prefs.desiredRetention?.let { reminderPreferences.setDesiredRetention(it) }
         prefs.rescueDelayMinutes?.let { reminderPreferences.setRescueDelayMinutes(it) }
         prefs.showEnglishGloss?.let { reminderPreferences.setShowEnglishGlossEnabled(it) }

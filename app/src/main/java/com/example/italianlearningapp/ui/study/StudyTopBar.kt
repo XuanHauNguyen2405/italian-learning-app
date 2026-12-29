@@ -70,7 +70,8 @@ internal fun StudyTopBar(
         IconButton(
             onClick = onNavigateBack,
             modifier = Modifier
-                .size(40.dp)
+                .size(48.dp)
+                .padding(4.dp)
                 .clip(CircleShape)
                 .background(colors.cardSurface)
         ) {
@@ -92,23 +93,27 @@ internal fun StudyTopBar(
         )
 
         if (onUndo != null) {
-            Surface(
+            IconButton(
                 onClick = onUndo,
                 enabled = canUndo,
-                color = if (canUndo) colors.cardSurface else colors.elevatedSurface.copy(alpha = 0.55f),
-                shape = CircleShape,
-                border = BorderStroke(
-                    1.5.dp,
-                    if (canUndo) colors.skyBlue.copy(alpha = 0.55f) else colors.cardBorder
-                ),
-                modifier = Modifier.size(38.dp)
+                modifier = Modifier.size(48.dp)
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Undo,
-                    contentDescription = "Hoàn tác",
-                    tint = if (canUndo) colors.skyBlue else colors.textMuted,
-                    modifier = Modifier.padding(8.dp)
-                )
+                Surface(
+                    color = if (canUndo) colors.cardSurface else colors.elevatedSurface.copy(alpha = 0.55f),
+                    shape = CircleShape,
+                    border = BorderStroke(
+                        1.5.dp,
+                        if (canUndo) colors.skyBlue.copy(alpha = 0.55f) else colors.cardBorder
+                    ),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = "Hoàn tác",
+                        tint = if (canUndo) colors.skyBlue else colors.textMuted,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
             }
         }
 
